@@ -1,0 +1,94 @@
+Sleep for the Zenbook A14: on without a boot argument, once the board (package/yoga-usb/A14Sleep.cpp) has said how it wakes the system.
+Its tick looks at the lid and the keyboard and can end the sleep. Goes on top of purwa-8-cpu.patch.
+
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -625,14 +625,13 @@
+     if ((!skipGic && !prepareGic ()) || !IOCPU::start (provider)) { return false; }
+     // Platform sleep: the hook goes in only with the switch on and a PSCI conduit to turn cores off; otherwise ml_arm_sleep keeps its
+     // own path and the system keeps its sleep-disabled default.
+-    unsigned sleep = 0;
++    unsigned sleep = 1;
+     PE_parse_boot_argn ("platform-sleep", &sleep, sizeof (sleep));
+     unsigned wakeAfter = 0;
+     PE_parse_boot_argn ("platform-sleep-wake-after", &wakeAfter, sizeof (wakeAfter));
+     gSleepWakeAfterS = wakeAfter;
+     if (sleep == 1 && &arm64_platform_sleep_hook && !skipGic && psciConduit (&gSleepHvc)) {
+-      gSleepEnabled = true;
+-      arm64_platform_sleep_hook = &armcpuPlatformSleep;
++      gSleepEnabled = true;   // the hook waits for a board that can wake the system (armcpu_sleep_register)
+     }
+   }
+   cpuName = OSSymbol::withCStringNoCopy ("ARM architectural boot CPU");
+@@ -1095,6 +1094,7 @@
+ {
+   if (!gSleepEnabled) { return KERN_NOT_SUPPORTED; }
+   __atomic_store_n (&gSleepBoard, board, __ATOMIC_RELEASE);
++  arm64_platform_sleep_hook = &armcpuPlatformSleep;
+   return 0;
+ }
+ 
+@@ -1166,13 +1166,13 @@
+   armcpu_sleep_keep (saved, board != nullptr ? board->wake_spis : nullptr, board != nullptr ? board->wake_spi_count : 0, keep);
+   const uint64_t start = counter ();
+   const uint64_t wakeAt = armcpu_sleep_deadline (start, gSleepWakeAfterS, gCounterHz);
+-  if (!armcpu_sleep_armed (keep) && wakeAt == ARMCPU_SLEEP_NEVER) {
++  const uint64_t tickTicks = board != nullptr && board->tick != nullptr ? uint64_t (board->tick_ms) * gCounterHz / 1000 : 0;
++  if (!armcpu_sleep_armed (keep) && wakeAt == ARMCPU_SLEEP_NEVER && tickTicks == 0) {
+     st.unarmed = st.unarmed + 1;
+     st.last_reason = ArmcpuWakeNone;
+     st.phase = 5;
+     return;
+   }
+-  const uint64_t tickTicks = board != nullptr && board->tick != nullptr && board->tick_s != 0 ? uint64_t (board->tick_s) * gCounterHz : 0;
+   uint64_t tickAt = tickTicks != 0 ? start + tickTicks : ARMCPU_SLEEP_NEVER;
+   for (unsigned w = 1; w < words; w++) { write32 (gDist, 0x180 + 4 * w, 0xffffffff); }
+   (void)waitClear (gDist, 0, 1U << 31);
+@@ -1202,15 +1202,15 @@
+       }
+       const enum armcpu_timer_event event = armcpu_sleep_timer (counter (), wakeAt, &tickAt, tickTicks);
+       if (event == ArmcpuTimerTick) {
+-        board->tick ();
+         st.ticks = st.ticks + 1;
++        if (board->tick () != 0) { reason = ArmcpuWakeSource; }
+       }
+       sleepArmTimer (event == ArmcpuTimerWake ? ARMCPU_SLEEP_NEVER : armcpu_sleep_next (wakeAt, tickAt));   // the line drops
+       sleepAcknowledge ();
+       if (event == ArmcpuTimerWake) {
+         reason = ArmcpuWakeTimer;
+-        break;
+       }
++      if (reason != ArmcpuWakeNone) { break; }
+       continue;
+     }
+     int says = 0;
+@@ -1226,7 +1226,7 @@
+       write32 (gDist, 0x180 + 4 * (intid / 32), bit);   // ICENABLER: off until the enables are put back
+       (void)waitClear (gDist, 0, 1U << 31);
+       st.masked = st.masked + 1;
+-      if (armcpu_sleep_armed (keep) || wakeAt != ARMCPU_SLEEP_NEVER) { continue; }
++      if (armcpu_sleep_armed (keep) || wakeAt != ARMCPU_SLEEP_NEVER || tickTicks != 0) { continue; }
+     }
+     reason = ArmcpuWakeStorm;   // nothing left to wake the system, or a line this wait cannot turn off
+     break;
+--- a/ArmCpuSleep.h
++++ b/ArmCpuSleep.h
+@@ -19,15 +19,15 @@
+ 
+ // What a board gives ArmCpu (armcpu_sleep_register): prepare and restore run on the boot core with interrupts masked, before and after
+ // the wait; should_wake is asked about a pending wake source and may clear that source's own status when it answers 0. tick, when set,
+-// runs every tick_s seconds while the system sleeps (the board's watchdog ping), and the wait goes on.
++// runs every tick_ms milliseconds while the system sleeps. It answers 1 to wake it (a board that looks at its wake lines itself).
+ struct armcpu_sleep_board {
+     void (*prepare)(void);
+     int (*should_wake)(uint32_t intid);
+     void (*restore)(void);
+     const uint32_t *wake_spis;
+     uint32_t wake_spi_count;
+-    void (*tick)(void);
+-    uint32_t tick_s;
++    int (*tick)(void);
++    uint32_t tick_ms;
+ };
+ #define ARMCPU_SLEEP_BOARD_SIZE 56u
+ 

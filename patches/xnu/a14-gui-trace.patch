@@ -1,0 +1,257 @@
+diff --git a/osfmk/kern/bsd_kern.c b/osfmk/kern/bsd_kern.c
+--- a/osfmk/kern/bsd_kern.c
++++ b/osfmk/kern/bsd_kern.c
+@@ -1519,3 +1519,114 @@
+ 		return KERN_FAILURE;
+ 	}
+ }
++
++#include <vm/vm_shared_region_xnu.h>
++
++/* Where each thread of a process waits, for the boot log. Physical reads of
++ * resident stack pages only: no fault, no map switch, nothing is changed. */
++extern void yoga_user_stacks(int pid, unsigned limit);
++extern proc_t proc_find(int pid);
++
++static uint64_t
++yoga_thread_us(thread_t thread)
++{
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(recount_thread_time_mach(thread), &ns);
++	return ns / 1000;
++}
++
++static bool
++yoga_user_peek(pmap_t pmap, uint64_t va, uint64_t out[2])
++{
++	if ((va & 15) || va < PAGE_SIZE) {
++		return false;
++	}
++	const ppnum_t page = pmap_find_phys(pmap, va);
++	if (!page || !pmap_valid_page(page)) {
++		return false;
++	}
++	memcpy(out, (const void *)(phystokv(ptoa(page)) + (va & PAGE_MASK)), 16);
++	return true;
++}
++
++void
++yoga_user_stacks(int pid, unsigned limit)
++{
++	static thread_t held[32];
++	static uint64_t pc[24];
++	const uint64_t user_bits = (1ULL << 47) - 1;
++	proc_t p = proc_find(pid);
++	if (!p) {
++		return;
++	}
++	task_t task = proc_task(p);
++	if (task) {
++		task_reference(task);
++	}
++	proc_rele(p);
++	if (!task) {
++		return;
++	}
++	uint64_t base = 0, slide = 0;
++	vm_shared_region_t region = vm_shared_region_get(task);
++	if (region) {
++		base = region->sr_base_address;
++		slide = region->sr_slide;
++		vm_shared_region_deallocate(region);
++	}
++	unsigned count = 0;
++	thread_t thread;
++	if (limit > 32) {
++		limit = 32;
++	}
++	task_lock(task);
++	if (task->active) {
++		queue_iterate(&task->threads, thread, thread_t, task_threads) {
++			if (count == limit) {
++				break;
++			}
++			thread_reference(thread);
++			held[count++] = thread;
++		}
++	}
++	printf("Yoga stack: pid=%d threads=%d shown=%u cache=%llx slide=%llx\n",
++	    pid, task->thread_count, count, base, slide);
++	task_unlock(task);
++	for (unsigned i = 0; i < count; ++i) {
++		char name[MAXTHREADNAMESIZE] = {};
++		thread = held[i];
++		if (get_bsdthread_info(thread)) {
++			bsd_getthreadname(get_bsdthread_info(thread), name);
++		}
++		arm_saved_state_t *regs = find_user_regs(thread);
++		unsigned depth = 0;
++		if (regs && task->map && task->map->pmap) {
++			uint64_t frame = get_saved_state_fp(regs) & user_bits;
++			pc[depth++] = get_saved_state_pc(regs) & user_bits;
++			pc[depth++] = get_saved_state_lr(regs) & user_bits;
++			while (depth < 24) {
++				uint64_t next[2];
++				if (!yoga_user_peek(task->map->pmap, frame, next) || !next[1]) {
++					break;
++				}
++				pc[depth++] = next[1] & user_bits;
++				next[0] &= user_bits;
++				if (next[0] <= frame) {
++					break;
++				}
++				frame = next[0];
++			}
++		}
++		char line[400];
++		int used = snprintf(line, sizeof(line), "Yoga stack %u: st=%x cpu_us=%llu '%.24s'", i,
++		    (unsigned)thread->state, (unsigned long long)yoga_thread_us(thread), name);
++		for (unsigned k = 0; k < depth && used > 0 && used < (int)sizeof(line) - 20; ++k) {
++			const bool shared = base && pc[k] >= base && pc[k] < base + SHARED_REGION_SIZE_ARM64;
++			used += snprintf(line + used, sizeof(line) - (size_t)used, shared ? " %llx" : " !%llx",
++			    (unsigned long long)(shared ? pc[k] - slide : pc[k]));
++		}
++		printf("%s\n", line);
++		thread_deallocate(thread);
++	}
++	task_deallocate(task);
++}
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -2728,6 +2728,8 @@
+ 	return internal_io_service_match_property_table(service, matching, matchingCnt, matches);
+ }
+ 
++static int gYogaWindowServer;
++
+ /* Observe actual GUI lookups separately from helper opens. No request
+  * bodies, property values, port names, task addresses or entitlement data. */
+ static void
+@@ -2736,6 +2738,9 @@
+ 	char name[32] = {};
+ 	proc_selfname(name, sizeof(name));
+ 	bool ws = !strncmp(name, "WindowServer", sizeof(name));
++	if (ws) {
++		__atomic_store_n(&gYogaWindowServer, proc_selfpid(), __ATOMIC_RELAXED);
++	}
+ 	bool wd = !strncmp(name, "watchdogd", sizeof(name));
+ 	if (!ws && !wd && strncmp(name, "loginwindow", sizeof(name))) {
+ 		return;
+@@ -2796,6 +2801,72 @@
+ 		IOLog("Yoga GUI: %s open %s type=%u result=%x\n", name, provider, type, (unsigned)result);
+ 	} else {
+ 		IOLog("Yoga GUI: %s %s %s result=%x\n", name, op, provider, (unsigned)result);
++	}
++}
++
++/* Which display and GPU calls the GUI processes make, and what comes back.
++ * Selectors, counts and results only: no arguments and no request bodies. */
++struct YogaCallRow {
++	uint32_t key, pid, selector, calls, errors, last;
++	uint64_t ticks;
++	const char *name;
++};
++static YogaCallRow gYogaCalls[96];
++
++extern "C" int yoga_window_server_pid(void);
++extern "C" int
++yoga_window_server_pid(void)
++{
++	return __atomic_load_n(&gYogaWindowServer, __ATOMIC_RELAXED);
++}
++
++static void
++yoga_gui_call(IOUserClient *client, uint32_t selector, uint64_t began, IOReturn result)
++{
++	const char *name = client->getMetaClass()->getClassName();
++	const uint32_t pid = (uint32_t)proc_selfpid();
++	const bool display = !strncmp(name, "IOMobileFramebuffer", 19);
++	if (!display && strncmp(name, "NativeAdreno", 12) && strncmp(name, "AGX", 3)) {
++		return;
++	}
++	const uint32_t key = 0x80000000u | ((pid & 0x7ffffu) << 12) | (display ? 0x800u : 0u) | (selector & 0x7ffu);
++	for (auto &row : gYogaCalls) {
++		uint32_t seen = __atomic_load_n(&row.key, __ATOMIC_ACQUIRE);
++		if (!seen && __atomic_compare_exchange_n(&row.key, &seen, key, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++			row.pid = pid;
++			row.selector = selector;
++			row.name = name;
++			seen = key;
++		}
++		if (seen != key) {
++			continue;
++		}
++		__atomic_fetch_add(&row.calls, 1u, __ATOMIC_RELAXED);
++		__atomic_fetch_add(&row.ticks, mach_absolute_time() - began, __ATOMIC_RELAXED);
++		if (result) {
++			__atomic_fetch_add(&row.errors, 1u, __ATOMIC_RELAXED);
++			__atomic_store_n(&row.last, (uint32_t)result, __ATOMIC_RELAXED);
++		}
++		return;
++	}
++}
++
++extern "C" void yoga_gui_calls_report(void);
++extern "C" void
++yoga_gui_calls_report(void)
++{
++	static uint32_t printed[96];
++	for (unsigned i = 0; i < 96; ++i) {
++		const YogaCallRow &row = gYogaCalls[i];
++		const uint32_t calls = __atomic_load_n(&row.calls, __ATOMIC_RELAXED);
++		if (!row.name || calls == printed[i]) {
++			continue;
++		}
++		printed[i] = calls;
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(row.ticks, &ns);
++		IOLog("Yoga call: pid=%u %.28s sel=%u n=%u err=%u last=%x us=%llu\n", row.pid, row.name,
++		    row.selector, calls, row.errors, row.last, (unsigned long long)(ns / 1000));
+ 	}
+ }
+ 
+@@ -5332,7 +5403,9 @@
+ 		ret = gIOUCFilterCallbacks->io_filter_applier(client, filterPolicy, io_filter_type_external_method, selector);
+ 	}
+ 	if (kIOReturnSuccess == ret) {
++		const uint64_t yoga_began = mach_absolute_time();
+ 		ret = client->callExternalMethod( selector, &args );
++		yoga_gui_call(client, selector, yoga_began, ret);
+ 	}
+ 
+ 	*scalar_outputCnt = args.scalarOutputCount;
+@@ -5446,7 +5519,9 @@
+ 		ret = gIOUCFilterCallbacks->io_filter_applier(client, filterPolicy, io_filter_type_external_async_method, selector);
+ 	}
+ 	if (kIOReturnSuccess == ret) {
++		const uint64_t yoga_began = mach_absolute_time();
+ 		ret = client->callExternalMethod( selector, &args );
++		yoga_gui_call(client, selector, yoga_began, ret);
+ 	}
+ 
+ 	*scalar_outputCnt = args.scalarOutputCount;
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1807,3 +1807,20 @@
+ 	return 0;
+ }
+ #endif
++
++/* Copy what a userspace driver appended to its own error log into the boot log. */
++extern int yoga_read_file(const char *path, off_t offset, char *out, int bytes);
++int
++yoga_read_file(const char *path, off_t offset, char *out, int bytes)
++{
++	vnode_t vp = NULLVP;
++	vfs_context_t ctx = vfs_context_kernel();
++	int left = 0;
++	if (vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx)) {
++		return -1;
++	}
++	const int error = vnode_isreg(vp) ? vn_rdwr(UIO_READ, vp, (caddr_t)out, bytes, offset, UIO_SYSSPACE,
++	    0, vfs_context_ucred(ctx), &left, vfs_context_proc(ctx)) : EINVAL;
++	vnode_close(vp, FREAD, ctx);
++	return error ? -1 : bytes - left;
++}

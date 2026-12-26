@@ -1,0 +1,12 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2368,6 +2368,9 @@
+ 		sane_size += bytes;
+ 		machine_info.max_mem += bytes;
+ 	}
++	/* The installed memory (hw.memsize, About This Mac) includes what the firmware keeps for itself. */
++	max_mem_actual = (max_mem_actual + (4ULL << 30) - 1) & ~((4ULL << 30) - 1);
++	machine_info.max_mem = max_mem_actual;
+ 	ml_outside_memory_pages = adopted;
+ 	ml_outside_memory_refused = refused;
+ 	printf("memory outside the span: %u pages adopted, %u refused\n", adopted, refused);

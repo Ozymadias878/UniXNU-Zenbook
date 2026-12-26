@@ -1,0 +1,21 @@
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -742,6 +742,18 @@
+ 		}
+ 	}
+ 
++	/*
++	 * The device tree of a packed Data volume says that everything is lost at the end. With yoga-store-lba the changes are kept on the
++	 * drive, so macOS hears the same as on a Mac: usermanagerd sets up its personas only then. Without them it stops at each request,
++	 * and loginwindow waits 20 s for it. a14-ephemeral=1 brings the old answer back.
++	 */
++	uint64_t store = 0;
++	if (PE_parse_boot_argn("yoga-store-lba", &store, sizeof(store)) && store != 0) {
++		ephemeral_storage = 0;
++		PE_parse_boot_argn("a14-ephemeral", &ephemeral_storage, sizeof(ephemeral_storage));
++		printf("A14 storage: ephemeral %u\n", ephemeral_storage);
++	}
++
+ 	/* load use_recovery_securityd */
+ 	if (kSuccess == SecureDTGetProperty(chosen, "use-recovery-securityd", (void const **) &value, &size)) {
+ 		if (size == sizeof(uint32_t)) {

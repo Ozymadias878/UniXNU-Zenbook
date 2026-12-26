@@ -1,0 +1,113 @@
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -8755,6 +8755,110 @@
+ 	return largest_zone;
+ }
+ 
++/*
++ * Wired memory for the RAM disk, aligned to its size. It must not come from the zones, whose submaps have few
++ * addresses and panic without them. Either range for data will do.
++ */
++extern void *yoga_ram_run_allocate(vm_size_t size);
++extern void yoga_ram_run_free(void *run, vm_size_t size);
++
++void *
++yoga_ram_run_allocate(vm_size_t size)
++{
++	vm_offset_t address = 0;
++
++	if (kernel_memory_allocate(kernel_map, &address, size, size - 1, KMA_DATA, VM_KERN_MEMORY_FILE) != KERN_SUCCESS &&
++	    kernel_memory_allocate(kernel_map, &address, size, size - 1, KMA_DATA_SHARED, VM_KERN_MEMORY_FILE) != KERN_SUCCESS) {
++		return NULL;
++	}
++	return (void *)address;
++}
++
++void
++yoga_ram_run_free(void *run, vm_size_t size)
++{
++	kmem_free(kernel_map, (vm_offset_t)run, size);
++}
++
++/*
++ * Where the memory is, for the log on the USB drive. A leak shows as a zone that keeps growing, and a zone map
++ * about to run out of addresses as a submap with few megabytes left.
++ */
++#define YOGA_ZONES_SHOWN 5
++
++struct yoga_zone_pages {
++	zone_t   zone;
++	uint32_t pages;
++};
++
++static void
++yoga_zone_rank(struct yoga_zone_pages *top, zone_t z, uint32_t pages)
++{
++	unsigned at = YOGA_ZONES_SHOWN;
++
++	while (at > 0 && pages > top[at - 1].pages) {
++		at--;
++		if (at + 1 < YOGA_ZONES_SHOWN) {
++			top[at + 1] = top[at];
++		}
++	}
++	if (at < YOGA_ZONES_SHOWN) {
++		top[at].zone = z;
++		top[at].pages = pages;
++	}
++}
++
++static void
++yoga_zone_line(const char *what, const struct yoga_zone_pages *top)
++{
++	char line[320];
++	int used = scnprintf(line, sizeof(line), "Yoga memory: %s", what);
++
++	for (unsigned i = 0; i < YOGA_ZONES_SHOWN && top[i].pages != 0; i++) {
++		used += scnprintf(line + used, sizeof(line) - used, " %s%s=%uK", zone_heap_name(top[i].zone),
++		    zone_name(top[i].zone), top[i].pages * (uint32_t)(PAGE_SIZE / 1024));
++	}
++	printf("%s\n", line);
++}
++
++extern void yoga_memory_report(bool zones);
++
++void
++yoga_memory_report(bool zones)
++{
++	static uint32_t seen[MAX_ZONES];
++	struct yoga_zone_pages large[YOGA_ZONES_SHOWN] = {}, grown[YOGA_ZONES_SHOWN] = {};
++	const unsigned mb = (unsigned)atop(1024 * 1024);
++
++	printf("Yoga memory: MB free=%u active=%u inactive=%u speculative=%u files=%u wired=%u compressor=%u for %u zones=%u\n",
++	    vm_page_free_count / mb, vm_page_active_count / mb, vm_page_inactive_count / mb, vm_page_speculative_count / mb,
++	    (unsigned)(counter_load(&vm_page_external_count) / mb), vm_page_wire_count / mb,
++	    (unsigned)(VM_PAGE_COMPRESSOR_COUNT / mb), (unsigned)(vm_compressor_pages_compressed() / mb),
++	    (unsigned)(os_atomic_load(&zone_pages_wired, relaxed) / mb));
++	if (!zones) {
++		return;
++	}
++	zone_index_foreach(zid) {
++		zone_t z = &zone_array[zid];
++		const uint32_t pages = z->z_self == z ? (uint32_t)atop(zone_size_wired(z)) : 0;
++
++		yoga_zone_rank(large, z, pages);
++		if (pages > seen[zid]) {
++			yoga_zone_rank(grown, z, pages - seen[zid]);
++		}
++		seen[zid] = pages;
++	}
++	yoga_zone_line("largest zones", large);
++	yoga_zone_line("grew since the last report", grown);
++	printf("Yoga memory: MB of zone addresses left vm=%u ro=%u general=%u/%u/%u/%u\n",
++	    (unsigned)(mach_vm_range_size(&zone_fronts[Z_SUBMAP_IDX_VM]) >> 20),
++	    (unsigned)(mach_vm_range_size(&zone_fronts[Z_SUBMAP_IDX_READ_ONLY]) >> 20),
++	    (unsigned)(mach_vm_range_size(&zone_fronts[Z_SUBMAP_IDX_GENERAL_0]) >> 20),
++	    (unsigned)(mach_vm_range_size(&zone_fronts[Z_SUBMAP_IDX_GENERAL_1]) >> 20),
++	    (unsigned)(mach_vm_range_size(&zone_fronts[Z_SUBMAP_IDX_GENERAL_2]) >> 20),
++	    (unsigned)(mach_vm_range_size(&zone_fronts[Z_SUBMAP_IDX_GENERAL_3]) >> 20));
++}
++
+ void
+ zone_get_stats(
+ 	zone_t                  zone,

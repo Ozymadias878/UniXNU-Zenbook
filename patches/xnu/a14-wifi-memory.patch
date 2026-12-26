@@ -1,0 +1,82 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2333,6 +2333,44 @@
+ 
+ extern bool arm_vm_outside_range(unsigned int index, pmap_paddr_t *base, pmap_paddr_t *end);
+ 
++/*
++ * One block of low memory for the Wi-Fi chip (package/a14-wifi), which reaches only the first 4 GiB for some of its
++ * buffers and needs them in one piece. All low memory of this laptop is outside the span, where the VM hands out
++ * single pages only, so the block is kept back here. It is mapped in the physical aperture like every adopted page.
++ */
++#define A14_LOW_BLOCK_SIZE  (64ULL << 20)
++#define A14_LOW_BLOCK_ALIGN (8ULL << 20)
++pmap_paddr_t a14_low_block_base;
++uint64_t     a14_low_block_size;
++
++static void
++a14_low_block_take(void)
++{
++	pmap_paddr_t base, end;
++	uint32_t wifi = 2;
++
++	PE_parse_boot_argn("wifi", &wifi, sizeof(wifi));
++	for (unsigned int i = 0; wifi != 0 && arm_vm_outside_range(i, &base, &end); i++) {
++		pmap_paddr_t pa;
++
++		base = (base + A14_LOW_BLOCK_ALIGN - 1) & ~(A14_LOW_BLOCK_ALIGN - 1);
++		if (base >= end || end - base < A14_LOW_BLOCK_SIZE || base + A14_LOW_BLOCK_SIZE > (4ULL << 30)) {
++			continue;
++		}
++		/* What is taken of a block with a page of another owner goes to the VM with the rest of its run. */
++		for (pa = base; pa < base + A14_LOW_BLOCK_SIZE; pa += PAGE_SIZE) {
++			if (pmap_adopt_outside_page((ppnum_t)atop(pa)) != KERN_SUCCESS) {
++				break;
++			}
++		}
++		if (pa == base + A14_LOW_BLOCK_SIZE) {
++			a14_low_block_base = base;
++			a14_low_block_size = A14_LOW_BLOCK_SIZE;
++			return;
++		}
++	}
++}
++
+ __startup_func
+ static void
+ ml_adopt_outside_memory(void)
+@@ -2340,10 +2378,15 @@
+ 	pmap_paddr_t base, end;
+ 	uint32_t adopted = 0, refused = 0;
+ 
++	a14_low_block_take();
+ 	for (unsigned int i = 0; arm_vm_outside_range(i, &base, &end); i++) {
+ 		for (pmap_paddr_t pa = base; pa < end; pa += PAGE_SIZE) {
+ 			const ppnum_t pn = (ppnum_t)atop(pa);
+ 
++			if (pa >= a14_low_block_base && pa < a14_low_block_base + a14_low_block_size) {
++				continue;
++			}
++
+ 			const kern_return_t kr = pmap_adopt_outside_page(pn);
+ 
+ 			if (kr == KERN_PROTECTION_FAILURE) {
+@@ -2351,7 +2394,7 @@
+ 				refused += (uint32_t)atop(end - pa);
+ 				break;
+ 			}
+-			if (kr != KERN_SUCCESS) {
++			if (kr != KERN_SUCCESS && kr != KERN_ALREADY_IN_SET) {
+ 				refused++;
+ 				continue;
+ 			}
+@@ -2373,7 +2416,8 @@
+ 	machine_info.max_mem = max_mem_actual;
+ 	ml_outside_memory_pages = adopted;
+ 	ml_outside_memory_refused = refused;
+-	printf("memory outside the span: %u pages adopted, %u refused\n", adopted, refused);
++	printf("memory outside the span: %u pages adopted, %u refused, %llu MB at 0x%llx kept for Wi-Fi\n", adopted, refused,
++	    (unsigned long long)(a14_low_block_size >> 20), (unsigned long long)a14_low_block_base);
+ }
+ STARTUP(EARLY_BOOT, STARTUP_RANK_MIDDLE, ml_adopt_outside_memory);
+ 

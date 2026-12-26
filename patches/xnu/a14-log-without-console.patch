@@ -1,0 +1,36 @@
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -274,6 +274,9 @@
+ 	}
+ }
+ 
++/* Keeps the USB boot log going while the console is off. */
++extern void yoga_bootlog_write(const char *, int);
++
+ /**
+  * Helper function for outputting characters directly to the underlying console
+  * (either video or serial).
+@@ -290,6 +293,7 @@
+ _cnputs(char *c, int size, bool poll)
+ {
+ 	if (disableConsoleOutput) {
++		yoga_bootlog_write(c, size);
+ 		return;
+ 	}
+ 
+@@ -535,6 +539,7 @@
+ console_write(char *str, int size)
+ {
+ 	if (disableConsoleOutput) {
++		yoga_bootlog_write(str, size);
+ 		return;
+ 	}
+ 
+@@ -620,6 +625,7 @@
+ console_write_unbuffered(char c)
+ {
+ 	if (disableConsoleOutput) {
++		yoga_bootlog_write(&c, 1);
+ 		return;
+ 	}
+ 

@@ -1,0 +1,52 @@
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1295,10 +1295,15 @@
+ }
+ 
+ static void
+-yoga_hold_panic_screen(void)
++yoga_hold_panic_screen(bool stored)
+ {
++	static char note[256];
++
++	snprintf(note, sizeof(note), "%s\n%s\nHold the power button for 10 seconds to turn off.\n",
++	    yoga_first_panic_stage ? yoga_first_panic_stage : "",
++	    stored ? "This is saved in the log on the USB drive." : "This is NOT saved. Please take a photo of it.");
+ 	if (__atomic_load_n(&yoga_panic_state, __ATOMIC_ACQUIRE) == 2 &&
+-	    yoga_panic_screen(yoga_first_panic_stage, yoga_first_panic)) {
++	    yoga_panic_screen(note, yoga_first_panic)) {
+ 		ml_set_interrupts_enabled(FALSE);
+ 		panic_spin_forever();
+ 	}
+@@ -1316,7 +1321,7 @@
+ 	if (panic_format_str && panic_args) {
+ 		yoga_record_first_panic(panic_format_str, panic_args);
+ 		if (!yoga_cdc_active() && !yoga_bootlog_ready()) {
+-			yoga_hold_panic_screen();
++			yoga_hold_panic_screen(false);
+ 		}
+ 	}
+ 
+@@ -1600,11 +1605,18 @@
+ 		 * hooked up for embedded
+ 		 */
+ 		SavePanicInfo(debugger_message, debugger_panic_data, debugger_panic_options, debugger_panic_initiator);
+-		const bool stored = yoga_bootlog_panic();
+-		const bool sent = yoga_cdc_panic();
+-		if (!stored && !sent) {
+-			yoga_hold_panic_screen();
++		/* The other CPUs are stopped. Save the whole panic log, backtrace and zones included, and keep the
++		 * panic on the screen: a machine that turns itself off tells its user nothing. */
++		static bool copied;
++		if (!copied) {
++			copied = true;
++			for (const char *p = debug_buf_base; p != NULL && p < debug_buf_ptr; p++) {
++				yoga_bootlog_putc(*p);
++			}
+ 		}
++		const bool stored = yoga_bootlog_panic();
++		(void)yoga_cdc_panic();
++		yoga_hold_panic_screen(stored);
+ 
+ #if DEVELOPMENT || DEBUG
+ 		INJECT_NESTED_PANIC_IF_REQUESTED(PANIC_TEST_CASE_RECURPANIC_POSTLOG);

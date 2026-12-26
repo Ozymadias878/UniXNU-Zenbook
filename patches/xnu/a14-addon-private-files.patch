@@ -1,0 +1,26 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8628,6 +8628,7 @@
+ 		 * replaced on a later boot. */
+ 		const bool bundle_file = !strncmp(name, "GPUBundles/", sizeof("GPUBundles/") - 1);
+ 		const bool library_file = bundle_file || !strncmp(name, "Library/", sizeof("Library/") - 1) ||
++		    !strncmp(name, "private/", sizeof("private/") - 1) ||
+ 		    !strncmp(name, "Applications/", sizeof("Applications/") - 1);
+ 		snprintf(path, sizeof(path), bundle_file ? "/Library/%s" : library_file ? "/%s" : "/private/var/ngpu/%s", name);
+ 		vfs_context_t file_ctx = library_file ? vfs_context_kernel() : ctx;
+@@ -8642,6 +8643,15 @@
+ 			if (error == ENOENT && !(error = native_gpu_addon_parents(p, scratch, path))) {
+ 				error = native_gpu_addon_write(path, data, size, mode, file_ctx);
+ 			}
++			if (error == ELOOP && !strncmp(name, "Library/User Template/", sizeof("Library/User Template/") - 1)) {
++				/* The Data seed links the template's files to the system volume. A home needs preferences it can change. */
++				struct unlink_args request = {.path = scratch + 0xc00};
++				int32_t result = 0;
++				error = copyout(path, request.path, strlen(path) + 1);
++				if (!error && !(error = unlink(p, &request, &result))) {
++					error = native_gpu_addon_write(path, data, size, mode, file_ctx);
++				}
++			}
+ 		}
+ #if XNU_TARGET_OS_OSX
+ 		if (bundle_file && error <= 0) {

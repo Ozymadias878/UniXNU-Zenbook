@@ -1,0 +1,69 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2251,8 +2251,9 @@
+ 	static_memory_end = phystokv(args->topOfKernelData);
+ 	physmap_end = physmap_base + real_phys_size;
+ #else
+-	static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
+-	physmap_end = physmap_base + real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
++	const vm_map_size_t physmap_size = real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
++	vm_map_address_t physmap_limit = (gVirtBase & ~((vm_map_address_t)ARM_TT_L1_OFFMASK)) - ((vm_map_address_t)4 << 30);
++
+ 	arm_vm_outside_init();
+ 	if (arm_vm_outside_end != 0) {
+ 		/*
+@@ -2267,6 +2268,19 @@
+ 		if (arm_vm_outside_va < VM_MIN_KERNEL_AND_KEXT_ADDRESS + ((vm_map_address_t)4 << 30) || arm_vm_outside_va >= under) {
+ 			panic("%s: no addresses below the static region for the memory outside the span", __func__);
+ 		}
++		physmap_limit = arm_vm_outside_va - ((vm_map_address_t)1 << 30);
++	}
++	/*
++	 * The aperture goes below the static region too, as with ARM_LARGE_MEMORY. Behind the static region it takes its
++	 * size from the 48 GiB for everything dynamic, and with 14 GiB of memory the compressor and the zones, whose
++	 * address ranges grow with it, no longer fit beside it. The kernel map reserves these addresses and never
++	 * hands them out.
++	 */
++	physmap_base = physmap_limit - ROUND_L1(physmap_size + ARM64_PHYSMAP_SLIDE_RANGE) + physmap_slide;
++	physmap_end = physmap_base + physmap_size;
++	static_memory_end = phystokv(args->topOfKernelData);
++	if (physmap_base < VM_MIN_KERNEL_AND_KEXT_ADDRESS + ((vm_map_address_t)4 << 30) || physmap_end > physmap_limit) {
++		panic("%s: no addresses below the static region for %lx bytes of memory", __func__, mem_size);
+ 	}
+ #endif // ARM_LARGE_MEMORY
+ #endif
+@@ -2361,6 +2375,8 @@
+ 	 *   the rest of the kernel virtual address space
+ 	 */
+ 	init_ptpages(cpu_tte, physmap_base, ROUND_L1(physmap_end), TRUE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
++#elif !XNU_MONITOR
++	init_ptpages(cpu_tte, physmap_base, ROUND_L1(physmap_end), TRUE, ARM_DYNAMIC_TABLE_XN | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
+ #endif
+ 
+ 
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -616,14 +616,22 @@
+ 
+ 	/*
+ 	 * Setup the V=P bootstrap mapping
+-	 * x5 - total number of L2 entries to allocate
++	 * x5 - total number of L2 entries to allocate. The image and everything
++	 * allocated before arm_vm_init's own tables are at the start of memory,
++	 * so its first 6 GiB are enough, and BOOTSTRAP_TABLE_SIZE is made for that.
+ 	 */
++	mov		x6, #(0x180000000 >> ARM_TT_L2_SHIFT)
+ 	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
++	cmp		x5, x6
++	csel	x5, x5, x6, lo
+ 	/* create_bootstrap_mapping(vbase, pbase, num_ents, L1 table, freeptr) */
+ 	create_bootstrap_mapping x0,  x4,  x5, x1, x2, x6, x10, x11, x12, x13
+ 
+ 	/* Setup the KVA bootstrap mapping */
++	mov		x9, #(0x180000000 >> ARM_TT_L2_SHIFT)
+ 	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
++	cmp		x5, x9
++	csel	x5, x5, x9, lo
+ 	create_bootstrap_mapping x14, x15, x5, x3, x2, x9, x10, x11, x12, x13
+ 
+ 	b Lbootstrap_tables_ready

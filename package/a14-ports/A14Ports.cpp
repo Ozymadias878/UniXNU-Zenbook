@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The USB-A port and the second USB-C port, on macOS's own USB software: this supplies what a Mac's own subclass of AppleUSBXHCI does, the
+// registers, the interrupt and the power. The class and the power of the ports are adapted from UniXNU QcomDwc3.cpp and UniXNU-caihong
+// PadUsbDwc3.cpp. The drive that macOS runs from stays with YogaUsbTransport.cpp.
+#include "OriginalUsbXhciABI.h"
+#include "A14UsbPower.h"
+#include "../yoga-usb/A14Rpmh.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOCatalogue.h>
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOWorkLoop.h>
+#include <IOKit/pwr_mgt/IOPM.h>
+#include <kern/thread.h>
+#include <libkern/OSKextLib.h>
+#include <pexpert/pexpert.h>
+
+extern "C" {
+extern kmod_info_t g_kernel_kmod_info;
+void a14_ports_static_init(void) __asm__("__GLOBAL__sub_I_A14Ports.cpp");
+int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *);
+int armcpu_spi_mask(uint32_t, bool);
+bool yoga_safe_mmio_rd32(const volatile uint32_t *, uint32_t *, uint64_t *);
+bool yoga_safe_mmio_wr32(volatile uint32_t *, uint32_t, uint64_t *);
+void CleanPoC_DcacheRegion(vm_offset_t va, size_t length);
+int a14_drive_mark(uint32_t at, int value);     // YogaUsbTransport.cpp
+}
+
+// What macOS's driver sees of a controller: the block of registers and one interrupt.
+class A14UsbNub final : public IOService {
+    OSDeclareDefaultStructors(A14UsbNub)
+    IOInterruptAction action;
+    OSObject *owner;
+    void *context;
+    bool attached;
+    static void fired(void *self) {
+        auto *nub = static_cast<A14UsbNub *>(self);
+        if (const IOInterruptAction call = __atomic_load_n(&nub->action, __ATOMIC_ACQUIRE)) call(nub->owner, nub->context, nub, 0);
+        else armcpu_spi_mask(nub->line, true);
+    }
+public:
+    uint32_t line;
+    IOReturn getInterruptType(int source, int *type) override {
+        if (source || !type) return kIOReturnNoInterrupt;
+        *type = kIOInterruptTypeLevel;
+        return kIOReturnSuccess;
+    }
+    // macOS's driver takes the interrupt when it starts, gives it back, and takes it again each time the controller goes on.
+    IOReturn registerInterrupt(int source, OSObject *target, IOInterruptAction handler, void *refcon) override {
+        if (source || !handler) return kIOReturnNoInterrupt;
+        if (action) return kIOReturnNoResources;
+        owner = target;
+        context = refcon;
+        __atomic_store_n(&action, handler, __ATOMIC_RELEASE);
+        if (!attached) {
+            const int result = armcpu_spi_attach(line, false, fired, this, nullptr, nullptr);
+            IOLog("A14 ports: interrupt=%u attached=%d\n", line, result);
+            attached = !result;
+        }
+        armcpu_spi_mask(line, true);
+        if (!attached) action = nullptr;
+        return attached ? kIOReturnSuccess : kIOReturnNoResources;
+    }
+    IOReturn unregisterInterrupt(int source) override {
+        if (source) return kIOReturnNoInterrupt;
+        armcpu_spi_mask(line, true);
+        action = nullptr;
+        return kIOReturnSuccess;
+    }
+    IOReturn enableInterrupt(int source) override {
+        if (!source) armcpu_spi_mask(line, false);
+        return source ? kIOReturnNoInterrupt : kIOReturnSuccess;
+    }
+    IOReturn disableInterrupt(int source) override {
+        if (!source) armcpu_spi_mask(line, true);
+        return source ? kIOReturnNoInterrupt : kIOReturnSuccess;
+    }
+};
+OSDefineMetaClassAndStructors(A14UsbNub, IOService)
+
+class A14Xhci final : public AppleUSBXHCI {
+    OSDeclareDefaultStructors(A14Xhci)
+    IOTimerEventSource *timer;
+    uint64_t active, window;            // the last transfer, and how long after it to look often
+    static volatile uint32_t *at(void *base, uint32_t offset) {
+        return reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset);
+    }
+    uint64_t place(uint32_t ring) const {
+        const volatile uint32_t *reg = registers + ((registers[6] & ~31u) + 0x20 + 0x20 * ring) / 4 + 6;
+        const uint64_t low = reg[0];
+        return (low | uint64_t(reg[1]) << 32) & ~15ull;
+    }
+    // macOS's driver puts its events on three rings, each with an interrupt of its own, and will not start with fewer. The laptop has a line
+    // for the first ring only (macOS uses it for the ports), so a timer looks at the other two, as in QcomDwc3.cpp.
+    static void look(OSObject *object, IOTimerEventSource *source) {
+        auto *self = static_cast<A14Xhci *>(object);
+        if (self->isInactive()) return;
+        // Run without halt or suspend. IOKit's power state says nothing here, it stays 0 without IOKit's power management.
+        const volatile uint32_t *op = self->registers + (self->registers[0] & 0xff) / 4;
+        if ((op[0] & 1) && !(op[1] & 1)) {
+            const uint64_t before = place2(self);
+            self->isochronousInterrupt(nullptr, 0);
+            for (unsigned i = 0; i < 16; ++i) {
+                const uint64_t from = self->place(1);
+                self->ioInterrupt(nullptr, 0);
+                if (self->place(1) == from) break;
+            }
+            if (place2(self) != before) __atomic_store_n(&self->active, mach_absolute_time(), __ATOMIC_RELAXED);
+        }
+        const bool often = mach_absolute_time() - __atomic_load_n(&self->active, __ATOMIC_RELAXED) < self->window;
+        source->setTimeoutUS(often ? 100 : self->used ? 4000 : 20000);
+    }
+    static uint64_t place2(const A14Xhci *self) { return self->place(1) ^ self->place(2) << 1; }
+public:
+    volatile uint32_t *registers;
+    bool lowFirst;          // the emulator's controller takes the halves of a 64-bit register the other way round
+    bool used;              // something is plugged in
+    bool start(IOService *provider) override {
+        if (!AppleUSBXHCI::start(provider)) return false;
+        nanoseconds_to_absolutetime(20000000, &window);
+        IOWorkLoop *loop = getWorkLoop();
+        timer = IOTimerEventSource::timerEventSource(this, look);
+        if (!loop || !timer || loop->addEventSource(timer) != kIOReturnSuccess) {
+            OSSafeReleaseNULL(timer);
+            AppleUSBXHCI::stop(provider);
+            return false;
+        }
+        timer->setTimeoutUS(4000);
+        return true;
+    }
+    void stop(IOService *provider) override {
+        if (timer) {
+            timer->cancelTimeout();
+            if (IOWorkLoop *loop = timer->getWorkLoop()) loop->removeEventSource(timer);
+            OSSafeReleaseNULL(timer);
+        }
+        AppleUSBXHCI::stop(provider);
+    }
+    IOReturn ringDoorbell(uint32_t slot, uint32_t target) override {
+        const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, target);
+        const uint64_t now = mach_absolute_time();
+        const bool idle = now - __atomic_exchange_n(&active, now, __ATOMIC_RELAXED) >= window;
+        if (idle && timer) timer->setTimeoutUS(100);
+        return result;
+    }
+    uint32_t XHCI_DESIRED_POWER() override { return 3; }    // on: an idle port must not switch the controller off
+    uint32_t XHCI_READ32(void *base, uint32_t offset) override { return *at(base, offset); }
+    uint64_t XHCI_READ64(void *base, uint32_t offset) override {
+        volatile uint32_t *reg = at(base, offset);
+        const uint64_t low = reg[0];
+        return low | uint64_t(reg[1]) << 32;
+    }
+    // As dwc3/host.c asks for (write-64-hi-lo-quirk): two writes, the upper half first.
+    void XHCI_WRITE64(void *base, uint32_t offset, uint64_t value) override {
+        volatile uint32_t *reg = at(base, offset);
+        reg[!lowFirst] = uint32_t(value >> (lowFirst ? 0 : 32));
+        __asm__ volatile("dsb sy" ::: "memory");
+        reg[lowFirst] = uint32_t(value >> (lowFirst ? 32 : 0));
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+};
+OSDefineMetaClassAndStructors(A14Xhci, AppleUSBXHCI)
+
+namespace {
+
+#define A14_RARE __attribute__((noinline, cold, minsize))
+
+struct Window {
+    IOMemoryMap *map = nullptr;
+    volatile uint32_t *base = nullptr;
+    uint32_t start = 0, bytes = 0;
+    A14_RARE bool open(uint64_t address, uint32_t length) {
+        IODeviceMemory *memory = IODeviceMemory::withRange(address, length);
+        map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+        OSSafeReleaseNULL(memory);
+        base = map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
+        start = uint32_t(address);
+        bytes = length;
+        return base != nullptr;
+    }
+    ~Window() { OSSafeReleaseNULL(map); }
+    A14_RARE uint32_t read(uint32_t reg) const {
+        uint32_t value = 0;
+        if (reg < bytes) (void)yoga_safe_mmio_rd32(base + reg / 4, &value, nullptr);
+        return value;
+    }
+    A14_RARE void write(uint32_t reg, uint32_t value) const { if (reg < bytes) (void)yoga_safe_mmio_wr32(base + reg / 4, value, nullptr); }
+};
+
+// Physical addresses for A14UsbPower.h.
+struct Hardware {
+    Window windows[12];
+    unsigned count = 0;
+    A14_RARE bool add(uint32_t address, uint32_t bytes) {
+        return count < sizeof windows / sizeof *windows && windows[count].open(address, bytes) && ++count;
+    }
+    A14_RARE const Window *find(uint32_t address) const {
+        for (unsigned i = 0; i < count; ++i) if (address - windows[i].start < windows[i].bytes) return windows + i;
+        return nullptr;
+    }
+    uint32_t read(uint32_t address) const { const Window *w = find(address); return w ? w->read(address - w->start) : 0; }
+    void write(uint32_t address, uint32_t value) const { if (const Window *w = find(address)) w->write(address - w->start, value); }
+    void sleep(unsigned ms) const { IOSleep(ms); }
+    void delay(unsigned us) const { IODelay(us); }
+};
+
+struct Host { A14Xhci *driver; const char *name; uint32_t now, told, same, reports; };
+Host hosts[2];
+bool managed;           // IOKit's power management runs, and switches things on and off by itself
+
+A14_RARE bool registerClasses()
+{
+    const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBXHCI");
+    void *handle = loaded == kOSReturnSuccess || loaded == kOSKextReturnStartStopError ? OSMetaClass::preModLoad(g_kernel_kmod_info.name) : nullptr;
+    if (handle) a14_ports_static_init();
+    const OSReturn registered = handle ? OSMetaClass::postModLoad(handle) : kOSReturnError;
+    if (registered) IOLog("A14 ports: USB load=%x classes=%x\n", unsigned(loaded), unsigned(registered));
+    return !registered;
+}
+
+// Which drivers take USB keyboards and mice. The kernel part of macOS 27.3 has both, but asks for them only for a keyboard before login: later
+// DriverKit's serve them, which does not run here. The first two are what Apple's IOUSBHostHIDDeviceSafeBoot asks for: a class alone matches nothing.
+A14_RARE void matchInput()
+{
+    struct Pair { const char *key, *text; uint32_t number; };
+    static const Pair wanted[3][6] = {
+        {{"CFBundleIdentifier", "com.apple.driver.usb.IOUSBHostHIDDevice", 0}, {"IOClass", "IOUSBHostHIDDevice", 0}, {"HIDDefaultBehavior", "", 0},
+         {"IOProviderClass", "IOUSBHostInterface", 0}, {"bInterfaceClass", nullptr, 3}, {"bInterfaceSubClass", nullptr, 0}},
+        {{"CFBundleIdentifier", "com.apple.driver.usb.IOUSBHostHIDDevice", 0}, {"IOClass", "IOUSBHostHIDDevice", 0}, {"HIDDefaultBehavior", "", 0},
+         {"IOProviderClass", "IOUSBHostInterface", 0}, {"bInterfaceClass", nullptr, 3}, {"bInterfaceSubClass", nullptr, 1}},
+        {{"CFBundleIdentifier", "com.apple.iokit.IOHIDFamily", 0}, {"IOClass", "IOHIDEventDriver", 0}, {"IOProviderClass", "IOHIDInterface", 0},
+         {"Transport", "USB", 0}, {"IOProbeScore", nullptr, 9000}},
+    };
+    OSArray *drivers = OSArray::withCapacity(3);
+    for (const auto &pairs : wanted) {
+        OSDictionary *settings = OSDictionary::withCapacity(6);
+        for (const Pair &pair : pairs) {
+            if (!pair.key) continue;
+            OSObject *value = pair.text ? const_cast<OSSymbol *>(OSSymbol::withCString(pair.text)) : static_cast<OSObject *>(OSNumber::withNumber(pair.number, 32));
+            if (settings && value) settings->setObject(pair.key, value);
+            OSSafeReleaseNULL(value);
+        }
+        if (drivers && settings) drivers->setObject(settings);
+        OSSafeReleaseNULL(settings);
+    }
+    // The one it has waits for macOS's driver loader when it is asked for a keyboard, and wins against these.
+    OSDictionary *old = OSDictionary::withCapacity(1);
+    OSString *name = OSString::withCString("IOUSBHostHIDDevice");
+    if (old && name && old->setObject("IOClass", name)) gIOCatalogue->removeDrivers(old, false);
+    OSSafeReleaseNULL(name);
+    OSSafeReleaseNULL(old);
+    if (!drivers || !gIOCatalogue->addDrivers(drivers, false)) IOLog("A14 ports: no input drivers\n");
+    OSSafeReleaseNULL(drivers);
+}
+
+A14_RARE bool publish(Host &host, uint64_t address, uint32_t line, uint32_t number, bool lowFirst)
+{
+    static IOPMPowerState states[2] = {{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0}};
+    auto *nub = OSTypeAlloc(A14UsbNub);
+    IODeviceMemory *range = IODeviceMemory::withRange(address, 0x8000);
+    const OSObject *entry = range;
+    OSArray *ranges = range ? OSArray::withObjects(&entry, 1) : nullptr;
+    IOService *platform = IOService::getPlatform();
+    auto *driver = OSTypeAlloc(A14Xhci);
+    bool started = false;
+    if (nub && nub->init() && ranges && driver && driver->init() && nub->attach(platform)) {
+        nub->line = line;
+        nub->setDeviceMemory(ranges);
+        nub->setName("a14-usb");
+        nub->setProperty("bus-number", &number, sizeof number);
+        nub->PMinit();
+        platform->joinPMtree(nub);
+        if (!nub->registerPowerDriver(nub, states, 2)) {
+            nub->makeUsable();
+            nub->changePowerStateTo(1);
+        }
+        nub->registerService();
+        IOMemoryMap *map = nub->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);     // stays, like the controller
+        driver->registers = map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
+        driver->lowFirst = lowFirst;
+        started = map && driver->attach(nub) && driver->start(nub);
+    }
+    OSSafeReleaseNULL(ranges);
+    OSSafeReleaseNULL(range);
+    if (started) {
+        host.driver = driver;
+        driver->makeUsable();
+        driver->changePowerStateTo(3);
+        for (unsigned i = 0; i < 200 && !managed; ++i) {
+            IOSleep(10);
+            managed = driver->getPowerState() == 3;
+        }
+        IOLog("A14 ports: %s starts, power management=%u\n", host.name, unsigned(managed));
+    }
+    return started;
+}
+
+// The power management of IOKit does not run in this kernel, so whatever appears below a controller waits for power for good.
+// This gives it. When it does run, all of it is at full power already.
+A14_RARE void power(IOService *service, unsigned long state, IOService *from)
+{
+    static const char asked[] = "a14-power-asked", forced[] = "a14-power-forced";
+    if (service->getPowerState() >= state) return;
+    if (!service->getProperty(asked)) {
+        service->setProperty(asked, kOSBooleanTrue);
+        service->makeUsable();
+        service->changePowerStateTo(state);
+        service->changePowerStateToPriv(state);
+        return;
+    }
+    // Still off in the next round: macOS's power management is not running, so do what it would do. Once, because nothing turns it off again.
+    if (managed || service->getProperty(forced)) return;
+    service->setProperty(forced, kOSBooleanTrue);
+    if (!from) service->powerStateWillChangeTo(kIOPMPowerOn, state, service);
+    else service->powerStateDidChangeTo(kIOPMPowerOn, 3, from);
+    service->setPowerState(state, service);
+    if (!from) service->powerStateDidChangeTo(kIOPMPowerOn, state, service);
+}
+
+struct Seen { uint32_t devices, sum, others; };
+
+A14_RARE void visit(IOService *parent, unsigned depth, Seen &seen, bool tell)
+{
+    OSIterator *children = depth < 16 ? parent->getChildIterator(gIOServicePlane) : nullptr;
+    while (OSObject *object = children ? children->getNextObject() : nullptr) {
+        IOService *service = OSDynamicCast(IOService, object);
+        if (!service || service->isInactive() || service->metaCast("IOUserClient")) continue;
+        const bool port = service->metaCast("AppleUSBHostPort") != nullptr, device = service->metaCast("IOUSBHostDevice") != nullptr;
+        const auto number = [&](const char *key) {
+            OSNumber *value = OSDynamicCast(OSNumber, service->getProperty(key));
+            return value ? value->unsigned32BitValue() : 0;
+        };
+        if (device) {
+            ++seen.devices;
+            seen.sum += uint32_t(service->getRegistryEntryID()) * 31 + 1;
+        } else ++seen.others;
+        if (tell && !port) IOLog("A14 ports: %*s%s %x:%x speed=%u\n", int(depth), "", service->getMetaClass()->getClassName(), number("idVendor"),
+                        number("idProduct"), number("Device Speed"));
+        // With power management the ports only have to be asked, and what hangs on them follows.
+        if ((port || !managed) && service->getProperty("IOPowerManagement")) {
+            if (port) power(service, 3, nullptr);
+            else if (device) power(service, 2, parent);
+            else if (const unsigned long state = service->maxCapabilityForDomainState(kIOPMPowerOn)) power(service, state, nullptr);
+        }
+        visit(service, depth + 1, seen, tell);
+    }
+    OSSafeReleaseNULL(children);
+}
+
+A14_RARE void look(Host &host, bool force)
+{
+    Seen seen = {};
+    power(host.driver, 3, nullptr);
+    visit(host.driver, 0, seen, false);
+    host.driver->used = seen.devices != 0;
+    // Said once it has been the same for two seconds, and not forever if a device keeps coming and going.
+    const uint32_t now = seen.sum + seen.others;
+    host.same = now == host.now ? host.same + 1 : 0;
+    host.now = now;
+    if (!force && (host.same != 10 || now == host.told || host.reports >= 30)) return;
+    host.told = now;
+    ++host.reports;
+    const volatile uint32_t *op = host.driver->registers + (host.driver->registers[0] & 0xff) / 4;
+    const uint32_t ports = host.driver->registers[1] >> 24;
+    IOLog("A14 ports: %s devices=%u limits=%x cmd=%x status=%x", host.name, seen.devices, host.driver->registers[1], op[0], op[1]);
+    for (uint32_t i = 0; i < ports && i < 8; ++i) IOLog(" %x", op[0x100 + 4 * i]);
+    IOLog("\n");
+    if (seen.devices) visit(host.driver, 1, seen, true);
+}
+
+A14_RARE bool prepare(const a14::UsbCore &core, Hardware &hardware, Window &smmu, IOBufferMemoryDescriptor *table, uint32_t &bank)
+{
+    a14::UsbPower<Hardware> usb(hardware, core);
+    const uint32_t gcc = a14::kGcc;
+    IOLog("A14 ports: %s before: power=%x reset=%x clocks=%x %x %x", core.name, hardware.read(gcc + core.power), hardware.read(gcc + core.reset),
+          hardware.read(gcc + core.clocks[0]), hardware.read(gcc + core.clocks[1]), hardware.read(gcc + core.clocks[4]));
+    if (usb.answers()) IOLog(" id=%x control=%x general=%x", usb.dwc(0xc120), usb.dwc(0xc110), usb.dwc(0xf8808));
+    IOLog("\n");
+    a14::UsbStep links[2] = {};
+    const a14::UsbStep step = usb.start(links);
+    IOLog("A14 ports: %s start=%d fast=%d %d", core.name, step, links[0], links[1]);
+    if (step == a14::kUsbReady || step >= a14::kUsbNoCore)
+        IOLog(" id=%x version=%x cap=%x params=%x control=%x general=%x", usb.dwc(0xc120), usb.dwc(0xc1a0), usb.dwc(0), usb.dwc(4), usb.dwc(0xc110), usb.dwc(0xf8808));
+    IOLog("\n");
+    if (step != a14::kUsbReady) return false;
+    a14::SmmuPlace place;
+    const int answer = a14::smmuCached(smmu, core.stream, 0x1420, table->getPhysicalSegment(0, nullptr, 0), bank, place);
+    IOLog("A14 ports: %s memory=%d bank=%u group=%u was %x %x\n", core.name, answer, place.bank, place.group, place.match, place.target);
+    return answer == a14::kCachedDone;
+}
+
+// Two supplies are the drive's as well, and on. These are the ports' own.
+A14_RARE void supplies()
+{
+    A14Rpmh<Window> rails("A14 ports");
+    if (!rails.open()) return;
+    rails.rail("ldoe2", 880);
+    rails.rail("ldoe3", 1200);
+    rails.rail("ldoc3", 912);
+    rails.rail("ldob4", 1800);
+    rails.rail("ldob13", 3072);
+    rails.rail("ldod3", 1800);
+    rails.rail("ldob14", 3072);
+}
+
+A14_RARE void startPorts()
+{
+    auto *hardware = IONew(Hardware, 1);
+    auto *smmu = IONew(Window, 1);
+    auto *table = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), 4096, 4096);
+    if (!hardware || !smmu || !table || table->prepare()) return;
+    new (hardware) Hardware;
+    new (smmu) Window;
+    auto *entries = static_cast<uint64_t *>(table->getBytesNoCopy());
+    a14::smmuCachedTable(entries);
+    CleanPoC_DcacheRegion(vm_offset_t(entries), 4096);
+    supplies();
+    bool mapped = smmu->open(0x15000000, 0x100000) && hardware->add(a14::kGcc, 0xb0000) && hardware->add(a14::kTcsr + 0x15000, 0x1000) &&
+                  hardware->add(a14::kTlmm + 0x1000 * 184, 0x1000) && hardware->add(0x088e0000, 0x8000) && hardware->add(0x00fd9000, 0x1000) &&
+                  hardware->add(0x0c400000, 0x4000) && hardware->add(0x0c432000, 0x4000) && hardware->add(0x0c440000, 0x8000) && hardware->add(0x0c500000, 0x400000);
+    uint32_t bank = 0xff;
+    for (unsigned i = 0; mapped && i < 2; ++i) {
+        const a14::UsbCore &core = a14::kUsbCores[i];
+        if (!hardware->add(core.base, 0xfd000)) break;
+        if (i) IOLog("A14 ports: repeater=%x\n", unsigned(a14::usbRepeater(*hardware)));
+        hosts[i].name = core.name;
+        if (prepare(core, *hardware, *smmu, table, bank)) IOLog("A14 ports: %s driver=%u\n", core.name, unsigned(publish(hosts[i], core.base, core.interrupt, i + 1, false)));
+    }
+    // The table and the windows stay: the controllers use the one, and a fault report the others.
+}
+
+// The emulator's second USB controller, which sits on its PCI bus, instead of the laptop's two.
+A14_RARE void startEmulator()
+{
+    Window config;
+    if (!config.open(0x3f000000, 0x100000)) return;
+    for (uint32_t slot = 0, found = 0; slot < 32; ++slot) {
+        const uint32_t at = slot << 15;
+        if (config.read(at + 8) >> 8 != 0x0c0330 || ++found < 2) continue;
+        config.write(at + 4, 6);
+        const uint64_t base = (config.read(at + 0x10) & ~15u) | uint64_t(config.read(at + 0x14)) << 32;
+        const uint32_t pin = (config.read(at + 0x3c) >> 8 & 0xff) - 1;
+        hosts[0].name = "emulator";
+        const bool started = publish(hosts[0], base, 32 + 3 + ((slot + pin) & 3), 1, true);
+        IOLog("A14 ports: emulator slot=%u base=%llx driver=%u\n", slot, base, unsigned(started));
+        return;
+    }
+}
+
+constexpr uint32_t kMarkAt = 24;    // in the header of a14-adsp.bin (A14Adsp.h)
+constexpr int kTry = 1;             // the next one after a change that makes new tries worthwhile
+
+void work(void *mode, wait_result_t)
+{
+    const bool emulator = reinterpret_cast<uintptr_t>(mode) == 2;
+    bool go = emulator;
+    if (!emulator) {
+        // After the desktop's own start. A start that never came back from here leaves its mark, and after two of those the ports stay off.
+        int mark = -1;
+        for (unsigned i = 0; i < 60 && mark < 0; ++i) {
+            IOSleep(1000);
+            mark = a14_drive_mark(kMarkAt, -1);
+        }
+        IOSleep(15000);
+        const int tries = mark >> 2 == kTry ? mark & 3 : 0;
+        go = mark >= 0 && tries < 2 && a14_drive_mark(kMarkAt, kTry << 2 | (tries + 1)) >= 0;
+        IOLog("A14 ports: mark=%d go=%u\n", mark, unsigned(go));
+    }
+    if (go && registerClasses()) {
+        matchInput();
+        if (emulator) startEmulator();
+        else startPorts();
+        for (unsigned round = 0;; ++round) {
+            for (Host &host : hosts) if (host.driver) look(host, round == 50);
+            // Alive for ten seconds with the ports on.
+            if (round == 50 && !emulator) (void)a14_drive_mark(kMarkAt, 0);
+            IOSleep(200);
+        }
+    }
+    thread_terminate(current_thread());
+}
+
+}  // namespace
+
+extern "C" void a14_ports_probe(void)
+{
+    unsigned mode = 1;
+    PE_parse_boot_argn("a14-ports", &mode, sizeof mode);
+    thread_t thread = nullptr;
+    if (mode && kernel_thread_start(work, reinterpret_cast<void *>(uintptr_t(mode)), &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}

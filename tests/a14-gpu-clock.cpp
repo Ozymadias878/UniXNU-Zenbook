@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Host test of package/yoga-usb/A14GpuClock.h:
+//   g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -I package/yoga-usb tests/a14-gpu-clock.cpp -o /tmp/a14-gpu-clock && /tmp/a14-gpu-clock
+#include "A14GpuClock.h"
+#include <cassert>
+#include <cstdio>
+#include <initializer_list>
+
+// The management processor: it reads a question when the bell rings and answers a while later, sometimes with something else before it.
+struct Gmu {
+    uint32_t words[3072] = {};
+    uint32_t level = 0, rings = 0, delay = 3, waits = 0, extra = 0, refuse = 0;
+    bool dead = false, pending = false;
+    uint32_t header = 0;
+    uint32_t read(uint32_t at) const { assert(at % 4 == 0 && at < sizeof(words)); return words[at / 4]; }
+    void write(uint32_t at, uint32_t value) { assert(at % 4 == 0 && at < sizeof(words)); words[at / 4] = value; }
+    void put(uint32_t a, uint32_t b, uint32_t c) {
+        uint32_t &w = words[(72 + 44) / 4];
+        for (uint32_t v : {a, b, c, 0xfafafafau}) { words[2048 + w] = v; w = (w + 1) % 1024; }
+    }
+    void ring() {
+        ++rings;
+        if (dead) return;
+        uint32_t &r = words[(24 + 40) / 4];
+        const uint32_t w = words[(24 + 44) / 4];
+        assert((r + 4) % 1024 == w);
+        header = words[1024 + r];
+        assert((header & 0xff) == 30 && (header >> 8 & 0xff) == 4);
+        assert(words[1024 + (r + 1) % 1024] == 1 && words[1024 + (r + 2) % 1024] == words[1024 + (r + 3) % 1024]);
+        level = words[1024 + (r + 2) % 1024];
+        r = w;
+        pending = true;
+        waits = 0;
+    }
+    void pause(uint32_t us) {
+        assert(us == 100);
+        if (!pending || ++waits < delay) return;
+        pending = false;
+        for (uint32_t i = 0; i < extra; ++i) put(3 << 8 | 126, 0x123u << 20, 0);
+        put(3 << 8 | 126, header, refuse);
+    }
+};
+
+int main()
+{
+    {
+        Gmu gmu;
+        a14::GmuMail<Gmu> mail{gmu};
+        for (uint32_t i = 0; i < 6000; ++i) {     // round both queues, and round the numbers
+            gmu.extra = i % 3;
+            gmu.delay = i % 7;
+            assert(mail.vote(i % 9) == 0);
+            assert(gmu.level == i % 9 && gmu.rings == i + 1);
+        }
+        gmu.refuse = 5;
+        assert(mail.vote(2) == -3);
+        gmu.refuse = 0;
+        gmu.dead = true;
+        assert(mail.vote(3) == -4);
+        assert(mail.vote(3) == -1);
+    }
+    {
+        a14::GpuPace pace = {2, 5, 8, 5};
+        const auto run = [&](uint32_t percent, uint32_t ms, int temperature = 500) {
+            for (uint32_t t = 0; t < ms * 1000;) {
+                const uint32_t us = pace.pauseUs();
+                pace.next(us * percent / 100, us, temperature);
+                t += us;
+            }
+            return pace.now;
+        };
+        assert(run(0, 900) == 5 && run(0, 200) == 2);      // idle for a second
+        assert(run(5, 32) == 5);                           // the first look after work came
+        assert(run(20, 5000) == 5);
+        assert(run(60, 8) == 8);
+        assert(run(25, 5000) == 8);                        // the same work at the higher clock
+        assert(run(5, 250) == 8 && run(5, 100) == 5);
+        assert(run(100, 5000) == 8);
+        assert(run(100, 8, 905) == 5 && run(100, 1000, 870) == 5 && run(100, 8, 840) == 8);   // too hot, until it has cooled down
+        assert(run(100, 8, 9999) == 5);                    // no sensor
+        assert(run(0, 1100) == 2 && run(80, 32) == 8);
+        // Nothing above the usual level.
+        pace = {1, 3, 3, 3};
+        assert(run(100, 1000) == 3 && run(0, 1100) == 1 && run(1, 32) == 3);
+        // Work that comes in bursts, a job of 2 ms every 16: no going up and down.
+        pace = {2, 5, 8, 5};
+        uint32_t changes = 0;
+        for (uint32_t i = 0; i < 1000; ++i) {
+            const uint32_t before = pace.now;
+            changes += pace.next(i % 2 ? 2000 : 0, 8000, 500) != before;
+        }
+        printf("light work: %u changes in 8 s\n", changes);
+        assert(!changes);
+    }
+    puts("PASS");
+}

@@ -1,0 +1,62 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1899,6 +1899,12 @@
+     0, 0, rsr_version_sysctl, "I", "");
+ #endif /* XNU_TARGET_OS_OSX */
+ 
++/* Starts of hidd and of WindowServer, and the process IDs of the Dock and the Finder. */
++extern uint32_t yoga_gui_starts[2];
++extern int yoga_desktop_pids[2];
++uint32_t yoga_gui_starts[2];
++int yoga_desktop_pids[2];
++
+ /*
+  * exec_mach_imgact
+  *
+@@ -2782,6 +2788,17 @@
+ 
+ 	proc_setexecutableuuid(p, &load_result.uuid[0]);
+ 
++	/* The programs that read the input devices. A14Input.cpp takes its trackpad back when they keep restarting. */
++	if (strcmp(p->p_comm, "hidd") == 0) {
++		os_atomic_inc(&yoga_gui_starts[0], relaxed);
++	} else if (strcmp(p->p_comm, "WindowServer") == 0) {
++		os_atomic_inc(&yoga_gui_starts[1], relaxed);
++	} else if (strcmp(p->p_comm, "Dock") == 0) {
++		os_atomic_store(&yoga_desktop_pids[0], proc_getpid(p), relaxed);
++	} else if (strcmp(p->p_comm, "Finder") == 0) {
++		os_atomic_store(&yoga_desktop_pids[1], proc_getpid(p), relaxed);
++	}
++
+ 	/* exec-log=1 (bring-up, default off): report every image activation on the console. */
+ 	{
+ 		static int exec_log = -1;
+@@ -2791,7 +2808,12 @@
+ 			exec_log = value;
+ 		}
+ 		if (exec_log) {
+-			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
++			/* launchd names the job in xpcproxy's first argument, which tells which job keeps failing. */
++			const char *job = "";
++			if (strcmp(p->p_comm, "xpcproxy") == 0 && imgp->ip_argc > 1) {
++				job = imgp->ip_startargv + strlen(imgp->ip_startargv) + 1;
++			}
++			printf("exec: pid %d %s%s%s\n", proc_getpid(p), p->p_comm, *job ? " " : "", job);
+ 		}
+ 	}
+ 
+@@ -5265,6 +5287,14 @@
+ 	}
+ 
+ bad:
++	/* exec-log=1: a job whose program cannot start only shows as the exit of xpcproxy. */
++	if (error && strcmp(ap->p_comm, "xpcproxy") == 0) {
++		int exec_log = 0;
++		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log) {
++			printf("exec: pid %d xpcproxy cannot start %s: error %d\n", proc_getpid(ap),
++			    imgp && imgp->ip_strings ? imgp->ip_strings : "its program", error);
++		}
++	}
+ 
+ 	if (error == 0) {
+ 		/* reset delay idle sleep status if set */

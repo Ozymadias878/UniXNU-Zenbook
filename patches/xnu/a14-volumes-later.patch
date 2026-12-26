@@ -1,0 +1,73 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8074,6 +8074,27 @@
+ #error The offline owner cache mount is a development instrument
+ #endif
+ extern int native_verified_block_volume_device(const char *, dev_t *, char *, size_t);
++
++/*
++ * The root volume is up before APFS has published the others: it reads their checkpoints from the drive meanwhile, next to the read-ahead.
++ * Looking once found no Data volume in one start of a14-usb-31, which ended in a panic. So: look again until it is there.
++ */
++static bool
++a14_volume_later(const char *name, uint32_t *waited)
++{
++	if (*waited >= 20000) {
++		printf("A14 storage: no %s volume after %u ms\n", name, *waited);
++		return false;
++	}
++	(void)tsleep(waited, PWAIT, "a14volume", hz / 50);
++	*waited += 20;
++	return true;
++}
++static void
++a14_volume_found(const char *name, uint32_t waited)
++{
++	printf("A14 storage: %s volume there after %u ms\n", name, waited);
++}
+ #if defined(XNU_OWNER_BOOT_MANIFEST) && XNU_OWNER_BOOT_MANIFEST
+ extern int native_owner_publish_boot_manifest(dev_t, const char *, dev_t, const char *);
+ #endif
+@@ -8154,8 +8175,10 @@
+ 	    native_verified_block_root_authorized(root_device);
+ 	if (!root_authorized) goto done;
+ 	native_owner_cache_stage = 1;
+-	if (!native_verified_block_volume_device(volume, &selected, device_path,
+-	    sizeof(device_path))) goto done;
++	uint32_t waited = 0;
++	while (!native_verified_block_volume_device(volume, &selected, device_path,
++	    sizeof(device_path))) if (!a14_volume_later("SystemOS", &waited)) goto done;
++	a14_volume_found("SystemOS", waited);
+ 	strlcpy(native_owner_cache_device_path, device_path, sizeof(native_owner_cache_device_path));
+ 	native_owner_cache_selected_device = selected;
+ 	native_owner_cache_stage = 2;
+@@ -9405,10 +9428,13 @@
+ 	if (!error) error = native_gpu_addon_parents(p, scratch, "/private/var/ngpu/preboot/Cryptexes/App/");
+ 	if (error) goto done;
+ 	native_owner_app_cryptex_stage = 1;
+-	if (!native_verified_block_volume_device(XNU_OWNER_APP_VOLUME_UUID, &selected, device_path, sizeof(device_path))) {
++	uint32_t waited = 0;
++	while (!native_verified_block_volume_device(XNU_OWNER_APP_VOLUME_UUID, &selected, device_path, sizeof(device_path))) {
++		if (a14_volume_later("App", &waited)) continue;
+ 		error = ENODEV;
+ 		goto done;
+ 	}
++	a14_volume_found("App", waited);
+ 	native_owner_app_cryptex_stage = 2;
+ 	/* The APFS mount arguments of the SystemOS volume's mount (native_owner_cache_prepare). */
+ 	memcpy(payload, &spec, sizeof(spec));
+@@ -9696,8 +9722,12 @@
+ 	vnode_t data_root = NULLVP;
+ 	char device_path[64] = "/dev/md0";
+ #if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
+-	if (!native_ram_block_volume_seed(XNU_OWNER_DATA_VOLUME_UUID, &device, device_path,
+-	    sizeof(device_path), &base, &size, native_owner_data_seed_sha256)) { error = ENOENT; goto done; }
++	uint32_t waited = 0;
++	while (!native_ram_block_volume_seed(XNU_OWNER_DATA_VOLUME_UUID, &device, device_path,
++	    sizeof(device_path), &base, &size, native_owner_data_seed_sha256)) {
++		if (!a14_volume_later("Data", &waited)) { error = ENOENT; goto done; }
++	}
++	a14_volume_found("Data", waited);
+ 	if (!size || size > UINT64_C(0x10000000000) || (size & 4095)) goto done;
+ #else
+ 	device = mdevlookup(0);

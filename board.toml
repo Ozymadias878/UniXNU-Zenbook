@@ -1,0 +1,174 @@
+schema_version = 2
+
+[board]
+name = "zenbook-a14"
+soc = "X1P42100"
+soc_source = "sm8750"
+os_profile = "macos-27.3-26C5035r"
+description = "ASUS Zenbook A14 UX3407QA (Snapdragon X Plus X1P42100, Adreno X1-45): native EL1 4 KiB macOS 27.3 bring-up via stock ARM64 UEFI"
+kit = "zenbook-a14"
+example = false
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "GopFramebuffer",
+  "ShengUfs",
+  "RamBlock",
+  "Adreno740",
+  "AdrenoMetal",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+]
+
+[kernel]
+defconfig = "zenbook_a14_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8750.config", "os:configs/macos.config"]
+patch_series = ["arch:patches/xnu/series", "device:patches/xnu/purwa-series", "os:patches/xnu/series", "device:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "build-yoga-stage1-stubs.py",
+  "build-yoga-usb-storage.py",
+  "build-yoga-display.py",
+  "build-yoga-adreno.py",
+  "build-adreno740-accelerator.py",
+]
+
+[kernel.embedded_components]
+GopFramebuffer = "build-yoga-display.py"
+SoftwareAES = "build-yoga-display.py"
+ShengUfs = "build-yoga-usb-storage.py"
+RamBlock = "build-yoga-usb-storage.py"
+Adreno740 = "build-yoga-adreno.py"
+
+[device_tree]
+source = "device:dts/zenbook_a14.dts"
+include_dirs = ["device:dts"]
+
+[adt.chosen.u32]
+# X1E has no Apple CTRR. XNU requires the explicit 32-bit capability at TUNABLES.
+kernel-ctrr-to-be-enabled = 0
+
+[adt.defaults.u32]
+# Holds until package/yoga-usb/A14Sleep.cpp has said how it wakes the laptop (patches/xnu/a14-sleep.patch).
+sleep-disabled = 1
+# No Apple PMGR, SEP or DCP: report a virtual platform so AMFI does not wait for
+# ApplePMGRNub and WindowServer takes the IOMFBDisplay path.
+vmm-present = 1
+# BCM2837 compiles with CONFIG_VNODES=1024 (<xsmall>), clipping desiredvnodes to
+# 1024 and triggering vnode-limit kills (~172 s in #58). XNU reads /defaults/kern.maxvnodes
+# before clipping: 14 GiB owned window / 64 KiB + 1024 = 230400.
+"kern.maxvnodes" = 230400
+
+[adt.product.u32]
+# The OS profile describes a MacBook Pro with a rounded display and a camera inside it, which macOS 27 dresses up as an island. This panel
+# is a plain rectangle. The first setting alone changed nothing (a14-usb-12); the subtype is what iOS picks a screen's cut-outs by.
+partially-occluded-display = 0
+has-round-cornered-mac-display = 0
+artwork-device-subtype = 0
+
+# Adreno X1-45 resources (Linux purwa.dtsi). The node name is an interface of the inherited code.
+[adt.chosen.yoga-gpu.u32]
+chip-id = 0x43030c00
+gpu-base = 0x03d00000
+gpu-size = 0x40000
+gmu-base = 0x03d6a000
+gmu-size = 0x35000
+smmu-base = 0x03da0000
+smmu-size = 0x40000
+gpucc-base = 0x03d90000
+gpucc-size = 0xa000
+gpu-spi = 300
+hfi-spi = 304
+gmu-spi = 305
+gpu-sid = 0
+gmu-sid = 5
+
+[payload]
+volume = "ZENA14"
+size_mib = 200
+loader = "payload"
+title = "UniXNU macOS 27.3 (Zenbook A14)"
+kernel_args = [
+  "-v",
+  "serial=0",
+  "timebase-hz=24000000",
+  "timebase-user=1",
+  "cs-lazy=1",
+  "debug=0x14e",
+  "sched_preemption_disable_debug_mode=0",
+  "interrupt-masked-debug-mode=0",
+  "acm_fastsim=1",
+  "smp=1",
+  "armcpu-self-ipi=1",
+  # Keep the cold-boot mapping within the native 4 KiB bootstrap table budget.
+  "window-auto=0",
+  # The Data disk is in memory, so swapping to it takes memory instead of freeing it: compress only.
+  "vm_compressor=2",
+  "vm_max_num_swap_files=1",
+  # Native 4 KiB lockdown must keep the early mappings' contiguous hint consistent.
+  "use_contiguous_hint=0",
+  "native-ufs-diagnostics=1",
+  # Start the Adreno X1-45, then offer it to macOS through the Metal bundle in the GPU addon. If the GPU does
+  # not start, neither is published and the log says where it stopped.
+  "yoga-cx-probe=1",
+  "yoga-gpu-live=1",
+  "gpu-owned-coherent=1",
+  "gpu-metal=1",
+  "gpu-addon=1",
+  "exec-log=1",
+  # Live USB console on the USB-C port nearest the user: set this to 1 and add yoga-early-usb-debug=1.
+  # Only with a14-usb-port=0, so the console and the boot drive never share a controller.
+  "yoga-usb-cdc=0",
+  "offline-mobile-graphics-load=1",
+  "offline-iogpu-load=1",
+  "ethernet=1",
+  "a14-input=1", "log-wifi=1",
+  # The panel's brightness (package/yoga-usb/A14Backlight.cpp): 2 only reads and logs the panel's registers, 0 is off.
+  "a14-backlight=1",
+  # Sound, first step: read and log what the firmware leaves of the audio processor (package/yoga-usb/A14Audio.cpp). 0 is off.
+  "a14-audio=1",
+  "no-lc=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-phase=4",
+  "offline-legacy-pm=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-cpu-present=1",
+  "fb-half=2",
+  "vsync=60",
+]
+# WindowServer 8-bit BGRA scanout fixup for macOS 27.3 26C5035r (matches sheng board.toml).
+text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5"]
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "zenbook_a14_macos_defconfig"
+
+[payload.adt]
+chip_id = "6050"
+unique_chip_id = "required"
+packed_data_ramdisk = true
+# The whole high DRAM bank, 14 GiB from 0x880000000. Free memory of the low bank is adopted later, page by page.
+owned_memory_size = "0x380000000"
+owned_memory_excluded_ranges = 512
+owned_memory_outside_ranges = 64
+loader_inputs = true
+
+[payload.runtime]
+target = "macos27"
+build = "26C5035r"
+data_seed_tool = "scripts/make-macos-data-seed.py"
+data_gib = 64
+skip_setup = false
+boot_shims = false
+gpu_addon = true

@@ -1,0 +1,17 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -191,11 +191,9 @@
+  * (pre-mapped) in each user address space.
+  */
+ static const struct vm_reserved_region vm_reserved_regions[] = {
+-	{
+-		.vmrr_name = "GPU Carveout",
+-		.vmrr_addr = MACH_VM_MIN_GPU_CARVEOUT_ADDRESS,
+-		.vmrr_size = (vm_map_size_t)(MACH_VM_MAX_GPU_CARVEOUT_ADDRESS - MACH_VM_MIN_GPU_CARVEOUT_ADDRESS)
+-	},
++	/* No "GPU Carveout" (64 to 448 GiB): that range belongs to Apple's GPU, and the Adreno driver never maps there. With the 39-bit user
++	 * address space of 4K pages, it is the only place for the 64 GiB block, aligned to 64 GiB, that WebKit takes at the start of
++	 * every web page process. */
+ 	/*
+ 	 * Reserve the virtual memory space representing the commpage nesting region
+ 	 * to prevent user processes from allocating memory within it. The actual

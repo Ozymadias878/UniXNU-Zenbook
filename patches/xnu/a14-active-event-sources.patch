@@ -1,0 +1,60 @@
+--- a/iokit/Kernel/IOWorkLoop.cpp
++++ b/iokit/Kernel/IOWorkLoop.cpp
+@@ -36,6 +36,7 @@
+ #include <IOKit/IOKitDebug.h>
+ #include <libkern/OSDebug.h>
+ #include <kern/thread.h>
++#include <ptrauth.h>
+ 
+ #define super OSObject
+ 
+@@ -678,6 +679,40 @@
+ 	return res;
+ }
+ 
++#if __has_feature(ptrauth_member_function_pointer_type_discrimination)
++/*
++ * With typed member function pointers, OSMemberFunctionCast of a virtual member
++ * yields the class's dispatch thunk, the same for every object. The comparison
++ * in eventSourcePerformsWork() then calls every custom event source passive and
++ * its checkForWork() never runs; IOKit power management's request queues are
++ * the first victims. Compare the vtable entries instead, at the slot where the
++ * command gate, which does not override it, holds IOEventSource::checkForWork.
++ *
++ * active-event-sources=0 turns this off, and with it system power management,
++ * sleep included.
++ */
++extern "C" bool event_source_default_check(IOEventSource *)
++__asm__("__ZN13IOEventSource12checkForWorkEv");
++
++static bool
++overridesCheckForWork(IOEventSource *source, IOEventSource *gate)
++{
++	uint32_t enabled = 1;
++	if (PE_parse_boot_argn("active-event-sources", &enabled, sizeof(enabled)) && enabled != 1) {
++		return false;
++	}
++	const void *base = ptrauth_strip((const void *)&event_source_default_check, ptrauth_key_function_pointer);
++	void * const *gateTable = ptrauth_strip(*(void * const **)gate, ptrauth_key_cxx_vtable_pointer);
++	void * const *sourceTable = ptrauth_strip(*(void * const **)source, ptrauth_key_cxx_vtable_pointer);
++	for (unsigned slot = 0; slot < 48; slot++) {
++		if (ptrauth_strip(gateTable[slot], ptrauth_key_function_pointer) == base) {
++			return ptrauth_strip(sourceTable[slot], ptrauth_key_function_pointer) != base;
++		}
++	}
++	return false;
++}
++#endif
++
+ bool
+ IOWorkLoop::eventSourcePerformsWork(IOEventSource *inEventSource)
+ {
+@@ -710,6 +745,8 @@
+ 	} else if (OSDynamicCast(IOInterruptEventSource, inEventSource) ||
+ 	    inEventSource->metaCast("AppleUSBRequestCompleter")) {
+ 		result = true;
++	} else if (controlG && overridesCheckForWork(inEventSource, controlG)) {
++		result = true;
+ #endif
+ 	} else if (controlG) {
+ 		void *  ptr1;

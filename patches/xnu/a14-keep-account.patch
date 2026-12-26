@@ -1,0 +1,50 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8584,6 +8584,21 @@
+ 	return first ? first : error;
+ }
+ #endif /* XNU_TARGET_OS_OSX */
++#if XNU_TARGET_OS_OSX
++/* The account is made once. From then on these files are the user's, and macOS changes them. The marker is the addon's last
++ * file (tools/make-account-addon.py), so a first start that was cut short makes the account again. */
++static const char a14_account_marker[] = "private/var/db/.a14-account";
++static bool
++a14_account_file(const char *name)
++{
++	static const char *const made[] = {"private/", "Library/User Template/", "Library/Preferences/"};
++	static const char ours[] = "Library/Preferences/FeatureFlags/";
++	for (unsigned i = 0; i < sizeof(made) / sizeof(made[0]); ++i) {
++		if (!strncmp(name, made[i], strlen(made[i]))) return strncmp(name, ours, sizeof(ours) - 1) != 0;
++	}
++	return false;
++}
++#endif
+ static void
+ native_gpu_addon_install(proc_t p, user_addr_t scratch)
+ {
+@@ -8640,6 +8655,13 @@
+ 	native_gpu_addon_files = (int)count;
+ 	vfs_context_t ctx = vfs_context_current();
+ 	char path[192];
++#if XNU_TARGET_OS_OSX
++	vnode_t marker = NULLVP;
++	snprintf(path, sizeof(path), "/%s", a14_account_marker);
++	const bool account_made = !vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &marker, vfs_context_kernel());
++	if (marker) vnode_put(marker);
++	printf("owner Data: account %s\n", account_made ? "kept" : "new");
++#endif
+ 	at = 24;
+ 	for (uint32_t i = 0; i < count; ++i) {
+ 		uint32_t name_bytes = 0, mode = 0;
+@@ -8662,6 +8684,11 @@
+ 		    !strncmp(name, "Applications/", sizeof("Applications/") - 1);
+ 		snprintf(path, sizeof(path), bundle_file ? "/Library/%s" : library_file ? "/%s" : "/private/var/ngpu/%s", name);
+ 		vfs_context_t file_ctx = library_file ? vfs_context_kernel() : ctx;
++		if ((account_made && a14_account_file(name)) || (native_gpu_addon_failed && !strcmp(name, a14_account_marker))) {
++			native_gpu_addon_same++;
++			at += (packed + 7) & ~7ULL;
++			continue;
++		}
+ #else
+ 		snprintf(path, sizeof(path), "/private/var/ngpu/%s", name);
+ 		vfs_context_t file_ctx = ctx;

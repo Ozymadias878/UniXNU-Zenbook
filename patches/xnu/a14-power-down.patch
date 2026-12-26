@@ -1,0 +1,21 @@
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -994,6 +994,8 @@
+ #endif // defined(__arm64__)
+ }
+ 
++extern "C" void yoga_power_down(bool restart);
++
+ int
+ PEHaltRestartInternal(unsigned int type, uint32_t details)
+ {
+@@ -1013,6 +1015,9 @@
+ 			goto skip_to_haltRestart;
+ 		}
+ 
++		/* Returns only if the firmware refuses. */
++		yoga_power_down(type == kPERestartCPU);
++
+ 		pmRootDomain = IOService::getPMRootDomain();
+ 		/* Notify IOKit PM clients of shutdown/restart
+ 		 *  Clients subscribe to this message with a call to

@@ -1,0 +1,128 @@
+diff --git a/scripts/linux/iig-port-darwin-target.patch b/scripts/linux/iig-port-darwin-target.patch
+index 6c55688..763fdc4 100644
+--- a/scripts/linux/iig-port-darwin-target.patch
++++ b/scripts/linux/iig-port-darwin-target.patch
+@@ -1,13 +1,5 @@
+-iig-port: Darwin parsing and Clang resource headers
+-
+-Against Nyktis/iig-port @ ea6d147.
+-
+-On Linux, use --target=arm64-apple-darwin when the caller supplies no target.
+-The setup script defines UNIXNU_CLANG_RESOURCE_DIR from the selected clang's
+--print-resource-dir output. Standalone builds derive the resource directory
+-from the loaded libclang library and its version. An explicit -resource-dir
+-argument takes priority.
+-
++diff --git a/iig.cpp b/iig.cpp
++index 10a773e..cfa12c5 100644
+ --- a/iig.cpp
+ +++ b/iig.cpp
+ @@ -22,6 +22,11 @@
+@@ -108,3 +100,13 @@ argument takes priority.
+  	for (const std::string &arg : opt.clang_args) {
+  		args.push_back(arg.c_str());
+  	}
++@@ -4769,6 +4846,9 @@ std::string generate_impl(const Options &opt, const ParseState &state)
++ 	out << "\n"
++ 	    << "#if __has_builtin(__builtin_load_member_function_pointer)\n"
++ 	    << "#define SimpleMemberFunctionCast(cfnty, self, func) (cfnty)__builtin_load_member_function_pointer(self, func)\n"
+++	    << "#elif defined(KERNEL) && __has_feature(ptrauth_calls)\n"
+++	    << "/* The union below would keep the member function pointer's signature; libkern re-signs it. */\n"
+++	    << "#define SimpleMemberFunctionCast(cfnty, self, func) OSMemberFunctionCast(cfnty, &(self), func)\n"
++ 	    << "#else\n"
++ 	    << "#define SimpleMemberFunctionCast(cfnty, self, func) ({ union { typeof(func) memfun; cfnty cfun; } pair; pair.memfun = func; pair.cfun; })\n"
++ 	    << "#endif\n";
+diff --git a/scripts/linux/prepare-xnu.py b/scripts/linux/prepare-xnu.py
+index efef7a6..3513ecc 100755
+--- a/scripts/linux/prepare-xnu.py
++++ b/scripts/linux/prepare-xnu.py
+@@ -8,7 +8,9 @@
+ 
+ Each rewrite checks whether it is still needed, so both modes can run on every build.
+ """
++import os
+ from pathlib import Path
++import re
+ import shutil
+ import subprocess
+ import sys
+@@ -87,6 +89,15 @@ def rewrite_sources():
+         tool.write_text(text)
+         info('patched SETUP/kextsymboltool/kextsymboltool.c: lseek() on /dev/null is not a write error')
+ 
++    # cswitch.s names the DIT system register. Apple's assembler accepts the name for every -mcpu; upstream LLVM only
++    # with FEAT_DIT, which the board's -mcpu lacks. The generic name S3_3_C4_C2_5 assembles to the same instruction.
++    cswitch = XNU / 'osfmk/arm64/cswitch.s'
++    text = cswitch.read_text()
++    renamed = re.sub(r'^(\s*(?:mrs\s+\S+\s*,\s*|msr\s+))DIT\b', r'\1S3_3_C4_C2_5', text, flags=re.M)
++    if renamed != text:
++        cswitch.write_text(renamed)
++        info('patched osfmk/arm64/cswitch.s: generic name for the DIT register')
++
+     (FAKEROOT / 'usr/include').mkdir(parents=True, exist_ok=True)
+     shutil.copyfile(HERE / 'TargetConditionals.h', FAKEROOT / 'usr/include/TargetConditionals.h')
+ 
+@@ -120,7 +131,8 @@ def build_cc_kext():
+     objects.mkdir(parents=True, exist_ok=True)
+     out.parent.mkdir(parents=True, exist_ok=True)
+     for name in PROFILE_SOURCES:
+-        subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-arch', 'arm64', '-isysroot', FAKEROOT,
++        subprocess.run(['xcrun', 'clang', '-target', os.environ.get('DARWIN_TRIPLE', 'arm64-apple-ios17.0'),
++                        '-arch', os.environ.get('UNIXNU_XNU_ARCH', 'arm64'), '-isysroot', FAKEROOT,
+                         '-mkernel', '-DKERNEL_USE', '-O3', '-fPIC', '-w',
+                         '-I', rt / 'include', '-I', FAKEROOT / 'System/Library/Frameworks/Kernel.framework/Headers',
+                         '-idirafter', src / 'Libc/include', '-idirafter', XNU / 'libsyscall/wrappers',
+diff --git a/scripts/unixnu/kernel.py b/scripts/unixnu/kernel.py
+index 8c74739..1d9a32d 100644
+--- a/scripts/unixnu/kernel.py
++++ b/scripts/unixnu/kernel.py
+@@ -83,6 +83,18 @@ def toolchain_path(path=None):
+     return os.pathsep.join(extra + [path if path is not None else os.environ.get('PATH', '')])
+ 
+ 
++def linux_target(ctx):
++    """Triple and extra flags of the Linux cross clang. An arm64e profile gets what Apple clang enables by itself for
++    arm64e kernel code (scripts/linux/clang)."""
++    flags = '-mllvm -disable-atexit-based-global-dtor-lowering'
++    if load_toml(ctx.profile_roots['arch'] / 'profile.toml').get('arch', {}).get('name', 'arm64') != 'arm64e':
++        return {'DARWIN_TRIPLE': 'arm64-apple-ios17.0', 'CROSS_EXTRA_FLAGS': flags}
++    version = ctx.board.get('os', {}).get('ios_version', '27.0')
++    features = ' '.join(f'-D__ARM_ARCH_8_{minor}__=1' for minor in range(2, 6))
++    return {'DARWIN_TRIPLE': f'arm64e-apple-ios{version}',
++            'CROSS_EXTRA_FLAGS': f'-fptrauth-function-pointer-type-discrimination {flags} {features}'}
++
++
+ def linux_env(ctx):
+     """Environment of the kernel step on a Linux host, with the toolchain of scripts/linux/setup-toolchain.py.
+ 
+@@ -102,10 +114,9 @@ def linux_env(ctx):
+     return {'PATH': os.pathsep.join([str(clt / 'bin'), str(toolchain / 'bin'), os.environ.get('PATH', '')]),
+             'LC_ALL': 'C', 'CLT_PREFIX': str(clt), 'XCTOOLCHAIN_PREFIX': str(xctoolchain),
+             'XNU_TOOLCHAIN_BIN': f'{clt / "bin"} {xctoolchain / "bin"}',
+-            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': '17.0',
++            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': ctx.board.get('os', {}).get('ios_version', '17.0'),
+             'UNIXNU_PLATFORM_PATH': str(fakeroot / 'Platforms/iPhoneOS.platform'),
+-            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': 'arm64-apple-ios17.0',
+-            'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',
++            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), **linux_target(ctx),
+             'CCC_OVERRIDE_OPTIONS': '# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global'}
+ 
+ 
+diff --git a/kits/XnuPrelink/fileset_segmented.py b/kits/XnuPrelink/fileset_segmented.py
+index 00ae54b..11a1014 100644
+--- a/kits/XnuPrelink/fileset_segmented.py
++++ b/kits/XnuPrelink/fileset_segmented.py
+@@ -290,6 +290,13 @@ class SegmentedEmit(Emit):
+         struct.pack_into('<II', self.data, self.fileoff+16, len(rebuilt), len(commands))
+         flags, = struct.unpack_from('<I', self.data, self.fileoff+24)
+         struct.pack_into('<I', self.data, self.fileoff+24, flags | MH_DYLIB_IN_CACHE)
++        # The loader requires the entry and the collection to name the same CPU subtype. Upstream lld marks an arm64e
++        # image with the user pointer-authentication ABI (0x80), Apple's linker marks a kernel with the kernel one (0xc0).
++        kernel_subtype, = struct.unpack_from('<I', self.data, self.fileoff+8)
++        subtype, = struct.unpack_from('<I', self.data, 8)
++        if (kernel_subtype ^ subtype) & 0xffffff:
++            raise ValueError(f'Native kernel subtype {kernel_subtype:#x} does not match the collection: {subtype:#x}')
++        struct.pack_into('<I', self.data, self.fileoff+8, subtype)
+         # corecrypto authenticates the relocated __text bytes in a fileset.
+         code = next(s for s in self.native.sections if s['segment'] == '__TEXT_EXEC' and s['name'] == '__text')
+         seals = [s for s in self.native.sections if s['name'] == '__fips_hmacs']
