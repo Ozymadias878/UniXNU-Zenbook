@@ -104,5 +104,24 @@ int main() {
         ec.stuck = false;
         assert(round(85));
     }
+    {
+        Danger d;
+        for (int t : {1149, 1200, 1200, 1200, 1149, kNoTemperature, 1200, 1200, 1200, kNoTemperature}) assert(d.step(t) == Danger::kNothing);
+        for (int i = 0; i < 3; ++i) assert(d.step(1150) == Danger::kNothing);
+        assert(d.step(1150) == Danger::kShutDown);
+        for (int i = 0; i < 59; ++i) assert(d.step(1160) == Danger::kNothing);     // once, and time to finish
+        Danger cooled = d;
+        assert(d.step(1160) == Danger::kCut);
+        for (int i = 0; i < 100; ++i) assert(cooled.step(900) == Danger::kNothing);
+    }
+    {
+        FanNews n;
+        unsigned said = 0;
+        for (int i = 0; i < 100; ++i) said += n.step(3286);
+        assert(said == 1);
+        assert(!n.step(3500) && n.step(3600) && !n.step(0));                       // small, large, too soon
+        for (int i = 0; i < 3; ++i) assert(!n.step(0));
+        assert(n.step(0) && !n.step(0));
+    }
     puts("a14-heat: PASS");
 }

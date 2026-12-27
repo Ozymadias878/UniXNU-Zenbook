@@ -73,6 +73,41 @@ struct HeatLimit {
     }
 };
 
+// The last resort. a14-usb-42 showed that the firmware leaves the critical limits of these sensors open, so nothing here may count on them.
+// Linux and Windows (ACPI) turn the laptop off at 115 degrees too.
+struct Danger {
+    static constexpr int kCritical = 1150;
+    static constexpr unsigned kSure = 4, kPatience = 60;         // half seconds: a single wrong value turns nothing off
+    enum Step { kNothing, kShutDown, kCut };
+    unsigned hot = 0, since = 0;
+    bool leaving = false;
+
+    // Every half second. Shut down in order first. Cut the power if that takes too long and it is still as hot.
+    Step step(int hottest) {
+        hot = hottest >= kCritical ? hot + 1 : 0;                // silent sensors are HeatLimit's business
+        if (!leaving) {
+            leaving = hot >= kSure;
+            return leaving ? kShutDown : kNothing;
+        }
+        return ++since >= kPatience && hot >= kSure ? kCut : kNothing;
+    }
+};
+
+// Which changes of the fan's speed the log names.
+struct FanNews {
+    static constexpr unsigned kApart = 5, kStep = 300;           // looks, two seconds apart, and rpm
+    unsigned last = 0, looks = 0;
+
+    bool step(unsigned rpm) {
+        if (looks < kApart) ++looks;
+        const unsigned change = rpm > last ? rpm - last : last - rpm;
+        if (looks < kApart || (change < kStep && !rpm == !last)) return false;
+        looks = 0;
+        last = rpm;
+        return true;
+    }
+};
+
 // The EC's registers over I2C (ACPI \_SB.I2C6.ECRB and ECWB): the page and the register first, then the value.
 // Bus: write(address, bytes, length) and writeRead(address, bytes, length, out, length).
 template <class Bus> struct FanController {

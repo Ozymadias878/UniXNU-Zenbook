@@ -30,6 +30,7 @@ Results of the images `a14-usb-38` to `a14-usb-43` from 2026-12-26 and 2026-12-2
 | --- | --- |
 | Desktop on the GPU, all text sizes, brightness | Works |
 | Keyboard, volume and brightness keys, touchpad | Works |
+| Keyboard backlight | In the source, with the slider of macOS and F4. Not run on the laptop |
 | Wi-Fi, Safari, App Store, 1080p60 video | Works |
 | Speakers, headphones, built-in microphones | Works |
 | Files and settings after a restart | Works |

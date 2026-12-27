@@ -429,7 +429,8 @@ require((hid_sdk / 'HIDDriverKit/IOHIDDevice.h').is_file(), 'a macOS SDK with Ke
 compile_cpp(hid_src, hid_out / 'A14Input.o',
             ('-I', str(hid_out / 'include'), '-idirafter', str(hid_sdk), '-Wno-missing-designated-field-initializers'))
 extra_objects += bind_class(hid_out, 'hid', 'A14Input', (('A14InputDevice', 'IOHIDDevice', hid_abi['slots']),), ('IOHIDDevice',), hid_abi)
-extra_sources += [hid_abi_path, hid_src, hid_src.with_name('A14HidI2c.h'), hid_src.with_name('A14Touchpad.h'), hid_src.with_name('A14TopRow.h')]
+extra_sources += [hid_abi_path, hid_src, hid_src.with_name('A14HidI2c.h'), hid_src.with_name('A14Touchpad.h'), hid_src.with_name('A14TopRow.h'),
+                  hid_src.with_name('A14KeyLight.h')]
 
 # The panel's brightness. Its strings and tables go to __DATA_CONST: the kernel's __TEXT has no room for them (constants_to_data there).
 light_out = out / 'backlight'

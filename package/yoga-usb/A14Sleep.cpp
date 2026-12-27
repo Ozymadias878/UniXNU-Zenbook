@@ -50,6 +50,7 @@ void yoga_data_commit(void) __attribute__((weak));
 void yoga_bootlog_critical(void);
 int PE_current_console(PE_Video *info);
 void a14_heat_asleep(bool first);              // A14Heat.cpp: goes on telling the fan's controller the temperature
+void a14_keyboard_light_asleep(bool asleep);   // A14Input.cpp
 extern volatile uint64_t a14_asleep_ticks;     // YogaUsbTransport.cpp: its clock stands still in a sleep
 }
 
@@ -122,6 +123,7 @@ void setClock(uint64_t seconds) {
 // ---- In threads ----
 
 A14_RARE void save() {
+    a14_keyboard_light_asleep(true);
     sync_internal();
     if (yoga_data_commit) yoga_data_commit();           // says itself whether everything is on the drive
     clock_sec_t seconds;
@@ -141,6 +143,7 @@ A14_RARE void awake(IOPMrootDomain *root) {
           cause ? causeName() : "nothing", s.asleep_ticks * 1000 / counterHz(), s.entries, s.ticks, s.last_reason, s.spurious,
           s.unarmed, s.cpu_off_failures);
     if (!cause) return;
+    a14_keyboard_light_asleep(false);
     root->claimSystemWakeEvent(root, kWakeEventSource, causeName());
     root->receivePowerNotification(kIOPMClamshellOpened | kAsUserInput);
 }
@@ -164,6 +167,8 @@ A14_RARE IOReturn sleepWake(void *, void *, natural_t message, IOService *, void
         note->returnValue = kSaveSeconds * 1000000;     // at most; the watch thread answers when it has saved
         __atomic_store_n(&saveFor, note->powerRef, __ATOMIC_RELEASE);
     }
+    // Also when the sleep did not happen.
+    if (message == kIOMessageSystemHasPoweredOn) a14_keyboard_light_asleep(false);
     return kIOReturnSuccess;
 }
 

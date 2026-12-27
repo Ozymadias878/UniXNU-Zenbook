@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Reads the chip's temperature sensors, tells them to the controller that runs the fan, and limits the CPU clock when it gets too hot.
-// The sensors are only read: their limits stay as the firmware set them, and so does the chip's own protection. The fan itself is never
+// The sensors are only read: their limits stay as the firmware set them. At 115 degrees the system shuts down. The fan itself is never
 // switched, the EC decides about it. A14Input.cpp powers the I2C engine and hands it over with a14_heat_bus().
-// Boot argument a14-heat: 0 off, 2 is the emulator's test, else on.
+// Boot argument a14-heat: 0 off, 2 and 3 (shuts down after 60 s) are the emulator's tests, else on.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOService.h>
@@ -25,6 +25,10 @@ void a14_heat_asleep(bool first);
 void a14_heat_panic(void);
 void a14_heat_restart(void);
 void a14_heat_probe(void);
+int reboot_kernel(int howto, char *message);        // bsd/kern/kern_shutdown.c
+struct proc *proc_find(int pid);
+int proc_rele(struct proc *);
+void yoga_power_down(bool restart);                 // YogaBootLog.cpp
 }
 
 namespace {
@@ -108,12 +112,39 @@ A14_RARE void publish(int cpu, int gpu, unsigned percent, bool known) {
     values->release();
 }
 
+// As Shut Down in the menu does it, but without asking the programs. A thread of its own: the fan has to be told until the end.
+A14_RARE void leave(void *, wait_result_t) {
+    static char why[] = "too hot";
+    constexpr int kHalt = 8;                 // RB_HALT
+    // It panics when launchd does not run yet, or, as in the emulator, never.
+    if (struct proc *launchd = proc_find(1)) {
+        proc_rele(launchd);
+        (void)reboot_kernel(kHalt, why);
+    } else IOLog("A14 heat: no launchd\n");
+    thread_terminate(current_thread());
+}
+A14_RARE void shutDown() {
+    IOLog("A14 heat: TOO HOT, shutting down\n");
+    thread_t thread = nullptr;
+    if (kernel_thread_start(leave, nullptr, &thread) != KERN_SUCCESS) yoga_power_down(false);
+    else thread_deallocate(thread);
+}
+A14_RARE void guard(a14::Danger &danger, int hottest) {
+    const auto what = danger.step(hottest);
+    if (what == a14::Danger::kShutDown) shutDown();
+    if (what != a14::Danger::kCut) return;
+    IOLog("A14 heat: still TOO HOT, power off\n");
+    yoga_power_down(false);
+}
+
 A14_RARE void watch(void *, wait_result_t) {
     IOLog("A14 heat: critical limits of the firmware %x %x %x, on %x %x %x\n", sensors[0][0x64 / 4] & 0xfff, sensors[1][0x64 / 4] & 0xfff,
           sensors[2][0x74 / 4] & 0xfff, sensors[0][1], sensors[1][1], sensors[2][1]);
     a14::FanStory story;
     a14::HeatLimit limit;
     a14::FanTrust trust;
+    a14::Danger danger;
+    a14::FanNews news;
     bool ready = false, looked = false, knew = false;
     unsigned percent = 100;
     int most = a14::kNoTemperature;
@@ -123,6 +154,7 @@ A14_RARE void watch(void *, wait_result_t) {
         const int now = hottest(&cpu, &gpu);
         if (now > most) most = now;
         story.push(now);
+        guard(danger, now);
         if (turn % 4 == 3) {
             bool answered = false, kept = false;
             uint8_t told = 0;
@@ -144,6 +176,8 @@ A14_RARE void watch(void *, wait_result_t) {
             if (there && !(answered && kept)) ++failed;
             trust.step(answered, kept, told, fan.rpm);
             publish(cpu, gpu, percent, trust.known());
+            if (answered && news.step(fan.rpm))
+                IOLog("A14 heat: fan %u rpm, told %u, board %u/%u/%u\n", fan.rpm, told, fan.board[0], fan.board[1], fan.board[2]);
         }
         const bool known = trust.known();
         if (known != knew || (turn == 120 && !known))
@@ -182,6 +216,11 @@ A14_RARE void test(void *, wait_result_t) {
     IOLog("A14 heat test: least=%u gpu=%d %s\n", least, a14_heat_gpu(), least == 50 && OSDynamicCast(OSDictionary, is) ? "PASS" : "FAIL");
     OSSafeReleaseNULL(is);
     thread_terminate(current_thread());
+}
+A14_RARE void testShutDown(void *, wait_result_t) {
+    a14::Danger danger;
+    IOSleep(60000);
+    for (;; IOSleep(500)) guard(danger, a14::Danger::kCritical);
 }
 }  // namespace
 
@@ -225,12 +264,13 @@ extern "C" A14_RARE void a14_heat_probe(void) {
     unsigned mode = 1;
     PE_parse_boot_argn("a14-heat", &mode, sizeof mode);
     if (!mode) return;
-    if (mode != 2 && !openSensors()) {
+    const bool real = mode != 2 && mode != 3;
+    if (real && !openSensors()) {
         IOLog("A14 heat: no sensors, NOT started\n");
         return;
     }
     thread_t thread = nullptr;
-    if (kernel_thread_start(mode == 2 ? test : watch, nullptr, &thread) != KERN_SUCCESS) return;
+    if (kernel_thread_start(real ? watch : mode == 2 ? test : testShutDown, nullptr, &thread) != KERN_SUCCESS) return;
     thread_deallocate(thread);
-    started = mode != 2;
+    started = real;
 }

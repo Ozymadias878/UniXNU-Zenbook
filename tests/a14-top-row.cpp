@@ -20,6 +20,11 @@ static void key(int line, std::vector<uint8_t> in, const std::string &want)
     row.take(in.data(), uint32_t(in.size()), [&](const uint8_t *b, uint32_t n) { got += (got.empty() ? "" : " ") + hex(b, n); });
     if (got != want) { ++wrong; std::printf("line %d: %s, not %s\n", line, got.c_str(), want.c_str()); }
 }
+static void light(int line, uint32_t want)
+{
+    if (row.lightPresses != want) { ++wrong; std::printf("line %d: %u presses of the light's key, not %u\n", line, row.lightPresses, want); }
+}
+#define LIGHT(want) light(__LINE__, want)
 #define KEY(want, ...) key(__LINE__, {__VA_ARGS__}, want)
 
 int main()
@@ -63,6 +68,31 @@ int main()
     KEY("030000", 3, 0, 0);
     KEY("", 0x5a, 0x4e, 0, 0, 0, 0);
     KEY("020000000000000000 03e900", 2, 0, 0, 0x3c, 0, 0, 0, 0, 0);
+    // Without a light to set, its key with fn is as unknown as before.
+    KEY("", 0x5a, 0xc7, 0, 0, 0, 0);
+    KEY("020000000000000000 030000", 2, 0, 0, 0, 0, 0, 0, 0, 0);
+    // With one, F4 alone sets it, once each time, and macOS sees no key. With fn it is F4.
+    row.light = true;
+    KEY("020000040000000000", 2, 0, 0, 4, 0x3d, 0, 0, 0, 0);
+    KEY("020000040005000000", 2, 0, 0, 4, 0x3d, 5, 0, 0, 0);
+    KEY("020000000000000000", 2, 0, 0, 0, 0, 0, 0, 0, 0);
+    LIGHT(1);
+    KEY("0200003d0000000000", 0x5a, 0xc7, 0, 0, 0, 0);
+    KEY("020000000000000000", 0x5a, 0, 0, 0, 0, 0);
+    LIGHT(1);
+    // A volume key that was held is let go first.
+    KEY("020000000000000000 03e900", 2, 0, 0, 0x3c, 0, 0, 0, 0, 0);
+    KEY("020000000000000000 030000", 2, 0, 0, 0x3d, 0, 0, 0, 0, 0);
+    KEY("020000000000000000 03e900", 2, 0, 0, 0x3c, 0, 0, 0, 0, 0);
+    KEY("020000000000000000 030000", 2, 0, 0, 0, 0, 0, 0, 0, 0);
+    LIGHT(2);
+    // fn and Esc swap this one too.
+    KEY("", 0x5a, 0x4e, 0, 0, 0, 0);
+    KEY("0200003d0000000000", 2, 0, 0, 0x3d, 0, 0, 0, 0, 0);
+    KEY("020000000000000000", 2, 0, 0, 0, 0, 0, 0, 0, 0);
+    KEY("", 0x5a, 0xc7, 0, 0, 0, 0);
+    KEY("", 0x5a, 0, 0, 0, 0, 0);
+    LIGHT(3);
     // Reports of other lengths pass as they are.
     KEY("07", 7);
     if (wrong) return 1;

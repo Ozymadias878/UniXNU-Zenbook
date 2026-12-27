@@ -37,6 +37,7 @@ public:
 #include <IOKit/hidevent/IOHIDEventService.h>
 
 #include "A14TopRow.h"
+#include "A14KeyLight.h"
 #include "A14HidI2c.h"
 #include "A14Touchpad.h"
 
@@ -49,6 +50,17 @@ extern "C" uint32_t yoga_gui_starts[2];   // starts of hidd and of WindowServer,
 extern "C" void a14_heat_bus(volatile uint32_t *engine);   // A14Heat.cpp
 extern "C" { uint32_t a14_pad_presses; }  // of the touchpad's button
 
+static a14::KeyLight keyLight;
+static uint32_t keyLightServed;   // the keyboard's thread looks after it
+
+// For A14Sleep.cpp, from a thread. Going to sleep waits until the light is off, for at most a fifth of a second.
+extern "C" void a14_keyboard_light_asleep(bool asleep)
+{
+    if (!__atomic_load_n(&keyLightServed, __ATOMIC_ACQUIRE)) return;
+    keyLight.sleep(asleep);
+    for (unsigned i = 0; asleep && i < 50 && !keyLight.dark(); ++i) IOSleep(4);
+}
+
 class A14InputDevice : public IOHIDDevice {
     OSDeclareDefaultStructors(A14InputDevice)
     IOWorkLoop *inputLoop = nullptr;
@@ -58,7 +70,8 @@ class A14InputDevice : public IOHIDDevice {
     const char *product = nullptr;
     uint32_t mapLength = 0;
     uint16_t vendorId = 0, productId = 0;
-    bool gateAdded = false, reporting = false;
+    bool gateAdded = false, reporting = false, lightKeys = false;
+    a14::KeyLight *light = nullptr;
     // A trackpad has a size, in 0.01 mm.
     uint32_t padWidth = 0, padHeight = 0, wanted = 0, asked = 0;
 
@@ -81,9 +94,16 @@ public:
         map = descriptor; mapLength = length; product = name; vendorId = vendor; productId = id;
     }
     void makeTrackpad(uint32_t width, uint32_t height) { padWidth = width; padHeight = height; }
+    void makeLight(a14::KeyLight &l) { light = &l; }
+    void makeLightKeys() { lightKeys = true; }
     // Whether macOS has asked this trackpad for its frames.
     bool framesWanted() const { return __atomic_load_n(&wanted, __ATOMIC_RELAXED); }
     IOReturn getReport(IOMemoryDescriptor *out, IOHIDReportType type, IOOptionBits options) override {
+        if (light && out && type == kIOHIDReportTypeFeature) {
+            uint8_t bytes[a14::KeyLight::kLevelReport];
+            const uint32_t length = light->get(uint8_t(options), bytes);
+            return length && out->getLength() >= length && out->writeBytes(0, bytes, length) == length ? kIOReturnSuccess : kIOReturnUnsupported;
+        }
         if (!padWidth || !out) return IOHIDDevice::getReport(out, type, options);
         uint8_t bytes[24];
         const uint32_t length = type == kIOHIDReportTypeFeature
@@ -95,6 +115,12 @@ public:
         return done ? kIOReturnSuccess : kIOReturnUnsupported;
     }
     IOReturn setReport(IOMemoryDescriptor *in, IOHIDReportType type, IOOptionBits options) override {
+        if (light && in && type == kIOHIDReportTypeFeature) {
+            uint8_t bytes[a14::KeyLight::kLevelReport] = {};
+            // The kernel panics when more is read than there is, and the two reports differ in length.
+            const uint32_t length = in->getLength() < sizeof bytes ? uint32_t(in->getLength()) : uint32_t(sizeof bytes);
+            return in->readBytes(0, bytes, length) == length && light->set(bytes, length) ? kIOReturnSuccess : kIOReturnBadArgument;
+        }
         if (!padWidth || !in) return IOHIDDevice::setReport(in, type, options);
         uint8_t bytes[4] = {};
         const uint32_t length = in->getLength() < sizeof bytes ? uint32_t(in->getLength()) : uint32_t(sizeof bytes);
@@ -128,7 +154,9 @@ public:
         report = IOBufferMemoryDescriptor::withCapacity(a14::kMaxInput, kIODirectionNone);
         if (!report) return false;
         // The generic HID event driver, except for the trackpad, and no accessory approval prompt: both parts are inside the laptop.
-        if (!padWidth) setProperty("HIDDefaultBehavior", true);
+        // The keyboard's light has no events.
+        if (!padWidth && !light) setProperty("HIDDefaultBehavior", true);
+        if (lightKeys) setProperty("AppleVendorSupported", true);   // or the event driver passes over Apple's own page
         setProperty("Built-In", true);
         return IOHIDDevice::start(provider);
     }
@@ -407,9 +435,9 @@ bool matchTrackpadDriver(uint16_t vendor, uint16_t id)
     return usable;
 }
 
-// width and height, in 0.01 mm, make the device a trackpad.
-A14InputDevice *publish(const uint8_t *descriptor, uint32_t length, const char *product, uint16_t vendor, uint16_t id,
-                        uint32_t width = 0, uint32_t height = 0)
+// prepare(device) may make it a special one before it starts.
+template<class Prepare>
+A14InputDevice *publish(const uint8_t *descriptor, uint32_t length, const char *product, uint16_t vendor, uint16_t id, Prepare prepare)
 {
     OSDictionary *match = IOService::serviceMatching("IOHIDResource");
     IOService *resource = match ? IOService::waitForMatchingService(match, 30000000000ULL) : nullptr;
@@ -418,7 +446,7 @@ A14InputDevice *publish(const uint8_t *descriptor, uint32_t length, const char *
     bool attached = false, started = false;
     if (device && device->init()) {
         device->configure(descriptor, length, product, vendor, id);
-        if (width) device->makeTrackpad(width, height);
+        prepare(*device);
         attached = device->attach(resource);
         started = attached && device->start(resource);
     }
@@ -429,6 +457,11 @@ A14InputDevice *publish(const uint8_t *descriptor, uint32_t length, const char *
     }
     OSSafeReleaseNULL(resource);
     return device;
+}
+
+A14InputDevice *publish(const uint8_t *descriptor, uint32_t length, const char *product, uint16_t vendor, uint16_t id)
+{
+    return publish(descriptor, length, product, vendor, id, [](A14InputDevice &) {});
 }
 
 // What macOS built on top of a device: the interface, the event driver and its clients. DebugState says how long ago the event
@@ -542,7 +575,7 @@ public:
         // The IDs of a MacBook Air's built-in trackpad, which Apple's driver and macOS know.
         if (touchMode && matchTrackpadDriver(0x05ac, 0x0281))
             trackpad = publish(a14::TrackpadFrames::descriptor, sizeof a14::TrackpadFrames::descriptor, "Zenbook Touchpad",
-                               0x05ac, 0x0281, layout.width, layout.height);
+                               0x05ac, 0x0281, [&](A14InputDevice &d) { d.makeTrackpad(layout.width, layout.height); });
         if (trackpad) makeMouse();
         else use(true, "no trackpad device");
     }
@@ -618,6 +651,47 @@ public:
     }
 };
 
+// The keyboard's light and its key. a14-keyboard-light=0 leaves both alone.
+class Light {
+    A14InputDevice *device = nullptr, *keys = nullptr;
+    a14::LightKey key;
+    uint32_t pressed = 0, sent = 0, failed = 0, told = 0;
+public:
+    // The keys' device goes to the kernel's event driver with the keyboard's own IDs, which matchEventDriver() has seen.
+    bool start(uint16_t vendor, uint16_t product) {
+        unsigned mode = 1;
+        if (PE_parse_boot_argn("a14-keyboard-light", &mode, sizeof mode) && !mode) return false;
+        // Apple's ID, or macOS does not look at it. The product is none of Apple's, for which macOS would expect other units.
+        device = publish(a14::KeyLight::descriptor, sizeof a14::KeyLight::descriptor, "Zenbook Keyboard Light", 0x05ac, 0x0a14,
+                         [](A14InputDevice &d) { d.makeLight(keyLight); });
+        if (!device) return false;
+        keys = publish(a14::LightKey::descriptor, sizeof a14::LightKey::descriptor, "Zenbook Keyboard Light Keys", vendor, product,
+                       [](A14InputDevice &d) { d.makeLightKeys(); });
+        __atomic_store_n(&keyLightServed, 1u, __ATOMIC_RELEASE);
+        return true;
+    }
+    // presses counts F4. send() as in KeyLight::tick. Call often.
+    template<class Send> void tick(uint64_t us, uint32_t presses, Send send) {
+        if (!device) return;
+        if (presses != pressed) { pressed = presses; key.press(keyLight); }
+        key.tick(us, keyLight, [&](uint8_t bits) {
+            uint8_t report[2] = {1, bits};
+            if (keys) (void)keys->submit(report, sizeof report);
+        });
+        bool good = true;
+        if (!keyLight.tick(us, [&](const uint8_t *bytes, uint32_t count) { return good = send(bytes, count); })) return;
+        ++(good ? sent : failed);
+        if (told < 40) {
+            ++told;
+            IOLog("A14 input: keyboard light level=%u wanted=%u sent=%u failed=%u presses=%u alone=%u\n", keyLight.showing(),
+                  keyLight.wanted(), sent, failed, pressed, key.alone);
+        }
+    }
+    A14InputDevice *lamp() const { return device; }
+    A14InputDevice *buttons() const { return keys; }
+    uint32_t alone() const { return key.alone; }
+};
+
 // Asks the device for its fingers instead of a mouse's motion.
 bool touchpadMode(a14::HidI2c<Mmio> &hid, const a14::TouchpadLayout &layout)
 {
@@ -678,6 +752,7 @@ void serve(Worker &w)
     Pad pad(layout, hid.hid.vendor, hid.hid.product);
     A14InputDevice *device = nullptr;
     a14::TopRow topRow;
+    Light light;
     if (port.mouse) pad.start(layout.touches() && touchpadMode(hid, layout));
     else {
         matchEventDriver(hid.hid.vendor, hid.hid.product);
@@ -690,6 +765,7 @@ void serve(Worker &w)
         static const uint8_t functionKeysFirst[15] = {0xd0, 0x4e, 0};
         const bool chosen = greeted && hid.setHighFeature(0x5a, functionKeysFirst, sizeof functionKeysFirst);
         IOLog("A14 input: keyboard greeted=%u top row=%u\n", unsigned(greeted), unsigned(chosen));
+        topRow.light = greeted && light.start(hid.hid.vendor, hid.hid.product);
     }
 
     uint32_t reads = 0, sent = 0, empty = 0, failed = 0, refused = 0, bad = 0, shown = 0, told = ~0u;
@@ -729,6 +805,11 @@ void serve(Worker &w)
             }
         } else IOSleep(nowUs() - lastUs < 5 * kInUseUs ? 1 : 4);
         if (port.mouse) pad.tick(nowUs());
+        else light.tick(nowUs(), topRow.lightPresses, [&](const uint8_t *bytes, uint32_t count) {
+            uint8_t data[15] = {};
+            memcpy(data, bytes, count);
+            return hid.setHighFeature(0x5a, data, sizeof data);
+        });
         if (mach_absolute_time() >= next) {
             clock_interval_to_deadline(30, kSecondScale, &next);
             if (told != reads) {
@@ -771,6 +852,60 @@ void stroke(Pad &pad, uint16_t &scan, bool press = false)
         scan = uint16_t(scan + 80);
         IOSleep(8);
     }
+}
+
+// Whether the light follows F4 with macOS's keys, whose events this reads as hidd does, and without an answer. The emulator has no such
+// keyboard, so what would be sent to it is kept here.
+void testLight()
+{
+    Light light;
+    const bool made = light.start(0x0b05, 0x0220);
+    IOSleep(3000);
+    logChain("light", light.lamp());
+    logChain("light keys", light.buttons());
+    struct Heard { uint32_t up, down, other; } heard = {};
+    IOHIDEventService *service = nullptr;
+    for (IORegistryEntry *e = light.buttons(); e && !service; e = e->getChildEntry(gIOServicePlane))
+        if (e->metaCast("IOHIDEventService")) service = static_cast<IOHIDEventService *>(e);
+    const auto hear = [](OSObject *, OSObject *, void *context, OSObject *object, IOOptionBits) {
+        Heard &h = *static_cast<Heard *>(context);
+        IOHIDEvent *event = object && object->metaCast("IOHIDEvent") ? static_cast<IOHIDEvent *>(object) : nullptr;
+        if (!event || event->getType() != 3 || !event->getIntegerValue(3 << 16 | 2, 0)) return;   // a key going down
+        const uint32_t page = uint32_t(event->getIntegerValue(3 << 16, 0)), usage = uint32_t(event->getIntegerValue(3 << 16 | 1, 0));
+        ++(page != 0xff ? h.other : usage == 8 ? h.up : usage == 9 ? h.down : h.other);
+    };
+    const bool listens = service && service->open(light.buttons(), 0, &heard, +hear);
+    uint8_t last[4] = {};
+    uint32_t presses = 0, starts = 0;
+    const auto run = [&](unsigned ms) {
+        for (unsigned i = 0; i < ms; i += 4) {
+            light.tick(nowUs(), presses, [&](const uint8_t *bytes, uint32_t count) {
+                if (count == 4) memcpy(last, bytes, 4); else ++starts;
+                return true;
+            });
+            IOSleep(4);
+        }
+    };
+    const auto tell = [&](const uint8_t *bytes, uint32_t count) {
+        IOBufferMemoryDescriptor *report = IOBufferMemoryDescriptor::withBytes(bytes, count, kIODirectionOut);
+        const IOReturn result = report && light.lamp() ? light.lamp()->setReport(report, kIOHIDReportTypeFeature, bytes[0]) : kIOReturnError;
+        OSSafeReleaseNULL(report);
+        return result;
+    };
+    const bool chosen = keyLight.chosen();   // corebrightnessd was here first
+    static const uint8_t two[] = {1, 2, 0, 0, 0, 0, 0, 0, 0}, on[] = {3, 1, 0, 0, 0, 0};
+    const IOReturn a = tell(two, sizeof two), b = tell(on, sizeof on);
+    run(300);
+    const uint8_t set = last[3];
+    ++presses;
+    run(3000);
+    const uint8_t next = last[3];
+    ++presses;
+    run(3000);
+    const uint8_t off = last[3];
+    IOLog("A14 input test: keyboard light %s: made=%u macOS was here=%u set=%x/%x level=%u, F4 %u %u, starts=%u listens=%u up=%u down=%u other=%u alone=%u\n",
+          made && !a && !b && set == 2 && next == 3 && !off && listens && heard.up && heard.down && !heard.other ? "PASS" : "FAIL", unsigned(made),
+          unsigned(chosen), a, b, set, next, off, starts, unsigned(listens), heard.up, heard.down, heard.other, light.alone());
 }
 
 // Reads the pointer events that a device's event driver sends, as hidd does.
@@ -864,6 +999,7 @@ void selfTest()
     IOLog("A14 input test: key=%x/%x move=%x\n", a, b, c);
     logChain("test", keys);
     logChain("test", pointer);
+    testLight();
     testTouchpad();
 }
 
