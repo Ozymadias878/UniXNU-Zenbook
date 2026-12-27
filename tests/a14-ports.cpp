@@ -249,5 +249,7 @@ int main()
     Bus dead;
     dead.dead = true;
     CHECK(usbRepeater(dead) == -1);
+    // On, suspended, asking for the wake, the same without a device, and a dead controller.
+    CHECK(!portResumes(0xe000603) && !portResumes(0xe000663) && portResumes(0xe0007e3) && !portResumes(0xe0007e2) && !portResumes(~0u));
     puts("a14-ports: PASS");
 }

@@ -51,6 +51,7 @@ struct Model {
     size_t replyAt = 0, rxLeft = 0;
     unsigned resets = 0, powers = 0, sleeps = 0;
     unsigned greetings = 0;
+    std::vector<uint8_t> light;    // the last long report 0x5a, as it is read back
     uint8_t mode = 0;
     uint8_t descriptor[30] = {30,0, 0,1, 0,0, 0x21,0, 0x24,0, 18,0, 0,0, 0,0, 5,0, 6,0, 0xf3,4, 0x15,0x33, 1,0, 0,0,0,0};
     Model() {
@@ -72,7 +73,11 @@ struct Model {
             // The length counts itself and the ID.
             CHECK(tx[7] == 18 && !tx[8] && tx[9] == 0x5a && tx[10] == 'A' && tx[24] == 0x0f);
             ++greetings;
-        } else if (tx.size() == 6 && tx[0] == 5 && tx[2] == 0x33 && tx[3] == 2 && tx[4] == 6) reply = {4, 0, 3, mode};
+        } else if (tx.size() == 73 && tx[2] == 0x3f && tx[3] == 3 && tx[4] == 0x5a && tx[5] == 6 && !tx[6]) {
+            CHECK(tx[7] == 66 && !tx[8] && tx[9] == 0x5a);
+            light.assign(tx.begin() + 7, tx.end());
+        } else if (tx.size() == 7 && tx[0] == 5 && !tx[1] && tx[2] == 0x3f && tx[3] == 2 && tx[4] == 0x5a && tx[5] == 6 && !tx[6]) reply = light;
+        else if (tx.size() == 6 && tx[0] == 5 && tx[2] == 0x33 && tx[3] == 2 && tx[4] == 6) reply = {4, 0, 3, mode};
         else CHECK(!"known command");
         replyAt = 0;
     }
@@ -85,7 +90,11 @@ struct Model {
         if (reading && active && !rxLeft) { active = false; status |= IrqDone; }
     }
     uint32_t read(uint32_t r) {
-        if (r == GeniIrqStatus) { refill(); return status; }
+        if (r == GeniIrqStatus) {
+            refill();
+            if (active && !reading && !mute && reg[GeniTxWatermark / 4]) status |= IrqTxWatermark;   // the FIFO ran low
+            return status;
+        }
         if (r == GeniTxFifoStatus) return 0;
         if (r == GeniRxFifoStatus) return uint32_t(fifo.size());
         if (r == GeniRxFifo) { CHECK(!fifo.empty()); const uint32_t w = fifo.front(); fifo.erase(fifo.begin()); return w; }
@@ -340,7 +349,11 @@ int main() {
     uint8_t mode = 0;
     CHECK(dev.setFeature(3, &touchMode, 1) && m.mode == 3 && dev.getFeature(3, &mode, 1) && mode == 3 && !dev.setFeature(0, &touchMode, 1));
     const uint8_t high[15] = {'A', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15};
-    CHECK(dev.setHighFeature(0x5a, high, sizeof high) && m.greetings == 1 && !dev.setHighFeature(14, high, 1) && !dev.setHighFeature(0x5a, high, 17));
+    CHECK(dev.setHighFeature(0x5a, high, sizeof high) && m.greetings == 1 && !dev.setHighFeature(14, high, 1) && !dev.setHighFeature(0x5a, high, 64));
+    uint8_t full[63], back[63] = {};
+    for (unsigned i = 0; i < 63; ++i) full[i] = uint8_t(200 - i);
+    CHECK(dev.setHighFeature(0x5a, full, 63) && dev.getHighFeature(0x5a, back, 63) && !memcmp(full, back, 63));
+    CHECK(!dev.getHighFeature(14, back, 1) && !dev.getHighFeature(0x5a, back, 64));
     m.present = false; CHECK(!dev.fetch(1) && bus.failures); m.present = true; CHECK(dev.fetch(1));
     m.mute = true; CHECK(!dev.powerOn() && bus.timeouts == 1); m.mute = false; CHECK(dev.fetch(1));
     m.reg[GeniFwRevision / 4] = 1u << 8; CHECK(!bus.init());    // an engine that runs SPI

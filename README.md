@@ -30,7 +30,7 @@ Results of the images `a14-usb-38` to `a14-usb-44` from 2026-12-26 and 2026-12-2
 | --- | --- |
 | Desktop on the GPU, all text sizes, brightness | Works |
 | Keyboard, volume and brightness keys, touchpad | Works |
-| Keyboard backlight | Does not work. macOS shows the slider and the display for F4, and the light stays off |
+| Keyboard backlight | The slider of macOS appears, but the light did not change in the first test. A fix is in the source and not run on the laptop |
 | Wi-Fi, Safari, App Store, 1080p60 video | Works |
 | Speakers, headphones, built-in microphones | Works |
 | Files and settings after a restart | Works |
@@ -42,7 +42,7 @@ Results of the images `a14-usb-38` to `a14-usb-44` from 2026-12-26 and 2026-12-2
 | Internal NVMe, read-only | Disk Utility lists the drive. Reading files is not tested |
 | Bluetooth | Finds devices. A keyboard did not connect. Sound is not tested |
 | Battery level | Works |
-| Charging | Stops about 53 s after the start of the kernel, or does not start |
+| Charging | Not reliable. In a14-usb-44 it worked once, for 51 seconds |
 | Fan control by the measured temperature | Works |
 | Camera | No pictures yet. Stage 1 of 4 works: the sensor answers and its light turns on |
 | Hardware video decoding | Not implemented |

@@ -2,13 +2,17 @@
 // Stops the searches for other devices while a new LE link is young. macOS searches without a break while its Bluetooth settings are open, and in
 // a14-usb-41 each of 50 new links to a keyboard died in such a search before the first packet of the keyboard (reason 3e). Linux ends its searches
 // before it connects. Here the link's first event stops them: the classic search (Inquiry) and the LE scan. macOS is told what it expects,
-// so for it an Inquiry only finds nothing for a while.
+// so for it an Inquiry only finds nothing for a while. In a14-usb-43 links died with the searches stopped, too, so these are not the only cause.
+//
+// The whole packets that it needs also pass A14BtConnect.h, which changes how links are opened.
 //
 // This sits between macOS and QcaBluetooth, in both directions of the H4 stream. Side supplies:
 //   size_t mac(const uint8_t *, size_t)      gives bytes to macOS, answers how many it took
 //   void chip(const uint8_t *, size_t)       sends bytes to the chip; the caller keeps kRoom free beside what it passes to fromMac
 //   void paused(bool classic, bool scan)     for the log
+//   void opening(unsigned plan)              for the log
 #pragma once
+#include "A14BtConnect.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -25,6 +29,7 @@ public:
     {
         mac_ = Way{};
         chip_ = Way{};
+        connect_.reset();
         given_ = size_ = 0;
         until_ = inquiryEnd_ = 0;
         free_ = true;
@@ -57,7 +62,8 @@ public:
             const uint32_t body = type == 1 || type == 3 ? mac_.data[3] : u16(mac_.data + 3) & (type == 5 ? 0x3fff : 0xffff);
             const uint16_t op = type == 1 ? u16(mac_.data + 1) : 0;
             const bool mine = (op == kInquiry && body == 5) || (op == kInquiryCancel && !body) || (op == kScanEnable && body == 6);
-            if (mine && mac_.have < header + body) continue;
+            const bool link = type == 1 && BtConnect::wants(op, body);
+            if ((mine || link) && mac_.have < header + body) continue;
             const size_t have = mac_.have;
             mac_.have = 0;
             if (mine) {
@@ -65,6 +71,11 @@ public:
                 continue;
             }
             if (type == 1 && op != kCompletedPackets) free_ = false;
+            if (link) {
+                if (connect_.fromMac(mac_.data)) side_.opening(connect_.plan());
+                side_.chip(mac_.data, 4u + mac_.data[3]);
+                continue;
+            }
             side_.chip(mac_.data, have);
             mac_.left = body;
         }
@@ -96,6 +107,7 @@ public:
                 if (chip_.have < header + chip_.data[2]) continue;
                 const size_t have = chip_.have;
                 chip_.have = 0;
+                connect_.fromChip(chip_.data + 1);
                 if (event(chip_.data + 1, now)) put(chip_.data, have);
                 continue;
             }
@@ -246,6 +258,7 @@ private:
     }
 
     Side side_;
+    BtConnect connect_;
     Way mac_, chip_;
     uint8_t out_[264] = {}, scanCommand_[10] = {};
     size_t given_ = 0, size_ = 0;

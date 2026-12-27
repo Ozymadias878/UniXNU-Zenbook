@@ -69,11 +69,29 @@ private:
         seen_ = 0;
     }
 
+    // Each command once, which shows how macOS sets the chip up. The values only of those that hold neither an address nor a key nor a name.
+    __attribute__((minsize)) void first(uint32_t op, const uint8_t *p, unsigned size)
+    {
+        for (unsigned i = 0; i < known_; ++i) if (commands_[i] == op) return;
+        if (known_ == sizeof commands_ / sizeof *commands_) return;
+        commands_[known_++] = uint16_t(op);
+        static constexpr uint16_t kOpen[] = {0x080f, 0x0c01, 0x0c05, 0x0c1a, 0x0c33, 0x0c45, 0x0c56, 0x0c63, 0x0c6d, 0x0c7a, 0x2001, 0x2023, 0x2024, 0x2031, 0x2041, 0x2074};
+        char text[33] = "";
+        for (const uint16_t open : kOpen)
+            for (unsigned i = 0; open == op && i < size && i < 16; ++i) {
+                text[2 * i] = "0123456789abcdef"[p[i] >> 4];
+                text[2 * i + 1] = "0123456789abcdef"[p[i] & 15];
+                text[2 * i + 2] = 0;
+            }
+        line("link: mac: first %04x of %u bytes %s", op, size, text);
+    }
+
     __attribute__((minsize)) void command(const uint8_t *c, unsigned n)
     {
         const uint32_t op = u16(c);
         const uint8_t *p = c + 3;
         const unsigned size = n - 3;
+        first(op, p, size);
         switch (op) {
         case 0x0405: line("link: mac: connect (classic)"); break;
         case 0x0406: if (size >= 3) line("link: mac: disconnect %x, reason %02x", u16(p), p[2]); break;
@@ -109,6 +127,12 @@ private:
         case 0x2010: line("link: mac: empty the list of devices to connect to"); break;
         case 0x2011: if (size >= 7) { target(p); line("link: mac: add a device to the list, type=%u", p[0]); } break;
         case 0x2012: line("link: mac: take a device off the list"); break;
+        case 0x0c3f: case 0x2014: {
+            unsigned channels = 0;
+            for (unsigned i = 0; i < size; ++i) channels += unsigned(__builtin_popcount(p[i]));
+            line("link: mac: %s may use %u channels", op == 0x2014 ? "LE" : "classic", channels);
+            break;
+        }
         case 0x2013:
             if (size >= 10) line("link: mac: change %x to interval=%u-%u latency=%u timeout=%u", u16(p), u16(p + 2), u16(p + 4), u16(p + 6),
                  u16(p + 8));
@@ -176,7 +200,8 @@ private:
             const unsigned at = p[0] == 0x01 ? 12 : 24;
             if (size < at + 6) break;
             line("link: chip: connected (LE) status=%02x handle=%x role=%u peer type=%u interval=%u latency=%u timeout=%u; device seen %u times, last kind=%x "
-                 "modes=%u/%u strength=%d", p[1], u16(p + 2), p[4], p[5], u16(p + at), u16(p + at + 2), u16(p + at + 4), seen_, kind_, first_, second_, strength_);
+                 "modes=%u/%u strength=%d; answers to scans=%u", p[1], u16(p + 2), p[4], p[5], u16(p + at), u16(p + at + 2), u16(p + at + 4), seen_, kind_,
+                 first_, second_, strength_, answers_);
             break;
         }
         case 0x03:
@@ -193,6 +218,8 @@ private:
         case 0x0c: if (size >= 6) line("link: chip: radio mode status=%02x send=%u receive=%u", p[1], p[4], p[5]); break;
         case 0x0d:
             // The first report of the event: kind, address with its type, radio modes, strength.
+            // A device that answers a scan has heard this one.
+            if (size >= 4 && p[2] & 8) ++answers_;
             if (size >= 16 && same(p + 4)) {
                 if (!seen_++) line("link: chip: the wanted device is near, kind=%x modes=%u/%u strength=%d", u16(p + 2), p[11], p[12], int(int8_t(p[15])));
                 kind_ = u16(p + 2);
@@ -277,6 +304,8 @@ private:
     uint32_t failedOp_ = 0, failedAgain_ = 0, fromMac_ = 0, fromDevice_ = 0, pushed_ = 0;
     uint8_t failedStatus_ = 0, asked_ = 0;
     bool open_ = false;
+    uint32_t answers_ = 0, known_ = 0;
+    uint16_t commands_[128] = {};
 };
 
 }  // namespace a14

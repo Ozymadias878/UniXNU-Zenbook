@@ -83,6 +83,15 @@ static void wake()
     for (int i = 0; i < 10; ++i) assert(w.step(false, false, false) == WakeWatch::Nothing);
     assert(w.step(false, false, true) == WakeWatch::Touch);
 
+    // A USB mouse wakes at once with the lid open, and not with it closed.
+    w.begin(true, false);
+    assert(w.step(false, false, false, false) == WakeWatch::Nothing);
+    assert(w.step(false, false, false, true) == WakeWatch::Usb);
+    w.begin(true, true);
+    for (int i = 0; i < 1000; ++i) assert(w.step(true, false, false, true) == WakeWatch::Nothing);
+    assert(w.step(false, false, false, true) == WakeWatch::Nothing);
+    assert(w.step(false, false, false, true) == WakeWatch::Lid);
+
     // The emulator's timer.
     WakeWatch t;
     t.limit = 50;

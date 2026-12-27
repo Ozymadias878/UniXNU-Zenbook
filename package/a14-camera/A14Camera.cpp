@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The laptop's colour camera, an OmniVision OV02C10 on the chip's own camera inputs (not USB). Stage 1 of 4: once after each start this
-// gives the sensor power for about three seconds, with the white light next to the lens on, asks it over the control bus who it is, and
-// switches everything off again. The sensor is never told to make pictures, and no picture data exists anywhere in this stage.
+// The laptop's colour camera, an OmniVision OV02C10 on the chip's own camera inputs (not USB). Stages 1 and 2a of 4: once after each start
+// this gives the sensor power for a few seconds, with the white light next to the lens on, asks it over the control bus who it is, starts the
+// clocks and the power domain of the picture path and asks its parts what they are, and switches everything off again. The sensor is never
+// told to make pictures, the receiver's lanes stay off, and no picture data exists anywhere in these stages.
 // The wiring is that of Linux x1-asus-zenbook-a14.dtsi in github.com/sppidy/linux (a14/jg-qcom-7.1-rc-6): control bus CCI 1, bus 1, address
 // 0x36; clock CAM_CC_MCLK4 on GPIO 100; reset GPIO 237, active low; supplies L3M (1.8 V) and L7B (2.8 V); light GPIO 110, active high.
 // A14CamPower.h is the only place that gives the sensor power, and it keeps the light on for as long as the sensor has any.
-// Never log picture data. Stage 1 has none; later stages log sizes and counts only.
+// Never log picture data. These stages have none; later stages log sizes and counts only.
 // A byte on the USB drive counts starts that did not survive this: after two, the next start leaves the camera alone.
 // Boot argument a14-camera: 0 off, 2 the emulator's test (plain memory in place of the registers).
 #include <IOKit/IODeviceMemory.h>
@@ -15,6 +16,7 @@
 #include <pexpert/pexpert.h>
 #include "../yoga-usb/A14Rpmh.h"
 #include "A14CamClock.h"
+#include "A14CamPhy.h"
 #include "A14CamPower.h"
 #include "A14Cci.h"
 
@@ -31,6 +33,7 @@ void a14_camera_probe(void);
 namespace {
 
 constexpr uint32_t kGcc = 0x00100000, kTlmm = 0x0f100000, kCamCc = 0x0ade0000, kCci = 0x0ac16000;
+constexpr uint32_t kPhy = 0x0acec000, kCsid = 0x0acb7000, kCsidWrapper = 0x0acb6000, kIfe = 0x0ac62000;     // CSIPHY 4, CSID 0, IFE 0
 constexpr unsigned kBus = 1, kAddress = 0x36;
 constexpr unsigned kLight = 110, kClockPin = 100, kReset = 237, kSda = 235, kScl = 236;
 constexpr uint16_t kIdRegister = 0x300a, kId = 0x5602;
@@ -129,7 +132,49 @@ A14_RARE void logState(const char *when)
           cam.cc.read(Clock::AxiSource + 4), cam.cc.read(Clock::Cci1Source + 4), cam.cc.read(Clock::Mclk4Source + 4));
 }
 
-// The whole of stage 1. Answers whether the sensor said who it is.
+// Stage 2a: the picture path's hardware comes up and says what it is. No pictures: the sensor is not told to make any, and the receiver's
+// lanes stay off. Runs while the sensor has power, so with the light on. Answers whether every part answered.
+A14_RARE bool picturePath(const Clock &clock)
+{
+    Window phyIo, csid, wrapper, ife;
+    if (!phyIo.open(kPhy, 0x2000) || !csid.open(kCsid, 0x1000) || !wrapper.open(kCsidWrapper, 0x1000) || !ife.open(kIfe, 0x1000)) return false;
+    // The receiver's own supplies (Linux: vdda-0p9 and vdda-1p2 of csiphy4), which feed nothing else.
+    next("the receiver's supplies");
+    const bool supplied = cam.rails && cam.rails->rail("ldoc2", 880) && cam.rails->rail("ldoc1", 1200);
+    IOSleep(5);
+    next("the picture path's PLLs, clocks and power domain");
+    const int step = supplied ? clock.pictureOn() : -1;
+    IOLog("A14 camera: picture clocks failed at=%d supplied=%u pll0=%08x/%x/%08x pll3=%08x/%x/%08x domain=%08x/%08x gcc=%08x/%08x\n", step,
+          unsigned(supplied), cam.cc.read(Clock::Pll0), cam.cc.read(Clock::Pll0 + 4), cam.cc.read(Clock::Pll0 + 0x18), cam.cc.read(Clock::Pll3),
+          cam.cc.read(Clock::Pll3 + 4), cam.cc.read(Clock::Pll3 + 0x18), cam.cc.read(Clock::Ife0Domain), cam.cc.read(Clock::Ife0Domain + 4),
+          cam.gcc.read(Clock::GccHfAxi), cam.gcc.read(Clock::GccSfAxi));
+    uint32_t state[16] = {};
+    unsigned at = 0;
+    for (uint32_t reg : Clock::kBranches) state[at++] = cam.cc.read(reg);
+    for (const Clock::Source &source : Clock::kSources) state[at++] = cam.cc.read(source.rcg + 4);
+    IOLog("A14 camera: picture clocks %x %x %x %x %x %x %x %x %x %x sources %x %x %x %x %x %x\n", state[0], state[1], state[2], state[3], state[4],
+          state[5], state[6], state[7], state[8], state[9], state[10], state[11], state[12], state[13], state[14], state[15]);
+    bool ready = false;
+    if (!step) {
+        next("the receiver, the decoder and the writer");
+        a14::CamPhy<Window> phy{phyIo};
+        phy.reset();
+        const uint32_t versions[4] = {phy.version(), csid.read(0), wrapper.read(0), ife.read(0)};
+        ready = versions[0] != ~0u && versions[1] != ~0u && versions[2] != ~0u && versions[3] != ~0u;
+        IOLog("A14 camera: receiver=%08x decoder=%08x wrapper=%08x writer=%08x\n", versions[0], versions[1], versions[2], versions[3]);
+    }
+    next("the picture path, off");
+    clock.pictureOff();
+    if (cam.rails) {
+        (void)cam.rails->railOff("ldoc1");
+        (void)cam.rails->railOff("ldoc2");
+    }
+    IOLog("A14 camera: picture path ready=%u, off: pll0=%08x pll3=%08x domain=%08x/%08x axi source=%x\n", unsigned(ready), cam.cc.read(Clock::Pll0),
+          cam.cc.read(Clock::Pll3), cam.cc.read(Clock::Ife0Domain), cam.cc.read(Clock::Ife0Domain + 4), cam.cc.read(Clock::AxiSource + 4));
+    return ready;
+}
+
+// Stages 1 and 2a. Answers whether the sensor said who it is.
 A14_RARE bool selfTest()
 {
     cam.gcc.plain = cam.tlmm.plain = cam.cc.plain = cam.cci.plain = cam.mode == 2;
@@ -192,6 +237,7 @@ A14_RARE bool selfTest()
                 }
                 IOLog("A14 camera: sensor id=%02x%02x error=%d events=%08x answered=%u (an OV02C10 says 5602)\n", id[0], id[1], error,
                       bus.lastStatus, unsigned(answered));
+                if (answered) (void)picturePath(clock);
                 IOSleep(kLightMs);      // long enough to see the light
                 power.off();
             }

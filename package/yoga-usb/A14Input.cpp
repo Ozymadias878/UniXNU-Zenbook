@@ -752,6 +752,7 @@ void serve(Worker &w)
     Pad pad(layout, hid.hid.vendor, hid.hid.product);
     A14InputDevice *device = nullptr;
     a14::TopRow topRow;
+    uint32_t answers = 0;
     Light light;
     if (port.mouse) pad.start(layout.touches() && touchpadMode(hid, layout));
     else {
@@ -806,9 +807,18 @@ void serve(Worker &w)
         } else IOSleep(nowUs() - lastUs < 5 * kInUseUs ? 1 : 4);
         if (port.mouse) pad.tick(nowUs());
         else light.tick(nowUs(), topRow.lightPresses, [&](const uint8_t *bytes, uint32_t count) {
-            uint8_t data[15] = {};
+            uint8_t data[a14::KeyLight::kReport] = {};
             memcpy(data, bytes, count);
-            return hid.setHighFeature(0x5a, data, sizeof data);
+            const bool taken = hid.setHighFeature(0x5a, data, sizeof data);
+            // What the keyboard says about it, for the log. A greeting comes back as it was. This report has no keys in it.
+            if (answers < 9) {
+                ++answers;
+                const uint8_t sentFirst = data[0];
+                const bool answered = hid.getHighFeature(0x5a, data, sizeof data);
+                IOLog("A14 input: keyboard light command %02x taken=%u answered=%u\n", sentFirst, unsigned(taken), unsigned(answered));
+                if (answered) logBytes(port.name, "light answer", data, 16);
+            }
+            return taken;
         });
         if (mach_absolute_time() >= next) {
             clock_interval_to_deadline(30, kSecondScale, &next);
@@ -893,7 +903,7 @@ void testLight()
         return result;
     };
     const bool chosen = keyLight.chosen();   // corebrightnessd was here first
-    static const uint8_t two[] = {1, 2, 0, 0, 0, 0, 0, 0, 0}, on[] = {3, 1, 0, 0, 0, 0};
+    static const uint8_t two[] = {1, 0x81, 2, 0, 0, 0, 0, 0, 0}, on[] = {3, 1, 0, 0, 0, 0};
     const IOReturn a = tell(two, sizeof two), b = tell(on, sizeof on);
     run(300);
     const uint8_t set = last[3];

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Host test of package/a14-camera: the clocks against a model of the clock controller that objects to a wrong order and to any use of a PLL;
+// Host test of package/a14-camera: the clocks against a model of the clock controller that objects to a wrong order and to a clock on a PLL
+// that does not run;
 // the control bus against a model of its queues with a sensor behind it; and the rule that the sensor never has power without its light.
 //   g++ -std=c++20 -fsanitize=address,undefined -I package/a14-camera tests/a14-camera.cpp -o /tmp/a14-camera && /tmp/a14-camera
 #include "A14CamClock.h"
+#include "A14CamPhy.h"
 #include "A14CamPower.h"
 #include "A14Cci.h"
 #include <cstdio>
@@ -16,7 +18,7 @@
 // ---- The clock controllers, by Linux gcc-x1e80100.c and camcc-x1e80100.c ----
 
 struct MainClocks {
-    std::map<uint32_t, uint32_t> regs{{0x26004, 0x80000000}, {0x26028, 0x80000000}};
+    std::map<uint32_t, uint32_t> regs{{0x26004, 0x80000000}, {0x26028, 0x80000000}, {0x26010, 0x80000000}, {0x2601c, 0x80000000}};
     uint32_t read(uint32_t reg) { CHECK(regs.count(reg)); return regs[reg]; }
     void write(uint32_t reg, uint32_t value) { CHECK(regs.count(reg)); regs[reg] = value & 1; }     // on at once
     void delay(unsigned) {}
@@ -24,27 +26,70 @@ struct MainClocks {
 
 struct CameraClocks {
     using C = a14::CamClock<MainClocks, CameraClocks>;
+    struct Pll { uint32_t mode = 0, opmode = 0, l = 0, alpha = 0, user = 0, userHigh = 0, config[3] = {}, test[4] = {}; bool broken = false; };
     MainClocks &main;
     // What the firmware may leave: sources on PLLs that are off, the sensor's clock with its fraction counter.
     std::map<uint32_t, uint32_t> config{{C::SlowAhbSource, 5u << 8 | 14}, {C::AxiSource, 2u << 8 | 3}, {C::Cci1Source, 2u << 8 | 31},
-                                        {C::Mclk4Source, 2u << 12 | 1u << 8 | 19}};
+                                        {C::Mclk4Source, 2u << 12 | 1u << 8 | 19}, {C::FastAhbSource, 0}, {C::CphyRxSource, 0},
+                                        {C::Csi4TimerSource, 0}, {C::CsidSource, 1u << 8 | 7}, {C::Ife0Source, 0}};
     std::map<uint32_t, uint32_t> live = config, pending;          // the configuration in use
-    std::map<uint32_t, uint32_t> sourceOf{{C::CpasAhb, C::SlowAhbSource}, {C::Axi, C::AxiSource}, {C::Cci1, C::Cci1Source}, {C::Mclk4, C::Mclk4Source}};
+    std::map<uint32_t, uint32_t> sourceOf{{C::CpasAhb, C::SlowAhbSource}, {C::Axi, C::AxiSource}, {C::Cci1, C::Cci1Source}, {C::Mclk4, C::Mclk4Source},
+                                          {C::AxiNrt, C::AxiSource}, {C::CoreAhb, C::SlowAhbSource}, {C::CpasFastAhb, C::FastAhbSource},
+                                          {C::CpasIfe0, C::Ife0Source}, {C::Csid, C::CsidSource}, {C::CsidCsiphyRx, C::CphyRxSource},
+                                          {C::Csiphy4, C::CphyRxSource}, {C::Csi4Timer, C::Csi4TimerSource}, {C::Ife0, C::Ife0Source},
+                                          {C::Ife0FastAhb, C::FastAhbSource}};
     std::map<uint32_t, bool> asked;
-    uint32_t domain = 1u << 31 >> 31 | 0x8u << 16 | 1u << 1;     // collapsed, hardware control left on, other waits
-    bool domainOn = false, stuckDomain = false, stuckSource = false, dead = false;
+    std::map<uint32_t, Pll> plls{{C::Pll0, {}}, {C::Pll3, {}}};
+    std::map<uint32_t, uint32_t> domains{{C::TitanTop, 1 | 0x8u << 16 | 1u << 1}, {C::Ife0Domain, 1 | 1u << 2}};     // collapsed, odd waits
+    std::map<uint32_t, bool> domainOn;
+    bool stuckDomain = false, stuckSource = false, dead = false;
+    uint32_t stuckDomainAt = C::TitanTop;
     unsigned writes = 0;
 
     bool reachable() { return !dead && (main.regs[0x26004] & 1); }
-    bool runs(uint32_t branch) { return domainOn && asked[branch] && (live[sourceOf[branch]] & 0x371f) == 0; }
+    bool pllRuns(uint32_t at) {
+        const Pll &p = plls[at];
+        return !p.broken && (p.mode & 4) && (p.opmode & 1) && (p.l >> 16) == 0x4444 && p.config[0] == 0x20485699 && p.config[1] == 0x00182261 &&
+               p.config[2] == 0x82aa299c && p.userHigh == 5 && p.test[1] == 3 && p.test[2] == 0x9000 && p.test[3] == 0x34;
+    }
+    // Hz of what a source's configuration selects, 0 if that does not run.
+    uint64_t rate(uint32_t rcg, uint32_t value) {
+        const uint32_t select = value >> 8 & 7, divider = value & 0x1f;
+        uint64_t hz = 0;
+        if (value & 0x3000) return 0;
+        if (select == 0) hz = 19200000;
+        else if (rcg == C::Ife0Source) {
+            const Pll &p = plls[C::Pll3];
+            if (select == 6 && pllRuns(C::Pll3) && (p.mode & 1) && (p.user & 7) == 7 && (p.user >> 10 & 0xf) == 1) hz = 19200000ull * (p.l & 0xffff) / 2;
+        } else if (rcg != C::Mclk4Source && select >= 1 && select <= 3) {
+            const Pll &p = plls[C::Pll0];
+            const uint64_t vco = 19200000ull * (p.l & 0xffff) + 19200000ull * p.alpha / 65536;
+            if (pllRuns(C::Pll0) && (p.mode & 1) && (p.user & 7) == 7 && (p.user >> 10 & 0xf) == 1 && (p.user >> 14 & 0xf) == 2)
+                hz = select == 1 ? vco : select == 2 ? vco / 2 : vco / 3;
+        }
+        return divider ? hz * 2 / (divider + 1) : hz;      // 0: not divided
+    }
+    bool runs(uint32_t branch) {
+        const uint32_t rcg = sourceOf[branch];
+        const bool ife = branch == C::Ife0 || branch == C::CpasIfe0 || branch == C::Ife0FastAhb;
+        return domainOn[C::TitanTop] && (!ife || domainOn[C::Ife0Domain]) && asked[branch] && rate(rcg, live[rcg]) != 0;
+    }
+    uint64_t hz(uint32_t branch) { return runs(branch) ? rate(sourceOf[branch], live[sourceOf[branch]]) : 0; }
     uint32_t read(uint32_t reg) {
         if (!reachable()) return ~0u;
-        if (reg == C::TitanTop) return domain | (domainOn ? 1u << 31 : 0);
-        if (reg == C::TitanTop + 4) return domainOn ? 1u << 16 : 1u << 15;
+        for (auto &[at, value] : domains) {
+            if (reg == at) return value | (domainOn[at] ? 1u << 31 : 0);
+            if (reg == at + 4) return domainOn[at] ? 1u << 16 : (value & 1) && !(at == stuckDomainAt && stuckDomain && false) ? 1u << 15 : 0;
+        }
         if (sourceOf.count(reg)) return (asked[reg] ? 1u : 0) | (runs(reg) ? 0 : 1u << 31);
         for (auto &[rcg, value] : config) {
             if (reg == rcg) return pending.count(rcg) ? 1 : 0;
             if (reg == rcg + 4) return value;
+        }
+        for (auto &[at, p] : plls) {
+            if (reg == at) return p.mode | (pllRuns(at) ? 1u << 31 : 0);
+            if (reg == at + 4) return p.opmode;
+            if (reg == at + 0x18) return p.user;
         }
         CHECK(!"read of a register that the driver has no business with");
         return 0;
@@ -52,46 +97,74 @@ struct CameraClocks {
     void write(uint32_t reg, uint32_t value) {
         CHECK(reachable());
         ++writes;
-        if (reg == C::TitanTop) {
-            CHECK(!(value & 6) && (value >> 12 & 0xfff) == 0x22f);      // by registers, Linux's waits
-            domain = value & ~(1u << 31);
-            if (!stuckDomain) domainOn = !(value & 1);
-            if (!domainOn) for (auto &[branch, on] : asked) CHECK(!on);  // no clock left on in a domain that goes off
+        for (auto &[at, current] : domains) {
+            if (reg != at) continue;
+            const bool set = !(value & 6) && (value >> 12 & 0xfff) == 0x22f;      // by registers, Linux's waits
+            CHECK(set || ((value & 1) && value == (current | 1)));             // or the same again, off
+            CHECK(at == C::TitanTop || domainOn[C::TitanTop]);           // the inner domain only inside the outer one
+            current = value & ~(1u << 31);
+            if (!(stuckDomain && at == stuckDomainAt)) domainOn[at] = !(value & 1);
+            if (!domainOn[at]) {
+                // No clock left on in a domain that goes off, and the inner domain goes first.
+                for (auto &[branch, on] : asked) CHECK(!on || (at == C::Ife0Domain && branch != C::Ife0 && branch != C::CpasIfe0 && branch != C::Ife0FastAhb));
+                CHECK(at == C::Ife0Domain || !domainOn[C::Ife0Domain]);
+            }
             return;
         }
         if (sourceOf.count(reg)) {
             CHECK(!(value & ~1u & ~(1u << 31)));
-            if (value & 1) CHECK(domainOn && (config[sourceOf[reg]] & 0x371f) == 0);   // only from the crystal, only with the domain on
+            if (value & 1) CHECK(domainOn[C::TitanTop] && rate(sourceOf[reg], config[sourceOf[reg]]) != 0);   // only from something that runs
             asked[reg] = value & 1;
             return;
         }
         for (auto &[rcg, current] : config) {
-            if (reg == rcg + 4) { CHECK(domainOn); current = value; return; }
+            if (reg == rcg + 4) { CHECK(domainOn[C::TitanTop]); current = value; return; }
             if (reg == rcg) {
-                CHECK(domainOn && (value & 1));
-                if (stuckSource) pending[rcg] = 1;
+                CHECK(domainOn[C::TitanTop] && (value & 1));
+                if (stuckSource || rate(rcg, current) == 0) pending[rcg] = 1;      // a source that does not run is never taken
                 else live[rcg] = current;
                 return;
             }
         }
-        CHECK(!"write to a register that the driver has no business with (a PLL?)");
+        for (auto &[at, p] : plls) {
+            if (reg < at || reg > at + 0x38) continue;
+            CHECK(domainOn[C::TitanTop]);
+            // No source may hang on a PLL that stops or changes.
+            const bool stops = (reg == at && !(value & 1)) || (reg == at + 4 && !(value & 1)) || (reg == at + 0x18 && (value & 7) != 7) || reg == at + 0x10;
+            if (stops) for (auto &[rcg, v] : live) CHECK(at == C::Pll3 ? !(rcg == C::Ife0Source && (v >> 8 & 7)) : rcg == C::Ife0Source || !(v >> 8 & 7) || rcg == C::Mclk4Source || rate(rcg, v) == 0);
+            switch (reg - at) {
+            case 0x0: p.mode = value & 7; break;
+            case 0x4: p.opmode = value; break;
+            case 0x10: p.l = value; break;
+            case 0x14: p.alpha = value; break;
+            case 0x18: CHECK(!(value & 7) || pllRuns(at)); p.user = value; break;      // outputs only once it has locked
+            case 0x1c: p.userHigh = value; break;
+            case 0x20: case 0x24: case 0x28: p.config[(reg - at - 0x20) / 4] = value; break;
+            case 0x2c: case 0x30: case 0x34: case 0x38: p.test[(reg - at - 0x2c) / 4] = value; break;
+            default: CHECK(!"an unknown PLL register");
+            }
+            return;
+        }
+        CHECK(!"write to a register that the driver has no business with (another PLL?)");
     }
     void delay(unsigned) {}
 };
 
 static void testClocks()
 {
+    using Clock = a14::CamClock<MainClocks, CameraClocks>;
     {
         MainClocks main;
         CameraClocks cc{main};
-        a14::CamClock<MainClocks, CameraClocks> clock{main, cc};
+        Clock clock{main, cc};
         CHECK(clock.on() == 0);
-        CHECK(cc.domainOn && (cc.domain & 1u << 11) && cc.runs(clock.Axi) && cc.runs(clock.CpasAhb) && cc.runs(clock.Cci1) && !cc.runs(clock.Mclk4));
-        CHECK(clock.sensorClock(true) && cc.runs(clock.Mclk4) && cc.live[clock.Mclk4Source] == 0);
+        CHECK(cc.domainOn[clock.TitanTop] && (cc.domains[clock.TitanTop] & 1u << 11) && cc.runs(clock.Axi) && cc.runs(clock.CpasAhb) &&
+              cc.runs(clock.Cci1) && !cc.runs(clock.Mclk4));
+        CHECK(clock.sensorClock(true) && cc.hz(clock.Mclk4) == 19200000);
         CHECK(clock.sensorClock(false) && !cc.runs(clock.Mclk4));
         CHECK(clock.sensorClock(true));
         clock.off();                    // with the sensor's clock still on
-        CHECK(!cc.domainOn);
+        CHECK(!cc.domainOn[clock.TitanTop]);
         for (auto &[branch, on] : cc.asked) CHECK(!on);
         // A second round finds the sources where it left them, and writes nothing to them.
         const unsigned before = cc.writes;
@@ -102,7 +175,7 @@ static void testClocks()
         MainClocks main;
         CameraClocks cc{main};
         cc.dead = true;
-        a14::CamClock<MainClocks, CameraClocks> clock{main, cc};
+        Clock clock{main, cc};
         CHECK(clock.on() == 1);
         clock.off();
         CHECK(!cc.writes);
@@ -111,7 +184,7 @@ static void testClocks()
         MainClocks main;
         CameraClocks cc{main};
         cc.stuckDomain = true;
-        a14::CamClock<MainClocks, CameraClocks> clock{main, cc};
+        Clock clock{main, cc};
         CHECK(clock.on() == 2);
         clock.off();
         for (auto &[branch, on] : cc.asked) CHECK(!on);
@@ -120,11 +193,54 @@ static void testClocks()
         MainClocks main;
         CameraClocks cc{main};
         cc.stuckSource = true;
-        a14::CamClock<MainClocks, CameraClocks> clock{main, cc};
+        Clock clock{main, cc};
         CHECK(clock.on() == 3);
         CHECK(!clock.sensorClock(true) && !cc.asked[clock.Mclk4]);
         clock.off();
-        CHECK(!cc.domainOn);
+        CHECK(!cc.domainOn[clock.TitanTop]);
+    }
+    {   // The picture path: the rates that Linux asks for, and everything back on the crystal and off afterwards. Twice.
+        MainClocks main;
+        CameraClocks cc{main};
+        Clock clock{main, cc};
+        CHECK(clock.on() == 0 && clock.sensorClock(true));
+        for (unsigned round = 0; round < 2; ++round) {
+            CHECK(clock.pictureOn() == 0);
+            CHECK(cc.hz(clock.Axi) == 400000000 && cc.hz(clock.AxiNrt) == 400000000 && cc.hz(clock.CpasFastAhb) == 80000000 &&
+                  cc.hz(clock.Ife0FastAhb) == 80000000 && cc.hz(clock.Csid) == 300000000 && cc.hz(clock.CsidCsiphyRx) == 300000000 &&
+                  cc.hz(clock.Csiphy4) == 300000000 && cc.hz(clock.Csi4Timer) == 266666666 && cc.hz(clock.Ife0) == 345600000 &&
+                  cc.hz(clock.CpasIfe0) == 345600000 && cc.hz(clock.CoreAhb) == 19200000);
+            CHECK(clock.kTimerHz / 2 == cc.hz(clock.Csi4Timer) / 2);
+            CHECK(cc.hz(clock.Cci1) == 19200000 && cc.hz(clock.Mclk4) == 19200000 && cc.hz(clock.CpasAhb) == 19200000);    // untouched
+            CHECK(cc.domainOn[clock.Ife0Domain] && (main.regs[clock.GccHfAxi] & 1) && (main.regs[clock.GccSfAxi] & 1));
+            clock.pictureOff();
+            CHECK(!cc.domainOn[clock.Ife0Domain] && !(cc.plls[clock.Pll0].mode & 1) && !cc.plls[clock.Pll0].opmode && !cc.plls[clock.Pll3].opmode);
+            for (uint32_t branch : clock.kBranches) CHECK(!cc.asked[branch]);
+            for (auto &[rcg, value] : cc.live) CHECK(!(value >> 8 & 7) || rcg == clock.SlowAhbSource || rcg == clock.Cci1Source || rcg == clock.Mclk4Source);
+            CHECK(cc.hz(clock.Axi) == 19200000 && cc.hz(clock.Cci1) == 19200000 && cc.hz(clock.Mclk4) == 19200000);       // the bus still works
+            CHECK(!(main.regs[clock.GccHfAxi] & 1) && !(main.regs[clock.GccSfAxi] & 1));
+        }
+        clock.off();
+        CHECK(!cc.domainOn[clock.TitanTop]);
+    }
+    // Each thing that can fail on the way: the step is named, and pictureOff() leaves nothing on a PLL.
+    for (unsigned fault = 0; fault < 4; ++fault) {
+        MainClocks main;
+        CameraClocks cc{main};
+        Clock clock{main, cc};
+        CHECK(clock.on() == 0);
+        if (fault == 0) cc.plls[clock.Pll0].broken = true;
+        if (fault == 1) cc.plls[clock.Pll3].broken = true;
+        if (fault == 2) { cc.stuckDomain = true; cc.stuckDomainAt = clock.Ife0Domain; }
+        if (fault == 3) cc.stuckSource = true;
+        const int step = clock.pictureOn();
+        CHECK(step == (fault == 0 ? 20 : fault == 1 ? 21 : fault == 2 ? 40 : 30));
+        cc.stuckSource = false;
+        clock.pictureOff();
+        for (uint32_t branch : clock.kBranches) CHECK(!cc.asked[branch]);
+        CHECK(!(cc.plls[clock.Pll0].mode & 1) && !(cc.plls[clock.Pll3].mode & 1));
+        if (fault != 3) CHECK(cc.hz(clock.Axi) == 19200000);
+        clock.off();
     }
 }
 
@@ -354,8 +470,43 @@ static void testBus()
     CHECK(!none.start(1));
 }
 
+// ---- The lanes' receiver: its reset and version ----
+
+struct PhyModel {
+    std::map<uint32_t, uint32_t> regs;
+    bool dead = false, wasReset = false;
+    uint64_t now = 0, resetAt = 0;
+    uint32_t read(uint32_t reg) {
+        if (dead) return ~0u;
+        if (reg >= 0x10b0 + 4 * 12 && reg < 0x10b0 + 4 * 16) return regs[0x1018] == 2 ? 0x20010201u >> (8 * ((reg - 0x10b0) / 4 - 12)) & 0xff : 0;
+        CHECK(!"read of an unknown receiver register");
+        return 0;
+    }
+    void write(uint32_t reg, uint32_t value) {
+        CHECK(!dead && (reg == 0x1000 || reg == 0x1018));
+        if (reg == 0x1000 && value == 1) resetAt = now;
+        if (reg == 0x1000 && value == 0 && regs[0x1000] == 1) { CHECK(now - resetAt >= 5); wasReset = true; }
+        regs[reg] = value;
+    }
+    void sleep(unsigned ms) { now += ms; }
+};
+
+static void testPhy()
+{
+    PhyModel io;
+    a14::CamPhy<PhyModel> phy{io};
+    phy.reset();
+    CHECK(io.wasReset && phy.version() == 0x20010201 && io.regs[0x1018] == 0);
+    PhyModel gone;
+    gone.dead = true;
+    a14::CamPhy<PhyModel> none{gone};
+    gone.dead = false; none.reset(); gone.dead = true;
+    CHECK(io.regs[0x1000] == 0);
+}
+
 int main()
 {
+    testPhy();
     testClocks();
     testPower();
     testBus();

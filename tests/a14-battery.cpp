@@ -2,6 +2,8 @@
 // g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -I package/yoga-usb tests/a14-battery.cpp && ./a.out
 #include "A14Battery.h"
 #include "A14PortTalk.h"
+#include "A14ChargeLog.h"
+#include <string>
 #include "QcomGlink.c"
 #include <cstdio>
 #include <cstdlib>
@@ -208,6 +210,22 @@ int main()
         if (channel->up && !words) words = us.talk.next(us.now, q);
         if (words && qcom_glink_send(&ours, channel, q, 4 * words) != QcomGlinkAgain) words = 0;
     }
+    // An answer of the log's size takes several looks at the link.
+    {
+        struct Heard { uint32_t length = 0, sum = 0; } heard;
+        static uint8_t logRoom[(a14::ChargeLog::kMostBytes + 52) * 2], dspLog[256 * 4];
+        const QcomGlinkClient logClient = {state, [](void *h, QcomGlinkChannel *, const uint8_t *data, uint32_t length) {
+            static_cast<Heard *>(h)->length = length;
+            for (uint32_t i = 0; i < length; ++i) static_cast<Heard *>(h)->sum += data[i];
+        }};
+        CHECK(qcom_glink_channel(&ours, "PMIC_LOGS_ADSP_APPS", a14::ChargeLog::kMostBytes + 52, 2, logRoom, &logClient, &heard, 0));
+        QcomGlinkChannel *far = qcom_glink_channel(&theirs, "PMIC_LOGS_ADSP_APPS", 256, 4, dspLog, &theirClient, &other, 1);
+        for (int i = 0; i < 20; ++i) CHECK(qcom_glink_poll(&ours) >= 0 && qcom_glink_poll(&theirs) >= 0);
+        const std::vector<uint8_t> big(8000, 1);            // the sender here takes messages up to half of the FIFO
+        const int sent = qcom_glink_send(&theirs, far, big.data(), 8000);
+        for (int i = 0; i < 20; ++i) CHECK(qcom_glink_poll(&ours) >= 0 && qcom_glink_poll(&theirs) >= 0);
+        CHECK(sent == QcomGlinkOk && heard.length == 8000 && heard.sum == 8000);
+    }
     CHECK(us.readings == 7 && us.talk.reading.percent == 84 && !us.talk.lost && !ours.dropped && !theirs.dropped);
 
     // The USB-C ports: only questions, a port that isn't there, a charger that comes, and nothing endless.
@@ -226,16 +244,38 @@ int main()
         (void)ports.answer(bytes({32780, 2, 0x413c0016, 0x00000001, 0, 0, 0, 0}).data(), 32);
         (void)ports.answer(bytes({32780, 2, 0x16, 0x000000ff, 0, 0, 0, 0}).data(), 32);
         p.status[1] = {0x4000 | 1u << 19 | 3u << 16 | 1u << 29, 0x1304b12c, 1};
-        (void)ports.answer(bytes({32779, 2, 0x13, 0, 0, 0}).data(), 24);
+        (void)ports.answer(bytes({32779, 2, 0x13, 4, 0, 0}).data(), 24);
         run(ports, p, now, 40000, changes);
         CHECK(changes.size() == 3 && changes[2] == 2 && p.dones == 1 && ports.lines == 2 && ports.port[1].connected() && !ports.port[1].gives() && ports.port[1].mode() == 3);
         CHECK(ports.port[1].request() == 0x1304b12c && ports.port[1].charging() == 1);
         const uint32_t sent = run(ports, p, now, 340000, changes);
-        CHECK(changes.size() == 3 && sent < 1500 && !p.bad && !p.commands[1] && p.commands[5] == 1 && p.commands[0x12]);
+        CHECK(changes.size() == 3 && sent < 400 && !p.bad && !p.commands[1] && p.commands[5] == 1 && p.commands[0x12]);
         for (uint32_t i = 0; i < 256; ++i) CHECK(i == 4 || i == 5 || i == 0x12 || !p.commands[i]);
         ports.restart();
         run(ports, p, now, 345000, changes);
         CHECK(p.commands[5] == 2);
+    }
+    // Quick answers: for 4 s after a port's message, half a minute at most, and again after a calm time or five minutes.
+    {
+        a14::PortTalk ports;
+        const auto lines = bytes({32780, 2, 0xff000016, 0x10001, 0xff000000, 0, 0, 0}), other = bytes({32782, 2, 0x103, 1}),
+                   status = bytes({32778, 2, 7, 0x80}), news = bytes({32779, 2, 0x13, 0x80000000, 0, 0});
+        (void)ports.answer(status.data(), 16);
+        (void)ports.answer(news.data(), 24);
+        CHECK(!ports.quick(100));
+        (void)ports.answer(lines.data(), 32);
+        CHECK(ports.quick(1000) && ports.quick(4900) && !ports.quick(5000) && !ports.quick(9000));
+        (void)ports.answer(other.data(), 16);
+        CHECK(ports.quick(20000) && !ports.quick(24000));
+        uint32_t quick = 0;
+        for (uint32_t now = 50000; now < 950000; now += 100) {
+            if (now % 1000 == 0) (void)ports.answer(lines.data(), 32);
+            quick += ports.quick(now);
+        }
+        CHECK(quick == 3 * 300);
+        CHECK(!ports.quick(960000));
+        (void)ports.answer(lines.data(), 32);
+        CHECK(ports.quick(970000));
     }
     {
         a14::PortTalk ports;
@@ -253,6 +293,41 @@ int main()
             }
             CHECK(ports.answer(b.data(), uint32_t(b.size())) <= 3);
         }
+    }
+
+    // The charging part's log: lines, one question a second, an end to the text, and another round after a change.
+    {
+        a14::ChargeLog log;
+        uint32_t w[4], asked = 0;
+        std::vector<std::string> lines;
+        const auto say = [&](const char *line) { lines.push_back(line); };
+        const auto text = [](const std::string &s, uint32_t size) {
+            auto b = bytes({32778, 1, 0x18});
+            b.insert(b.end(), s.begin(), s.end());
+            b.resize(size);
+            return b;
+        };
+        CHECK(log.next(0, w) == 4 && w[0] == 32778 && w[1] == 1 && w[2] == 0x18 && w[3] == 8192 && !log.next(900, w) && log.next(1100, w) == 4);
+        const auto one = text("first\r\n\nsecond\x01 line\n" + std::string(450, 'x') + "\nlast", 8204);
+        log.answer(one.data(), 8204, say);
+        CHECK(lines.size() == 6 && lines[0] == "first" && lines[1] == "second line" && lines[2].size() == 200 && lines[4].size() == 50 && lines[5] == "last");
+        const auto cut = text("ab", 14);
+        log.answer(cut.data(), 14, say);
+        CHECK(lines.size() == 7 && lines[6] == "ab" && log.answers == 2);
+        log.answer(cut.data(), 12, say);
+        log.answer(cut.data(), 3, say);
+        CHECK(log.odd == 2 && lines.size() == 7);
+        const auto full = text(std::string(8192, 'y'), 8204);
+        for (uint32_t now = 2200; now < 50000; now += 100) if (log.next(now, w)) { ++asked; log.answer(full.data(), 8204, say); }
+        CHECK(asked == 6 && log.printed >= a14::ChargeLog::kStartText);
+        log.look(60000);
+        for (uint32_t now = 60000; now < 90000; now += 100) if (log.next(now, w)) { ++asked; log.answer(cut.data(), 14, say); }
+        CHECK(asked == 14 || asked == 15);
+        for (uint32_t round = 0; round < 50; ++round) {
+            log.look(100000 + round * 10000);
+            for (uint32_t i = 0; i < 9; ++i) if (log.next(100000 + round * 10000 + i * 1000, w)) log.answer(full.data(), 8204, say);
+        }
+        CHECK(log.printed < a14::ChargeLog::kMostText + 8192 && !log.next(700000, w));
     }
 
     // The A14's own answers in a14-usb-41: no design voltage, and a rate below 0.

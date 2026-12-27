@@ -10,7 +10,7 @@ extern "C" void yoga_bootlog_putc(char);
 extern "C" void yoga_bootlog_write(const char *, int);
 extern "C" void yoga_bootlog_critical(void);
 extern "C" void a14_heat_panic(void);
-extern "C" void a14_heat_restart(void);
+extern "C" void a14_heat_leave(void);
 extern "C" void yoga_power_down(bool);
 extern "C" void yoga_data_commit(void) __attribute__((weak));
 extern "C" void a14_nvme_farewell(void);              // package/a14-nvme
@@ -339,7 +339,7 @@ extern "C" void yoga_power_down(bool restart)
 {
     if (yoga_data_commit) yoga_data_commit();
     a14_nvme_farewell();
-    if (restart) a14_heat_restart();
+    a14_heat_leave();
     IOLog("Yoga power: %s\n", restart ? "restart" : "off");
     yoga_bootlog_critical();
     // A stick can still be moving what it took into its flash, and not every one says so. Leave it the power for that.

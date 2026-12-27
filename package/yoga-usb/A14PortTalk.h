@@ -23,10 +23,11 @@ struct PortStatus {
 class PortTalk {
 public:
 #define A14_PORT_RARE __attribute__((noinline, cold, minsize))
-    static constexpr uint32_t kOwner = 32779, kLines = 32780, kLinesWrite = 0x15, kLinesNews = 0x16, kAsk = 1, kRead = 0x11, kWrite = 0x12, kNews = 0x13, kPorts = 3;
+    static constexpr uint32_t kOwner = 32779, kLines = 32780, kLinesWrite = 0x15, kLinesNews = 0x16, kOther = 32782, kAsk = 1, kRead = 0x11, kWrite = 0x12, kNews = 0x13, kPorts = 3;
     static constexpr uint32_t kOld = 48, kNew = 528;                    // the size of the UCSI memory before version 2 and since
     static constexpr uint32_t kMostBytes = 12 + kNew + 4;
     static constexpr uint32_t kPatienceMs = 2000, kGapMs = 100, kAgainMs = 30000, kRestMs = 3000, kLooks = 20;
+    static constexpr uint32_t kQuickMs = 4000, kQuickMostMs = 30000, kCalmMs = 5000, kQuickAgainMs = 300000;
 
     PortStatus port[kPorts] = {};
     bool known[kPorts] = {}, missing[kPorts] = {};
@@ -38,6 +39,19 @@ public:
         listening = toldDone = 0;
         waiting = looks = 0;
         due = true;
+    }
+
+    // Whether to look at the link every few milliseconds instead of ten times a second. The processor waits for "done" while it talks to a
+    // charger, which gives it some 30 ms for an answer. In a14-usb-44 a charger worked that came while the link was looked at every 3 ms, and
+    // never later. A port that doesn't settle within half a minute gets this again after five minutes.
+    A14_PORT_RARE bool quick(uint32_t now) {
+        if (stirred) {
+            stirred = false;
+            if (!quickNow || now - stirredAt >= kCalmMs || now - quickAt >= kQuickAgainMs) quickAt = now;
+            quickNow = true;
+            stirredAt = now;
+        }
+        return quickNow && now - stirredAt < kQuickMs && now - quickAt < kQuickMostMs;
     }
 
     // The message to send now, as a number of bytes in out[kMostBytes / 4], or 0. now counts in ms.
@@ -67,7 +81,7 @@ public:
         }
         if (since && now - since < kGapMs) return 0;
         if (step == kIdle) {
-            // Every command makes news of its own, so there are at least 3 s between two rounds.
+            // At least 3 s between two rounds.
             if (rounds && now - asked < (due ? kRestMs : kAgainMs)) return 0;
             ++rounds;
             due = false;
@@ -95,13 +109,16 @@ public:
     A14_PORT_RARE uint32_t answer(const uint8_t *data, uint32_t bytes) {
         if (bytes >= 16 && word(data, 0) == kLines && (word(data, 2) & 0xff) == kLinesNews) {
             ++lines;
+            stirred = true;
             if (data[12] < kPorts) toldDone |= 1u << data[12];
         }
+        if (bytes >= 12 && word(data, 0) == kOther) stirred = true;     // comes with each change of the charger
         if (bytes < 12 || word(data, 0) != kOwner) return 0;
         const uint32_t what = word(data, 2);
         if (what == kNews) {
             ++news;
-            if (step == kIdle) due = true;
+            // A command that is done makes news as well. Only a port counts, whose number is in here.
+            if (step == kIdle && bytes >= 16 && word(data, 3) & 0xfe) due = true;
             return 0;
         }
         if (what != waiting || step == kStopped) return 0;
@@ -154,7 +171,8 @@ public:
 private:
     enum Step : uint32_t { kFirst, kEnable, kStatus, kThanks, kIdle, kStopped };
     uint32_t step = kFirst, after = kIdle, waiting = 0, since = 0, asked = 0, looks = 0, room = 0, at = 0, listening = 0, toldDone = 0;
-    bool due = true;
+    bool due = true, stirred = false, quickNow = false;
+    uint32_t stirredAt = 0, quickAt = 0;
 
     // A command that failed is left out; the next round starts anew.
     uint32_t give() {

@@ -205,6 +205,9 @@ public:
     }
 };
 
+// A port's PORTSC: something is connected, and it asks for a wake. All ones is a controller that does not answer.
+constexpr bool portResumes(uint32_t portsc) { return portsc != ~0u && (portsc & 1) && (portsc >> 5 & 15) == 15; }
+
 // Tells when a port needs a new start: something is plugged in, but for four seconds no device came of it. macOS gives up after eight tries in
 // nine seconds. Looked at every 200 ms. Two new starts for each plug, eight in all, so that a broken device costs little.
 struct Stuck {

@@ -160,6 +160,13 @@ public:
         if (idle && timer) timer->setTimeoutUS(100);
         return result;
     }
+    // In a system sleep the controller goes to its state 2: it runs on without interrupts, and its ports are suspended (U3) with their devices, which
+    // can then ask for the wake (a14_ports_waking). Of itself it takes state 1, stops, and every device is lost: only a controller that says it
+    // can sleep may do better, as Apple's subclasses do. It has to say so (kUSBSleepSupported, in publish) before its ports start.
+    unsigned long maxCapabilityForDomainState(IOPMPowerFlags domain) override {
+        const unsigned long state = AppleUSBXHCI::maxCapabilityForDomainState(domain);
+        return domain == kIOPMSleep && state == 1 ? 2 : state;
+    }
     uint32_t XHCI_DESIRED_POWER() override { return 3; }    // on: an idle port must not switch the controller off
     uint32_t XHCI_READ32(void *base, uint32_t offset) override { return *at(base, offset); }
     uint64_t XHCI_READ64(void *base, uint32_t offset) override {
@@ -303,6 +310,7 @@ A14_RARE bool publish(Host &host, uint64_t address, uint32_t line, uint32_t numb
         IOMemoryMap *map = nub->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);     // stays, like the controller
         driver->registers = map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
         driver->lowFirst = lowFirst;
+        driver->setProperty("kUSBSleepSupported", kOSBooleanTrue);
         started = map && driver->attach(nub) && driver->start(nub);
     }
     OSSafeReleaseNULL(ranges);
@@ -577,7 +585,7 @@ void work(void *mode, wait_result_t)
             for (Host &host : hosts) {
                 if (!host.driver) continue;
                 look(host, round == 50);
-                care(host, emulator && round == 300);
+                care(host, emulator && round == 120);     // well before the sleep test, which a new start would disturb
             }
             // Alive for ten seconds with the ports on.
             if (round == 50 && !emulator) (void)a14_drive_mark(kMarkAt, 0);
@@ -588,6 +596,19 @@ void work(void *mode, wait_result_t)
 }
 
 }  // namespace
+
+// For A14Sleep.cpp, on the last core with interrupts off: whether a suspended device asks for the wake. Its port then stays in "resume" (15) until
+// macOS's driver finishes that. A device behind a hub asks through the hub.
+extern "C" bool a14_ports_waking(void)
+{
+    for (const Host &host : hosts) {
+        if (!host.driver) continue;
+        const volatile uint32_t *op = host.driver->registers + (host.driver->registers[0] & 0xff) / 4;
+        for (uint32_t i = 0; i < host.driver->registers[1] >> 24; ++i)
+            if (a14::portResumes(op[0x100 + 4 * i])) return true;
+    }
+    return false;
+}
 
 extern "C" void a14_ports_probe(void)
 {

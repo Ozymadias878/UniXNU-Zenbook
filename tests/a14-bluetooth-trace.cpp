@@ -73,12 +73,13 @@ int main()
         {false, event(0x0f, {0x12, 1, 0x43, 0x20})},
         {false, Bytes{3, 0x40, 0, 4, 1, 2, 3, 4}},      // sound
         {true, command(0x0406, {0x40, 0, 0x13})},
+        {true, command(0x2014, {0xff, 0xff, 0xff, 0xff, 7})},
     };
     const std::vector<std::string> expected = {
         "link: mac: connect (LE) list=0 own type=1 peer type=1 modes=1 scan=96/48 interval=24-40 latency=0 timeout=42",
         "link: chip: the wanted device is near, kind=13 modes=1/0 strength=-60",
         "link: chip: connected (LE) status=00 handle=40 role=0 peer type=1 interval=24 latency=0 timeout=42; device seen 1 times, last kind=13 modes=1/0 "
-        "strength=-60",
+        "strength=-60; answers to scans=0",
         "link: chip: the device's features status=00 handle=40 long packets=1 2M=1",
         "link: chip: packet length send=251 receive=27",
         "link: chip: radio mode status=00 send=2 receive=1",
@@ -102,6 +103,7 @@ int main()
         "link: chip: that 1 times more",
         "link: chip: command 2043 failed, status=12",
         "link: mac: disconnect 40, reason 13",
+        "link: mac: LE may use 35 channels",
     };
     std::mt19937 random(1);
     for (unsigned most : {1u, 2u, 3u, 7u, 16u, 100u, 2048u}) {
@@ -115,6 +117,15 @@ int main()
                 s.mac ? trace.fromMac(piece.data(), n) : trace.fromChip(piece.data(), n);
                 at += n;
             }
+        // The first use of each command has a line of its own, with values only where these are harmless.
+        unsigned firsts = 0;
+        for (size_t i = 0; i < lines.size();) {
+            if (lines[i].rfind("link: mac: first ", 0)) { ++i; continue; }
+            for (const char *secret : {"a5", "5a"}) CHECK(lines[i].find(secret) == std::string::npos);
+            lines.erase(lines.begin() + long(i));
+            ++firsts;
+        }
+        CHECK(firsts == 6);
         for (size_t i = 0; i < lines.size() || i < expected.size(); ++i) {
             const std::string is = i < lines.size() ? lines[i] : "", want = i < expected.size() ? expected[i] : "";
             if (is != want) { std::printf("line %zu\n is   %s\n want %s\n", i, is.c_str(), want.c_str()); return 1; }

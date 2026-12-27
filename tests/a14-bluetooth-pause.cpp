@@ -19,7 +19,7 @@ static unsigned upTo(unsigned n) { return rnd() % (n + 1); }
 struct World {
     uint64_t now = 1;
     std::deque<uint8_t> toMac, toChip;      // what the two ends have received
-    unsigned macRoom = 1u << 20, pauses = 0;
+    unsigned macRoom = 1u << 20, pauses = 0, plan = 0;
 } world;
 
 struct Side {
@@ -32,6 +32,7 @@ struct Side {
     }
     void chip(const uint8_t *p, size_t n) { world.toChip.insert(world.toChip.end(), p, p + n); }
     void paused(bool, bool) { ++world.pauses; }
+    void opening(unsigned plan) { world.plan = plan; }
 };
 
 static bool take(std::deque<uint8_t> &q, Bytes &packet)
@@ -144,8 +145,58 @@ struct Mac {
     }
 };
 
+// A14BtConnect.h: what reaches the chip when macOS opens links that die, and what macOS hears of the chip's radio modes.
+static void connecting()
+{
+    a14::BtPause<Side> pause{Side{}};
+    const auto send = [&](Bytes c) {
+        world = World{};
+        for (const uint8_t b : c) pause.fromMac(&b, 1, 1);
+        Bytes out(world.toChip.begin(), world.toChip.end());
+        return out;
+    };
+    const auto hear = [&](Bytes e) {
+        world = World{};
+        CHECK(pause.fromChip(e.data(), e.size(), 1) == e.size());
+        pause.step(1);
+        return Bytes(world.toMac.begin(), world.toMac.end());
+    };
+    CHECK(send({1, 0x6d, 0x0c, 2, 1, 1}) == (Bytes{1, 0x6d, 0x0c, 2, 1, 0}));
+    CHECK(hear({4, 0x0e, 12, 1, 3, 0x20, 0, 0xff, 0xf9, 1, 0xff, 0x8e, 0, 0, 0}) == (Bytes{4, 0x0e, 12, 1, 3, 0x20, 0, 0xff, 0xf8, 1, 0xff, 0x8e, 0, 0, 0}));
+    const Bytes other = {4, 0x0e, 12, 1, 0x1c, 0x20, 0, 0xff, 0xf9, 1, 0xff, 0x8e, 0, 0, 0};
+    CHECK(hear(other) == other);
+    const Bytes add = {1, 0x11, 0x20, 7, 1, 1, 2, 3, 4, 5, 6}, remove = {1, 0x12, 0x20, 7, 1, 1, 2, 3, 4, 5, 6};
+    const Bytes mac = {0x48, 0, 0x48, 0, 8, 0, 0x18, 0, 0, 0, 0x48, 0, 2, 0, 12, 0}, linux = {0x60, 0, 0x60, 0, 0x18, 0, 0x28, 0, 0, 0, 0x2a, 0, 0, 0, 0, 0};
+    for (unsigned k = 0; k < 10; ++k) {
+        CHECK(send(add) == add);
+        Bytes open = {1, 0x43, 0x20, 42, 1, 0, 0, 0, 0, 0, 0, 0, 0, 3};
+        open.insert(open.end(), mac.begin(), mac.end());
+        open.insert(open.end(), mac.begin(), mac.end());
+        const Bytes got = send(open);
+        const unsigned plan = k / 2 % 4;
+        Bytes want = {1, 0x43, 0x20, 26, uint8_t(plan < 2), uint8_t(plan == 3), 0, 0, 0, 0, 0, 0, 0, 1};
+        if (plan >= 2) std::copy(add.begin() + 4, add.end(), want.begin() + 6);
+        const Bytes &values = plan ? linux : mac;
+        want.insert(want.end(), values.begin(), values.end());
+        CHECK(got == want && world.plan == plan);
+        CHECK(send(remove) == remove);
+        // Another end of a link leaves the plan alone.
+        (void)hear({4, 5, 4, 0, 1, 0, 0x13});
+        (void)hear({4, 5, 4, 0, 1, 0, 0x3e});
+    }
+    // Two devices on the list: no single address to use. The third plan it is.
+    for (unsigned k = 0; k < 2; ++k) (void)hear({4, 5, 4, 0, 1, 0, 0x3e});
+    (void)send(add);
+    (void)send(add);
+    Bytes open = {1, 0x43, 0x20, 26, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    open.insert(open.end(), mac.begin(), mac.end());
+    const Bytes got = send(open);
+    CHECK(world.plan == 2 && got[4] == 1 && got[7] == 0);
+}
+
 int main()
 {
+    connecting();
     using Pause = a14::BtPause<Side>;
     unsigned lived = 0;
     for (unsigned round = 0; round < 12; ++round) {

@@ -26,9 +26,9 @@ struct LidWatch {
 };
 
 // What ends a sleep. An open lid does when it was closed before; a key or a touch does while the lid is open, because a closed lid can press
-// both. The touch that chose Sleep may still wait to be read, so the touchpad counts only after it has been quiet for a second.
+// both. So does a USB device, which asks for it only by a mouse that moves or a key. The touch that chose Sleep may still wait to be read, so the touchpad counts only after it has been quiet for a second.
 struct WakeWatch {
-    enum Cause : uint8_t { Nothing, Lid, Key, Touch, Timer };
+    enum Cause : uint8_t { Nothing, Lid, Key, Touch, Usb, Timer };
     static constexpr uint8_t kQuiet = 10;
     bool lidTrusted = false, wasClosed = false;
     uint8_t open = 0, quiet = 0;
@@ -40,7 +40,7 @@ struct WakeWatch {
         open = quiet = 0;
         ticks = 0;
     }
-    Cause step(bool lidClosed, bool keyWaiting, bool touchWaiting) {
+    Cause step(bool lidClosed, bool keyWaiting, bool touchWaiting, bool usbWaiting = false) {
         if (limit && ++ticks >= limit) return Timer;
         if (lidTrusted && lidClosed) {
             wasClosed = true;
@@ -49,6 +49,7 @@ struct WakeWatch {
         }
         if (wasClosed) return ++open >= 2 ? Lid : Nothing;
         if (keyWaiting) return Key;
+        if (usbWaiting) return Usb;
         if (touchWaiting) {
             if (quiet >= kQuiet) return Touch;
             quiet = 0;

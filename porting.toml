@@ -312,7 +312,7 @@ findings = [
   "With hw.ephemeral_storage=1 usermanagerd aborts at every request and the login takes 20 s longer. a14-kept-data.patch reports 0 when mac-data.bin is present.",
   "The Yoga Slim 7x starts from the controller at 0x0a000000. On the A14 that controller feeds the HDMI bridge.",
   "The Bluetooth firmware is read from the Data volume, below /private/var/ngpu/firmware/qca, once that volume is there. Nothing is written.",
-  "The Bluetooth connection lines go to the same boot log on the USB drive, at most 600 in a start, and one more for each pause of the searches.",
+  "The Bluetooth connection lines go to the same boot log on the USB drive, at most 600 in a start, and one more for each pause of the searches and for each LE link that macOS opens.",
 ]
 completion = [
   "The signed volumes mount from USB.",
@@ -469,7 +469,7 @@ inputs = [
   "Keyboard: HID over I2C on i2c8, address 0x15, GPIO 67.",
   "Touchpad: PixArt 093A:3011, HID over I2C on i2c0, address 0x15, GPIO 3.",
   "Lid switch: GPIO 92.",
-  "Keyboard light: feature report 0x5a of the keyboard, d0 8f 01 to start and ba c5 c4 with a level of 0 to 3, measured under Linux on a UX3407QA by brittosaji19/asus-zenbook-a14-linux (fixes/fnkeys).",
+  "Keyboard light: feature report 0x5a of the keyboard, d0 8f 01 to start and ba c5 c4 with a level of 0 to 3, always with all 64 bytes of the report, measured under Linux on a UX3407QA by brittosaji19/asus-zenbook-a14-linux (fixes/fnkeys).",
 ]
 configuration = [
   "a14-input=1 enables the driver, 2 runs the simulated devices for QEMU, 0 disables it.",
@@ -491,8 +491,10 @@ findings = [
   "A press must not look like a tap. The touch continues through the press and lasts at least 0.5 s.",
   "The driver changes to mouse mode when macOS does not request trackpad frames, or when the pointer does not follow three strokes.",
   "The top row sends report 0x5a on usage page 0xff31. A14TopRow.h translates it to volume and brightness keys.",
-  "macOS 27.3 takes a HID device with Apple's vendor ID, Built-In and the usage ff00:0f for its keyboard light (corebrightnessd, CoreBrightness). A14KeyLight.h publishes one with the levels 1 to 3. macOS then has the slider and the dimming, without a change to macOS. This was read from its code. In a14-usb-44 macOS has the slider and shows its display for F4, and 28 levels are sent without an error, but the light stays off. The cause is not established.",
-  "macOS has a brighter and a dimmer key for that light, usages ff:08 and ff:09, and no key that goes from level to level. F4 therefore presses them until macOS has set the next level, and sets the level itself when macOS does not answer. fn and F4 is F4. On the laptop F4 moves one step for each time that the display appears.",
+  "macOS 27.3 takes a HID device with Apple's vendor ID, Built-In and the usage ff00:0f for its keyboard light (corebrightnessd, CoreBrightness). A14KeyLight.h publishes one. macOS then has the slider and the dimming, without a change to macOS. a14-usb-44 on the laptop: the slider and its picture appear, and every level reaches the driver.",
+  "In a14-usb-44 the keyboard took 28 light commands without an error and the light never changed. They had 16 bytes, while its map declares 64 for report 0x5a, and both Linux drivers for this model send 64. That this is the cause is a guess until the next test. The log now has what the keyboard answers.",
+  "CoreBrightness reports a new brightness to the slider and the keys only when the value for the device changes. With three values, 13 of the 16 steps changed nothing and each press started from the old step. The device now has 1025 values, and the driver makes three levels of them.",
+  "macOS has a brighter and a dimmer key for that light, usages ff:08 and ff:09, and no key that goes from level to level. F4 therefore presses them until macOS has set the next level, and sets the level itself when macOS does not answer. fn and F4 is F4.",
   "The light would stay on in a sleep, because the keyboard keeps its power. A14Sleep.cpp has it turned off before and on again after a wake by the lid, a key or a touch.",
   "Key reports are never logged.",
   "Bluetooth mice and keyboards do not pass through the built-in input driver. The input test passes in QEMU with the Bluetooth driver on.",
@@ -500,7 +502,7 @@ findings = [
 completion = ["The keyboard, the top row, the pointer, clicks, dragging and two-finger scrolling work."]
 limits = [
   "Gestures with three and four fingers are not tested.",
-  "The keyboard light does not turn on.",
+  "The light itself has not changed on the laptop yet. The fix of the report's length and the finer scale have not run there.",
   "Other touchpad models of this laptop (Linux names an ELAN one) are not supported.",
 ]
 next_action = ["Find out which report turns the keyboard light on: the keyboard accepts ba c5 c4 with a level, and the light stays off.", "Test three-finger and four-finger gestures and record the result."]
@@ -837,7 +839,7 @@ inputs = [
 ]
 configuration = [
   "a14-ports=0 disables both ports, 2 runs the QEMU test. They start about 20 s after the boot drive.",
-  "a14-usb-power-tree=0 puts USB devices below the root power domain again, as before a14-usb-42.",
+  "a14-usb-power-tree=0 puts USB ports and devices below the root power domain again, as before a14-usb-42.",
 ]
 procedure = [
   "g++ -std=c++20 -I package/a14-ports tests/a14-ports.cpp -o /tmp/a14-ports && /tmp/a14-ports. Expected: \"a14-ports: PASS\".",
@@ -852,6 +854,8 @@ findings = [
   "The cause found for that: the divider of the USB 2 PHY was set for a reference of 19.2 MHz. RPMH_CXO_CLK of the X1 is 38.4 MHz (clk-rpmh.c, hamoa.dtsi). A connection and its speed are seen without the PHY's PLL, packets are not. With the corrected divider, which equals the firmware's values 4b, c8 and 0, Address Device succeeds (a14-usb-40).",
   "After that, reading the device descriptor fails: it is invalid on USB-A and times out after 5 s on the second USB-C port (a14-usb-40). In that log each port is in U3 (PORTSC e000663, e000e63) within 200 ms of the address and stays there.",
   "The cause found for that: IOPlatformExpert::PMRegisterDevice makes every driver a child of the root power domain. AppleUSBHostPort lets its power level float once its device is on and relies on the device, as its power child, to hold it on. Without that child the port goes from kPowerStateOn to kPowerStateSuspended while the descriptors are read. QEMU's controller transfers through a suspended port, so the QEMU test did not show the fault. The DWC3 controller transfers nothing and does not complete the Stop Endpoint command either. a14-usb-power-tree.patch makes the port the power parent of its IOUSBHostDevice. In QEMU the ports with a device then stay on (PORTSC e000e03). On the laptop the USB-A port then stays in U0 (e000603), and a wireless mouse works (a14-usb-42). It also works after a sleep, when the port is reset and set up again (a14-usb-43).",
+  "In the sleep of a14-usb-43 the controller stopped before its port had suspended the mouse (\"host controller error while halting\"), because the port was still a child of the root power domain. The port was powered off and the mouse was found anew after the wake. The patch now makes the controller the power parent of its ports, and a hub's device that of the hub's ports.",
+  "In a sleep A14Xhci takes Apple's state 2, in which it runs on without interrupts and its ports and devices are suspended. Apple's driver turns remote wake on when it configures a device that has it. The sleeping core reads each port ten times per second and wakes the laptop when one is in resume (PORTSC bits 8:5 = 15). A device may draw at most 2.5 mA while suspended. Hardware: NOT RUN.",
   "If a port is suspended below a device that is on all the same, A14Ports.cpp asks for the port within 200 ms and writes a line with \"suspended port\".",
   "Bit 4 of the log settings of ports (offset 0xb0) and devices (0x140) gives a line for each change of power state. The controller's bit 4 gives two lines for each control transfer and stays off.",
   "A byte in the header of a14-adsp.bin counts starts that did not complete with the ports on. After two such starts the ports stay off.",
@@ -1105,6 +1109,7 @@ findings = [
   "A14BtPause.h stops the classic search and the LE scan for 30 seconds when an LE link comes up, and answers macOS in the chip's place. That the searches break the links was an inference from the log above. a14-usb-43 does not support it: the first links after the pause ended in the same way.",
   "bluetoothd of a14-usb-41 calls an LE link ready only after an event about the packet length or the radio mode, if both sides have longer packets or 2M. It never asks the chip for that change. link-ready.patch makes the link ready after the features reply. Shown with the program's own handlers in Unicorn; whether this chip leaves the event out is not known. It is not what broke the links of a14-usb-41, which ended earlier.",
   "A14BtTrace.h logs each step of a connection from the HCI, SMP, ATT and L2CAP headers that pass. It leaves out addresses, keys, passkeys and values. In a14-usb-43 it has 52 LE links to the keyboard. The chip ended each one with reason 0x3E after about 170 ms.",
+  "macOS makes 2M the only preferred radio mode and opens LE links for 1M and 2M, where Linux uses 1M. Its Write LE Host Support (0c6d) with 1,1 is refused with status 11; Linux sends 1,0. A14BtConnect.h hides 2M from macOS, corrects 0c6d and tries other values after links that broke with 3e. Whether one of these is the cause is not known. Not run on the laptop.",
 ]
 completion = [
   "A Bluetooth mouse and a keyboard pair, work, and come back after a restart and after a sleep.",
@@ -1117,7 +1122,7 @@ limits = [
   "Handoff, AirDrop and other functions of Apple's own chips are not available.",
 ]
 next_action = [
-  "Find out why the chip ends each LE link with reason 0x3E (connection failed to be established) before any data.",
+  "Connect a keyboard with A14BtConnect.h, once with Wi-Fi off. Read which plan opened a link that lived. If none did, read the \"A14 bluetooth: link:\" lines and the lines of bluetoothd in macOS's log for that attempt.",
 ]
 
 [[area.evidence]]
@@ -1175,12 +1180,14 @@ findings = [
   "The control bus and the sensor's clock run from the crystal (19.2 MHz). No PLL of the camera clock controller is started. PLL 8 does not lock on this chip (Linux purwa.dtsi).",
   "The control bus is asked for its results. Its interrupt (SPI 271) is not used.",
   "In a14-usb-42 the clock controller answers, but the camera's power domain does not come up without a voltage vote: neither of its \"complete\" flags is set 300 ms after the request (0x13a6c = 6822f800, 0x13a70 = 050e0000). Linux votes for the voltages MXC and MMCX first. The driver asks for MXC low, then MXC nominal, and drops that vote afterwards. In a14-usb-43 the domain comes up with MXC low (level 64). The driver leaves MMCX alone: the display runs on it, and a vote would replace the firmware's own.",
+  "The picture path (stage 2a) takes PLL 0 (1200 MHz) and PLL 3 (691.2 MHz) of the camera clock controller, with the rates that Linux's camss and CSI-2 PHY driver ask for at a 400 MHz link: CSID and the receiver 300 MHz, the receiver's timer 266.67 MHz, IFE 0 345.6 MHz, the camera's bus 400 MHz. The receiver's supplies are L2C (0.88 V) and L1C (1.2 V), which feed nothing else. Every source goes back to the crystal before a PLL stops.",
   "A byte (29) in the header of a14-adsp.bin counts starts that did not complete with the camera driver on. After two such starts the next one skips it.",
   "macOS 27.3 serves USB cameras from UVCAssistant.systemextension, a CoreMediaIO camera extension that launchd starts through com.apple.cmio.registerassistantservice. The system volume has no DAL plug-in folder.",
 ]
 completion = [
   "Stage 1: the log has \"sensor id=5602\" and \"answered=1\", and the light is on for about three seconds.",
-  "Stage 2: raw pictures of the sensor arrive in memory (CSIPHY 4, CSID, the RDI path of the VFE).",
+  "Stage 2a: \"picture path ready=1\" in the log: PLL 0 and PLL 3 lock, the picture path's clocks and power domain come up, and CSIPHY 4, CSID 0 and IFE 0 answer.",
+  "Stage 2b: raw pictures of the sensor arrive in memory (CSIPHY 4, CSID, the RDI path of the IFE).",
   "Stage 3: colour pictures with white balance and exposure control.",
   "Stage 4: FaceTime and Photo Booth show the camera's picture, and the light is on for exactly as long as an app uses the camera.",
 ]
@@ -1191,7 +1198,7 @@ limits = [
   "Whether macOS accepts a camera extension that Apple did not sign is not known.",
 ]
 next_action = [
-  "Implement stage 2: CSIPHY 4, CSID and the RDI path of the VFE.",
+  "Read 'A14 camera: picture clocks failed at=...' and 'receiver=... decoder=... wrapper=... writer=...' of the next start. 20, 21: a PLL did not lock. 30 to 35: a clock source. 40: the power domain of IFE 0. 50 to 59: a clock.",
 ]
 
 [[area.evidence]]
@@ -1235,6 +1242,7 @@ paths = [
   "package/yoga-usb/A14Heat.cpp",
   "tests/a14-heat.cpp",
   "patches/xnu/a14-sleep.patch",
+  "patches/xnu/a14-sleep-names.patch",
   "patches/xnu/a14-active-event-sources.patch",
   "patches/armcpu/a14-platform-sleep.patch",
   "package/yoga-usb/YogaTelemetry.h",
@@ -1261,13 +1269,16 @@ procedure = [
   "Choose Sleep in the Apple menu, press a key, then decode kernel-boot-log.bin with tools/read-yoga-boot-log.py and search for \"A14 sleep\".",
 ]
 findings = [
-  "In sleep 7 cores are off and core 0 waits in WFI. It reads the lid, keyboard and touchpad pins ten times per second. All devices keep their power, so the USB drive stays connected. Changed data is saved before.",
+  "In sleep 7 cores are off and core 0 waits in WFI. It reads the lid, keyboard and touchpad pins, and the state of the USB ports (area of the ports), ten times per second. All devices keep their power, so the USB drive stays connected. Changed data is saved before.",
+  "In a14-usb-44 a sleep did not happen: exactly 30 s after the request the power manager stopped waiting for an answer, and by then the laptop was being shut down. No name was logged, so it was most likely a program that had ended by then, because a driver would have been named. Which one is not known. a14-sleep-names.patch names whoever has not answered after 6 s (\"A14 sleep: no answer after 6 s\", then \"PM notification timeout\" lines). Hardware: NOT RUN.",
   "The keyboard light is turned off before the files are saved for a sleep, see the area input.",
   "WindowServer turns the display off with an empty picture. The driver fills the framebuffer with black, which is dark on an OLED panel.",
   "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep, which is not tested. In a14-usb-41 the messages had Linux's layout and the level was right. The firmware does not say the design voltage, and the rate is below 0 while the battery is used.",
-  "In a14-usb-41 the laptop did not charge: with a charger in the second USB-C port the firmware said \"discharging, no charger\" for the whole run, from 2.3 s on, before the USB ports' code started. A14PortTalk.h now registers for the ports' messages and answers them, as Linux's pmic_glink_altmode.c and ucsi_glink.c do. In a14-usb-43 the ports' messages arrive: port 2 reported a partner for 6 s, but the firmware still reported no charger (external=0). In a14-usb-44 the firmware reported a charger (external=1 charging=1) until 53 s and none after that. The cause is not established.",
+  "In a14-usb-41 the laptop did not charge: with a charger in the second USB-C port the firmware said \"discharging, no charger\" for the whole run, from 2.3 s on, before the USB ports' code started. A14PortTalk.h registers for the ports' messages and answers them, as Linux's pmic_glink_altmode.c and ucsi_glink.c do. In a14-usb-43 that did not make it charge.",
+  "In a14-usb-43 the firmware said about once a second that the second USB-C port was in use again. Once, for 6 seconds, it named a charger with 3 A by the Type-C resistor and no power delivery contract. The status of the ports missed the boot drive and a hub that worked. A14ChargeLog.h reads the charging part's own log. Not run on the laptop.",
+  "In a14-usb-44 the laptop charged for 51 seconds with the charger in from the start (external=1 from 1.65 s). Then the port was empty, and when something was connected again 2.7 s later, the firmware found it anew about once a second and never charged. At the start the link was looked at every 3 ms, later every 100 ms. So the firmware may miss the charger's 30 ms while it waits for our answer. The link is now looked at every 3 ms for 4 s after each message of a port, for 30 s at most. That this is the cause is a guess. Not run on the laptop.",
   "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep.",
-  "The EC runs the fan, from a CPU temperature that the system has to write to its register c6:00. Windows does so through ACPI. Without that the EC keeps the value of the start, 75 C on the Linux user's laptop, so the fan runs all the time and does not follow the real heat. A14Heat.cpp writes the hottest CPU or GPU sensor every two seconds, also in sleep, and nothing else. When the sensors say nothing it writes 90 C, also after a panic. a14-usb-42 did so for 240 s without a failure: the EC had 75 C and 3286 rpm before, then 3836 rpm at 55 C and about 4400 rpm at 63 to 67 C, with 52 to 57 C on the board. So the speed does not depend on the told temperature alone. a14-usb-43 also wrote it in sleep (told=3 missed=0).",
+  "The EC runs the fan, from a CPU temperature that the system has to write to its register c6:00. Windows does so through ACPI. Without that the EC keeps the value of the start, 75 C on the Linux user's laptop, so the fan runs all the time and does not follow the real heat. A14Heat.cpp writes the hottest CPU or GPU sensor every two seconds, also in sleep, and nothing else. When the sensors say nothing it writes 90 C, also after a panic. a14-usb-42 did so for 240 s without a failure: the EC had 75 C and 3286 rpm before, then 3836 rpm at 55 C and about 4400 rpm at 63 to 67 C, with 52 to 57 C on the board. So the speed does not depend on the told temperature alone. In a14-usb-43 its writes in a sleep of 5 s worked (told=3 missed=0), and the EC still had the last value of a14-usb-42 after the laptop had been off. So before turning off or restarting it writes back the first value it read, 75 C at least. That write has not run on the laptop.",
   "The CPU clock limit comes down in steps of 10 percent to 50 from 98 C, or when the EC's board sensor has 62 C as in Windows, and from 85 C while the fan is not known to follow. It needs a CPU clock driver with a14_cpu_limit_khz, which does not exist yet. The GPU goes to 825 MHz at 90 C and to its low clock at 98 C.",
   "The hottest CPU sensor in the logs of a14-usb-25 to 40 is 74.2 C, in a14-usb-42 74.6 C, and no busy core was below its usual clock.",
   "The firmware leaves the critical limits of the CPU and GPU sensors open (0x7ff, no interrupt on). When a sensor has 115 C for two seconds, as in Linux and Windows the limit for turning off, A14Heat.cpp shuts the system down, and cuts the power 30 s later if it is still as hot. This has only run in QEMU. The hottest sensor in a14-usb-44 is 76.1 C.",
@@ -1275,25 +1286,25 @@ findings = [
   "The touch that selects Sleep in the menu can wake the laptop again. a14-usb-38 did so after 2.9 s. A touch now counts only after the touchpad was quiet for one second.",
 ]
 completion = [
-  "Sleep from the menu, by the lid and by the idle timer, and wake by the lid, a key and a touch.",
+  "Sleep from the menu, by the lid and by the idle timer, and wake by the lid, a key, a touch and a USB mouse or keyboard.",
   "Shut Down turns the laptop off.",
 ]
 limits = [
   "Sleep by the idle timer is not confirmed on the laptop.",
-  "Sleep does not work each time. In a14-usb-44 the laptop stayed awake after a request from the menu. The cause is not established.",
+  "Sleep does not work each time. In a14-usb-44 the laptop stayed awake after a request from the menu. Something did not answer the request, and which program it was is not known.",
   "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows.",
-  "The power button does not wake the laptop.",
-  "The laptop does not keep charging in macOS. In a14-usb-44 it charged from 3 s to 53 s after the start of the kernel and then ran on the battery. It did not charge in a14-usb-41 and a14-usb-43.",
+  "The power button does not wake the laptop. Waking by a USB mouse or keyboard is not tested, neither in QEMU nor on the laptop. A closed lid ignores it.",
+  "The laptop does not charge reliably in macOS (a14-usb-41, a14-usb-43, a14-usb-44). A charger that is connected during sleep has not been tried.",
   "The fan's speed cannot be chosen, the EC decides it. The fan has not been seen to stop. The limits for a hot CPU or GPU have not been reached on the laptop.",
 ]
-next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Find out why the firmware loses the charger about 53 s after the start of the kernel.", "Find out why the laptop stayed awake in a14-usb-44 after \"saved, going to sleep\"."]
+next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Leave the charger in the second USB-C port and read the \"A14 charge log:\" lines.", "Start with the charger in, unplug it, plug it in again, and look for external=1 within a few seconds.", "Find out why the laptop stayed awake in a14-usb-44 after \"saved, going to sleep\"."]
 
 [[area.evidence]]
 kind = "device"
 reference = "docs/logs/a14-usb-44.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
-result = "The battery charges until 53 s and then falls from 97 to 93 percent. A sleep from the menu is requested and does not happen. The fan controller gets 57 to 75 C with 0 failed transfers."
+result = "The battery charges until the charger is unplugged at 53 s, does not charge when it is plugged in again, and falls from 97 to 93 percent. A sleep from the menu is requested and does not happen. The fan controller gets 57 to 75 C with 0 failed transfers."
 
 [[area.evidence]]
 kind = "device"

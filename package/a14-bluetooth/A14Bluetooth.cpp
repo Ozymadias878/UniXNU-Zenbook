@@ -94,6 +94,7 @@ struct Between {
     {
         IOLog("A14 bluetooth: link: searches paused for the new link, classic=%u LE=%u\n", unsigned(classic), unsigned(scan));
     }
+    void opening(unsigned plan) const { IOLog("A14 bluetooth: link: opened by plan %u\n", plan); }
 };
 using Pause = a14::BtPause<Between>;
 
@@ -200,6 +201,7 @@ size_t Between::mac(const uint8_t *bytes, size_t count) const
 }
 void Between::chip(const uint8_t *bytes, size_t count) const
 {
+    bt.trace->fromMac(bytes, count);
     if (qbt_transmit(bt.core, bytes, count)) qbt_fail(bt.core, -EIO);
 }
 size_t toMac(void *, const uint8_t *bytes, size_t count) { return bt.pause->fromChip(bytes, count, nowNs(nullptr)); }
@@ -472,10 +474,7 @@ void work()
             room = room > Pause::kRoom && !bt.pause->busy() ? room - Pause::kRoom : 0;
             if (room > sizeof bytes) room = sizeof bytes;
             const uint32_t count = room ? qbt_transport_tx_take(bytes, uint32_t(room)) : 0;
-            if (count) {
-                bt.trace->fromMac(bytes, count);
-                bt.pause->fromMac(bytes, count, nowNs(nullptr));
-            }
+            if (count) bt.pause->fromMac(bytes, count, nowNs(nullptr));
             qbt_step(bt.core);
             struct qbt_info info;
             qbt_get_info(bt.core, &info);

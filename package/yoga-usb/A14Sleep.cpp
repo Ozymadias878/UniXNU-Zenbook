@@ -8,6 +8,7 @@
 //   WindowServer's first picture covers both.
 // - The lid is a hall sensor on GPIO 92, low when closed. The keyboard holds GPIO 67 low while a key press waits to be read,
 //   and the touchpad does the same with GPIO 3.
+// - USB mice and keyboards are suspended, and their ports show when one asks for the wake (A14Ports.cpp).
 // Boot argument a14-sleep-test=N, for the emulator: sleep by itself 60 s after the start, and wake after N seconds.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
@@ -51,6 +52,7 @@ void yoga_bootlog_critical(void);
 int PE_current_console(PE_Video *info);
 void a14_heat_asleep(bool first);              // A14Heat.cpp: goes on telling the fan's controller the temperature
 void a14_keyboard_light_asleep(bool asleep);   // A14Input.cpp
+bool a14_ports_waking(void);                   // A14Ports.cpp
 extern volatile uint64_t a14_asleep_ticks;     // YogaUsbTransport.cpp: its clock stands still in a sleep
 }
 
@@ -75,7 +77,8 @@ bool woke;                                              // not said yet
 
 const char *causeName() {
     return cause == a14::WakeWatch::Lid ? "A14 lid" : cause == a14::WakeWatch::Key ? "A14 key" :
-        cause == a14::WakeWatch::Touch ? "A14 touchpad" : "A14 timer";
+        cause == a14::WakeWatch::Touch ? "A14 touchpad" :
+        cause == a14::WakeWatch::Usb ? "A14 USB" : "A14 timer";
 }
 uint64_t counter() {
     uint64_t value;
@@ -101,7 +104,7 @@ void prepare() {
 }
 int tick() {
     a14_heat_asleep(false);
-    cause = wake.step(low(lidPin), low(keyPin), low(touchPin));
+    cause = wake.step(low(lidPin), low(keyPin), low(touchPin), a14_ports_waking());
     return cause != a14::WakeWatch::Nothing;
 }
 void restore() {

@@ -18,6 +18,7 @@
 #include "A14Adsp.h"
 #include "A14Battery.h"
 #include "A14PortTalk.h"
+#include "A14ChargeLog.h"
 #include "A14Headphones.h"
 #include "A14Rpmh.h"
 #include "A14Smem.h"
@@ -273,7 +274,23 @@ struct SoundLink {
     a14::PortTalk ports;                    // the USB-C ports, on the same channel
     uint32_t portWords[a14::PortTalk::kMostBytes / 4], portBytes;
     uint8_t batteryRoom[kBatteryIntent * kBatteryIntents];
+    // The charging part's own log.
+    static constexpr uint32_t kLogIntent = a14::ChargeLog::kMostBytes + 52, kLogIntents = 2;
+    a14::ChargeLog chargeLog;
+    uint8_t logRoom[kLogIntent * kLogIntents];
 };
+
+A14_RARE void logIs(void *context, QcomGlinkChannel *, int up)
+{
+    IOLog("A14 charge log: link up=%d at %u ms\n", up, static_cast<SoundLink *>(context)->ms);
+}
+
+A14_RARE void logGot(void *context, QcomGlinkChannel *, const uint8_t *data, uint32_t length)
+{
+    auto *link = static_cast<SoundLink *>(context);
+    link->chargeLog.answer(data, length, [](const char *line) { IOLog("A14 charge log: %s\n", line); });
+    if (link->chargeLog.answers + link->chargeLog.odd == 1) IOLog("A14 charge log: first answer has %u bytes at %u ms\n", length, link->ms);
+}
 
 A14_RARE void batteryIs(void *context, QcomGlinkChannel *, int up)
 {
@@ -303,6 +320,7 @@ A14_RARE void batteryGot(void *context, QcomGlinkChannel *, const uint8_t *data,
     }
     if (const uint32_t which = link->ports.answer(data, length)) {
         const a14::PortStatus &p = link->ports.port[which - 1];
+        if (link->ms > a14::ChargeLog::kStartMs) link->chargeLog.look(link->ms);
         IOLog("A14 battery: at %u ms USB-C port %u connected=%u gives=%u power=%u partner=%u agreed=%x charging=%u, raw %x %x\n", link->ms, which,
               unsigned(p.connected()), unsigned(p.gives()), p.mode(), p.partner(), p.request(), p.charging(), p.word[0], p.word[2]);
     }
@@ -311,6 +329,10 @@ A14_RARE void batteryGot(void *context, QcomGlinkChannel *, const uint8_t *data,
     if (fresh && (link->batteryWoke || !link->batteryBeat || link->ms - link->batteryBeat >= 60000)) {
         IOLog("A14 battery: %sat %u ms left=%u %s rate=%d %s external=%u charging=%u\n", link->batteryWoke ? "after the sleep, " : "", link->ms,
               r.left, r.inMah ? "mAh" : "mWh", r.rate, r.inMah ? "mA" : "mW", unsigned(r.external), unsigned(r.charging));
+        if (a14_battery_ports())
+            IOLog("A14 battery: USB-C rounds=%u last=%x failed=%u lost=%u news=%u lines=%u, log answers=%u odd=%u text=%u\n", link->ports.rounds,
+                  link->ports.cci, link->ports.failed, link->ports.lost, link->ports.news, link->ports.lines, link->chargeLog.answers,
+                  link->chargeLog.odd, link->chargeLog.printed);
         link->batteryBeat = link->ms;
         link->batteryWoke = false;
     }
@@ -407,10 +429,15 @@ A14_RARE void talk(void *, wait_result_t)
                                                            &client, link, 0);
             new (&link->battery) a14::BatteryTalk();
             new (&link->ports) a14::PortTalk();
-            const QcomGlinkClient batteryClient = {batteryIs, batteryGot};
+            new (&link->chargeLog) a14::ChargeLog();
+            const QcomGlinkClient batteryClient = {batteryIs, batteryGot}, logClient = {logIs, logGot};
             QcomGlinkChannel *batteryChannel = !a14_battery_wanted() ? nullptr :
                 qcom_glink_channel(&link->glink, "PMIC_RTR_ADSP_APPS", SoundLink::kBatteryIntent, SoundLink::kBatteryIntents, link->batteryRoom,
                                    &batteryClient, link, 0);
+            QcomGlinkChannel *logChannel = !batteryChannel || !a14_battery_ports() ? nullptr :
+                qcom_glink_channel(&link->glink, "PMIC_LOGS_ADSP_APPS", SoundLink::kLogIntent, SoundLink::kLogIntents, link->logRoom, &logClient,
+                                   link, 0);
+            uint32_t logQuestion[4], logWords = 0;
             uint32_t batteryQuestion[a14::BatteryTalk::kMost], batteryWords = 0;
             uint64_t slept = a14_asleep_ticks;
             const uint64_t start = mach_absolute_time();
@@ -422,6 +449,7 @@ A14_RARE void talk(void *, wait_result_t)
                 absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
                 link->ms = uint32_t(ns / 1000000);
                 (void)qcom_glink_poll(&link->glink);
+                const bool quick = link->ports.quick(link->ms);
                 if (batteryChannel && batteryChannel->up) {
                     if (const uint64_t sum = a14_asleep_ticks; slept != sum) {
                         uint64_t hz;
@@ -438,6 +466,10 @@ A14_RARE void talk(void *, wait_result_t)
                     if (!link->portBytes && a14_battery_ports()) link->portBytes = link->ports.next(link->ms, link->portWords);
                     if (link->portBytes && qcom_glink_send(&link->glink, batteryChannel, link->portWords, link->portBytes) != QcomGlinkAgain)
                         link->portBytes = 0;
+                }
+                if (logChannel && logChannel->up) {                         // printing takes time, so it waits until the ports are quiet
+                    if (!logWords && !quick) logWords = link->chargeLog.next(link->ms, logQuestion);
+                    if (logWords && qcom_glink_send(&link->glink, logChannel, logQuestion, 4 * logWords) != QcomGlinkAgain) logWords = 0;
                 }
                 if (channel->up && !words) words = link->sound.next(link->ms, question);
                 if (!started && link->ms >= kPlayerMs && link->sound.powered()) {
@@ -471,7 +503,7 @@ A14_RARE void talk(void *, wait_result_t)
                               link->ports.version, link->ports.cci, link->ports.failed, link->ports.lost, link->ports.news, link->ports.lines);
                 }
                 if (sent) continue;
-                const bool busy = (player && player->busy()) || (recorder && recorder->busy()) || (!link->sound.done() && link->ms < 60000);
+                const bool busy = quick || (player && player->busy()) || (recorder && recorder->busy()) || (!link->sound.done() && link->ms < 60000);
                 assert_wait_timeout(event_t(&player), THREAD_UNINT, busy ? 3 : 100, NSEC_PER_MSEC);
                 (void)thread_block(THREAD_CONTINUE_NULL);
             }

@@ -23,7 +23,7 @@ int a14_heat_gpu(void);
 void a14_heat_bus(volatile uint32_t *engine);
 void a14_heat_asleep(bool first);
 void a14_heat_panic(void);
-void a14_heat_restart(void);
+void a14_heat_leave(void);
 void a14_heat_probe(void);
 int reboot_kernel(int howto, char *message);        // bsd/kern/kern_shutdown.c
 struct proc *proc_find(int pid);
@@ -252,8 +252,9 @@ extern "C" A14_RARE void a14_heat_panic(void) {
     if (bus.init()) (void)fan.tell(a14::FanStory::kSilent);
 }
 
-// The EC may keep its value over a restart, and what starts next may never tell it another one.
-extern "C" A14_RARE void a14_heat_restart(void) {
+// The EC keeps its value over a restart and also while the laptop is off (a14-usb-43 found the 55 C of a14-usb-42), and what starts next may
+// never tell it another one.
+extern "C" A14_RARE void a14_heat_leave(void) {
     __atomic_store_n(&over, true, __ATOMIC_SEQ_CST);
     if (!engine || !started) return;
     for (unsigned i = 0; i < 300 && __atomic_load_n(&using_, __ATOMIC_SEQ_CST); ++i) IOSleep(1);

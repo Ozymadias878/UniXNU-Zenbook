@@ -1,0 +1,65 @@
+A sleep that somebody does not answer waits for up to 30 seconds. Name who it is after 6 of them: in a14-usb-44 the wait ran out during a
+shutdown, when the process no longer existed to be named. The 30 seconds stay.
+
+--- a/iokit/Kernel/IOServicePM.cpp
++++ b/iokit/Kernel/IOServicePM.cpp
+@@ -5734,6 +5734,9 @@
+ 	case kIOPM_TellCapabilityChangeDone:
+ 		// apps didn't respond in time
+ 		cleanClientResponses(true);
++		if (fResponseArray) {
++			break;  // only named so far (a14AckRest)
++		}
+ 		OUR_PMLog(kPMLogClientTardy, 0, 1);
+ 		// tardy equates to approval
+ 		done = true;
+@@ -6219,9 +6222,24 @@
+ 	}
+ }
+ 
++/*
++ * A sleep waits up to 30 seconds for programs and drivers that were told of it.
++ * Name those that have not answered after 6 seconds, while they still exist,
++ * and then wait for the rest of the time. Holds the rest in milliseconds.
++ */
++static uint32_t a14AckRest;
++
+ void
+ IOService::cleanClientResponses( bool logErrors )
+ {
++	uint32_t rest = 0;
++	if (IS_ROOT_DOMAIN) {
++		rest = logErrors ? a14AckRest : 0;
++		a14AckRest = 0;
++	}
++	if (rest) {
++		IOLog("A14 sleep: no answer after 6 s, waiting on. Not answered:\n");
++	}
+ 	if (logErrors && fResponseArray) {
+ 		if (fNotifyClientArray) {
+ 			IOPMInterestContext context;
+@@ -6258,6 +6276,10 @@
+ 		}
+ 	}
+ 
++	if (rest) {
++		start_ack_timer(rest, kMillisecondScale);
++		return;
++	}
+ 	if (IS_ROOT_DOMAIN) {
+ 		getPMRootDomain()->reset_watchdog_timer(this, 0);
+ 	}
+@@ -6409,7 +6431,12 @@
+ 			getPMRootDomain()->traceDetail(context.messageType, 0, context.maxTimeRequested / 1000);
+ 			getPMRootDomain()->reset_watchdog_timer(this, context.maxTimeRequested / USEC_PER_SEC + 1);
+ 		}
+-		start_ack_timer( context.maxTimeRequested / 1000, kMillisecondScale );
++		uint32_t wait = context.maxTimeRequested / 1000;
++		if (isRootDomain && wait > 7000) {
++			a14AckRest = wait - 6000;
++			wait = 6000;
++		}
++		start_ack_timer( wait, kMillisecondScale );
+ 		return false;
+ 	}
+ 

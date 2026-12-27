@@ -183,12 +183,22 @@ public:
         return bus.write(address, bytes, 9 + count);
     }
     // The same for an ID from 15 on, which goes into a byte of its own.
+    static constexpr uint32_t kMostHigh = 63;
     bool setHighFeature(uint8_t id, const uint8_t *data, uint32_t count) {
-        uint8_t bytes[10 + 16] = {uint8_t(hid.commandRegister), uint8_t(hid.commandRegister >> 8), 3 << 4 | 15, 3, id,
+        uint8_t bytes[10 + kMostHigh] = {uint8_t(hid.commandRegister), uint8_t(hid.commandRegister >> 8), 3 << 4 | 15, 3, id,
                                   uint8_t(hid.dataRegister), uint8_t(hid.dataRegister >> 8), uint8_t(count + 3), 0, id};
-        if (id < 15 || !count || count > 16) return false;
+        if (id < 15 || !count || count > kMostHigh) return false;
         memcpy(bytes + 10, data, count);
         return bus.write(address, bytes, 10 + count);
+    }
+    bool getHighFeature(uint8_t id, uint8_t *data, uint32_t count) {
+        const uint8_t ask[7] = {uint8_t(hid.commandRegister), uint8_t(hid.commandRegister >> 8), 3 << 4 | 15, 2, id,
+                                uint8_t(hid.dataRegister), uint8_t(hid.dataRegister >> 8)};
+        uint8_t bytes[3 + kMostHigh] = {};
+        if (id < 15 || !count || count > kMostHigh || !bus.writeRead(address, ask, sizeof ask, bytes, 3 + count)) return false;
+        if (bytes[2] != id) return false;
+        memcpy(data, bytes + 3, count);
+        return true;
     }
     bool getFeature(uint8_t id, uint8_t *data, uint32_t count) {
         const uint8_t ask[6] = {uint8_t(hid.commandRegister), uint8_t(hid.commandRegister >> 8), uint8_t(3 << 4 | id), 2,

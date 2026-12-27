@@ -113,7 +113,7 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   `a14-boot-reads` (reading ahead at the start; for these two add `-pthread -O1 -fsanitize=address,undefined`).
 - **Keyboard light test:** the input test also publishes the keyboard's light, sets it as macOS does, and presses F4 twice. Expected:
   `A14 input test: keyboard light PASS`. `up=` and `down=` are the presses of the brighter and the dimmer key that came out of Apple's event
-  driver. `alone=2` is right in QEMU, where no program answers them. The levels, F4 and sleep have host tests: `tests/a14-key-light.cpp` and
+  driver. `alone=2` with 5 presses each way is right in QEMU, where no program answers them. The levels, F4 and sleep have host tests: `tests/a14-key-light.cpp` and
   `tests/a14-top-row.cpp`.
 - IOKit power management is on (see `patches/xnu/a14-active-event-sources.patch`). `active-event-sources=0` turns it off,
   and with it sleep.
@@ -133,6 +133,9 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   the ports 3, 5 and 6 must read `e001203`, `e000e03` and `e000e03` (not `..63`, which is suspended), and no line may have `suspended port`:
   QEMU transfers through a suspended port, the laptop does not. The start-up of the A14's own controllers has a host test:
   `g++ -std=c++20 -I package/a14-ports tests/a14-ports.cpp -o /tmp/a14-ports && /tmp/a14-ports`.
+- **USB wake test:** the ports test and the sleep test together: `a14-ports=2 a14-sleep-test=120 cpus=1` and the second controller. After `A14 sleep:
+  saved, going to sleep`, wait five seconds and move the mouse in QEMU's monitor: `mouse_move 20 20`. Expected: nothing before the move, then
+  `awake by A14 USB`, `remote wake`, and the same devices as before, with no `terminateDevice` and no `host controller error while halting` between.
 - **Battery test:** in the same copy, add `a14-battery=2`. The kernel then has a simulated battery, looks for it as powerd does and listens to
   its changes. Expected: two `A14 battery:` lines and `A14 battery test: found=1 told=1 PASS`. The messages have a host test:
   `g++ -std=c++20 -I package/yoga-usb tests/a14-battery.cpp -o /tmp/a14-battery && /tmp/a14-battery`.
@@ -244,6 +247,10 @@ model of the chip, through the same UART code as the kernel. Expected: a PASS fr
 While Bluetooth settings are open, macOS searches for devices without a break, also during a connection. `A14BtPause.h` stops the classic search and
 the LE scan for 30 seconds when an LE link comes up, as Linux does before it connects. macOS gets the answers it expects. Outside that time an LE scan
 listens at most a fifth of the time (`qbt_set_wifi_coex`).
+
+`A14BtConnect.h` changes a few packets so that LE links are opened as Linux opens them: macOS does not see the chip's 2M radio mode and uses 1M, and
+"Write LE Host Support" gets the only values that the chip takes. If links die before the first packet (reason 3e), it tries other values, two links
+for each plan: 0 macOS's, 1 Linux's, 2 also the device's address in place of the accept list, 3 also a random address of its own. The log names the plan.
 
 The boot log has a line for each step of a connection (`A14 bluetooth: link:`), up to 600 in one start: who asked for what, how it ended, and the
 reason of each break. The numbers are the Bluetooth specification's. The lines never contain addresses, names, keys, passkeys or anything a device
