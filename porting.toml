@@ -327,6 +327,13 @@ next_action = ["Measure the save time on a USB SSD."]
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "2674 saves to the USB drive with 0 failures and 0 read errors."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-43.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1d53aafecfb5920b8bad93b722e5c673145422ea"
@@ -416,6 +423,13 @@ next_action = ["Program the display controller so that it reads WindowServer's s
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "macOS starts to the desktop on the built-in panel, and the brightness changes without errors."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-43.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1d53aafecfb5920b8bad93b722e5c673145422ea"
@@ -477,8 +491,8 @@ findings = [
   "A press must not look like a tap. The touch continues through the press and lasts at least 0.5 s.",
   "The driver changes to mouse mode when macOS does not request trackpad frames, or when the pointer does not follow three strokes.",
   "The top row sends report 0x5a on usage page 0xff31. A14TopRow.h translates it to volume and brightness keys.",
-  "macOS 27.3 takes a HID device with Apple's vendor ID, Built-In and the usage ff00:0f for its keyboard light (corebrightnessd, CoreBrightness). A14KeyLight.h publishes one with the levels 1 to 3. macOS then has the slider and the dimming, without a change to macOS. Read from its code and not run on the laptop.",
-  "macOS has a brighter and a dimmer key for that light, usages ff:08 and ff:09, and no key that goes from level to level. F4 therefore presses them until macOS has set the next level, and sets the level itself when macOS does not answer. fn and F4 is F4.",
+  "macOS 27.3 takes a HID device with Apple's vendor ID, Built-In and the usage ff00:0f for its keyboard light (corebrightnessd, CoreBrightness). A14KeyLight.h publishes one with the levels 1 to 3. macOS then has the slider and the dimming, without a change to macOS. This was read from its code. In a14-usb-44 macOS has the slider and shows its display for F4, and 28 levels are sent without an error, but the light stays off. The cause is not established.",
+  "macOS has a brighter and a dimmer key for that light, usages ff:08 and ff:09, and no key that goes from level to level. F4 therefore presses them until macOS has set the next level, and sets the level itself when macOS does not answer. fn and F4 is F4. On the laptop F4 moves one step for each time that the display appears.",
   "The light would stay on in a sleep, because the keyboard keeps its power. A14Sleep.cpp has it turned off before and on again after a wake by the lid, a key or a touch.",
   "Key reports are never logged.",
   "Bluetooth mice and keyboards do not pass through the built-in input driver. The input test passes in QEMU with the Bluetooth driver on.",
@@ -486,10 +500,17 @@ findings = [
 completion = ["The keyboard, the top row, the pointer, clicks, dragging and two-finger scrolling work."]
 limits = [
   "Gestures with three and four fingers are not tested.",
-  "The keyboard light and F4 have not run on the laptop.",
+  "The keyboard light does not turn on.",
   "Other touchpad models of this laptop (Linux names an ELAN one) are not supported.",
 ]
-next_action = ["Test the keyboard light: the slider in Control Center, F4, sleep.", "Test three-finger and four-finger gestures and record the result."]
+next_action = ["Find out which report turns the keyboard light on: the keyboard accepts ba c5 c4 with a level, and the light stays off.", "Test three-finger and four-finger gestures and record the result."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "The keyboard and the touchpad start at the first try. 28 levels for the keyboard light are sent with failed=0. The light stays off."
 
 [[area.evidence]]
 kind = "device"
@@ -646,6 +667,13 @@ limits = [
   "Speed, range and roaming are not measured.",
 ]
 next_action = ["Measure the throughput with iperf3 at a fixed distance."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "Wi-Fi reaches mission mode and joins a network."
 
 [[area.evidence]]
 kind = "device"
@@ -839,6 +867,13 @@ next_action = ["Test a keyboard and a storage device in both ports."]
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "The receiver of a wireless mouse in USB-A is recognised and the port stays at PORTSC e000603."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-43.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1d53aafecfb5920b8bad93b722e5c673145422ea"
@@ -914,6 +949,13 @@ limits = [
   "No sound and no HDR.",
 ]
 next_action = ["Change the size of a connected screen in Settings and record the \"A14 HDMI\" and \"Display:Mode\" lines."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "The driver starts. The log has no connected screen in this run."
 
 [[area.evidence]]
 kind = "device"
@@ -1080,6 +1122,13 @@ next_action = [
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "The chip connects to a keyboard 30 times and ends each link with reason 0x3E, also with Wi-Fi turned off in macOS."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-43.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1d53aafecfb5920b8bad93b722e5c673145422ea"
@@ -1147,6 +1196,13 @@ next_action = [
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "Stage 1 is complete a second time: the sensor answers with id=5602."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-43.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1d53aafecfb5920b8bad93b722e5c673145422ea"
@@ -1209,12 +1265,12 @@ findings = [
   "The keyboard light is turned off before the files are saved for a sleep, see the area input.",
   "WindowServer turns the display off with an empty picture. The driver fills the framebuffer with black, which is dark on an OLED panel.",
   "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep, which is not tested. In a14-usb-41 the messages had Linux's layout and the level was right. The firmware does not say the design voltage, and the rate is below 0 while the battery is used.",
-  "In a14-usb-41 the laptop did not charge: with a charger in the second USB-C port the firmware said \"discharging, no charger\" for the whole run, from 2.3 s on, before the USB ports' code started. A14PortTalk.h now registers for the ports' messages and answers them, as Linux's pmic_glink_altmode.c and ucsi_glink.c do. In a14-usb-43 the ports' messages arrive: port 2 reported a partner for 6 s, but the firmware still reported no charger (external=0). The cause is not established.",
+  "In a14-usb-41 the laptop did not charge: with a charger in the second USB-C port the firmware said \"discharging, no charger\" for the whole run, from 2.3 s on, before the USB ports' code started. A14PortTalk.h now registers for the ports' messages and answers them, as Linux's pmic_glink_altmode.c and ucsi_glink.c do. In a14-usb-43 the ports' messages arrive: port 2 reported a partner for 6 s, but the firmware still reported no charger (external=0). In a14-usb-44 the firmware reported a charger (external=1 charging=1) until 53 s and none after that. The cause is not established.",
   "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep.",
   "The EC runs the fan, from a CPU temperature that the system has to write to its register c6:00. Windows does so through ACPI. Without that the EC keeps the value of the start, 75 C on the Linux user's laptop, so the fan runs all the time and does not follow the real heat. A14Heat.cpp writes the hottest CPU or GPU sensor every two seconds, also in sleep, and nothing else. When the sensors say nothing it writes 90 C, also after a panic. a14-usb-42 did so for 240 s without a failure: the EC had 75 C and 3286 rpm before, then 3836 rpm at 55 C and about 4400 rpm at 63 to 67 C, with 52 to 57 C on the board. So the speed does not depend on the told temperature alone. a14-usb-43 also wrote it in sleep (told=3 missed=0).",
   "The CPU clock limit comes down in steps of 10 percent to 50 from 98 C, or when the EC's board sensor has 62 C as in Windows, and from 85 C while the fan is not known to follow. It needs a CPU clock driver with a14_cpu_limit_khz, which does not exist yet. The GPU goes to 825 MHz at 90 C and to its low clock at 98 C.",
   "The hottest CPU sensor in the logs of a14-usb-25 to 40 is 74.2 C, in a14-usb-42 74.6 C, and no busy core was below its usual clock.",
-  "The firmware leaves the critical limits of the CPU and GPU sensors open (0x7ff, no interrupt on). When a sensor has 115 C for two seconds, as in Linux and Windows the limit for turning off, A14Heat.cpp shuts the system down, and cuts the power 30 s later if it is still as hot. This has only run in the emulator.",
+  "The firmware leaves the critical limits of the CPU and GPU sensors open (0x7ff, no interrupt on). When a sensor has 115 C for two seconds, as in Linux and Windows the limit for turning off, A14Heat.cpp shuts the system down, and cuts the power 30 s later if it is still as hot. This has only run in QEMU. The hottest sensor in a14-usb-44 is 76.1 C.",
   "XNU does not finish the power notifications at shutdown in this port. a14-power-down.patch calls PSCI SYSTEM_OFF or SYSTEM_RESET after the file systems are unmounted.",
   "The touch that selects Sleep in the menu can wake the laptop again. a14-usb-38 did so after 2.9 s. A touch now counts only after the touchpad was quiet for one second.",
 ]
@@ -1224,12 +1280,20 @@ completion = [
 ]
 limits = [
   "Sleep by the idle timer is not confirmed on the laptop.",
+  "Sleep does not work each time. In a14-usb-44 the laptop stayed awake after a request from the menu. The cause is not established.",
   "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows.",
   "The power button does not wake the laptop.",
-  "The laptop does not charge in macOS (a14-usb-41, a14-usb-43).",
+  "The laptop does not keep charging in macOS. In a14-usb-44 it charged from 3 s to 53 s after the start of the kernel and then ran on the battery. It did not charge in a14-usb-41 and a14-usb-43.",
   "The fan's speed cannot be chosen, the EC decides it. The fan has not been seen to stop. The limits for a hot CPU or GPU have not been reached on the laptop.",
 ]
-next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Find out why the firmware reports no charger although a USB-C port reports a partner."]
+next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Find out why the firmware loses the charger about 53 s after the start of the kernel.", "Find out why the laptop stayed awake in a14-usb-44 after \"saved, going to sleep\"."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "The battery charges until 53 s and then falls from 97 to 93 percent. A sleep from the menu is requested and does not happen. The fan controller gets 57 to 75 C with 0 failed transfers."
 
 [[area.evidence]]
 kind = "device"
@@ -1322,6 +1386,13 @@ limits = [
   "A full log can contain network names and addresses. Do not publish it.",
 ]
 next_action = ["Record the last console lines of a start that fails before USB storage, in a photo with vc-text=1."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-44.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed"
+result = "The decoded log covers the run from the first kernel line to power off."
 
 [[area.evidence]]
 kind = "device"

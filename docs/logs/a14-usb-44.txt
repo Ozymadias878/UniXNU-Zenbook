@@ -1,0 +1,162 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Everything else in the log is left out, because a
+full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-44, manifest.json SHA-256 starts with f5a9055c54de, macOS 27.3 (26C5035r)
+Source:    commit 2c9a69cbd6f72aa1bfc4a72f8a59a92ffdf41aed. The image was built from the development tree, whose
+           compiled sources equal this commit.
+Run:       2026-12-27, 9 minutes, mouse receiver in USB-A, HDMI without a picture, shut down from macOS, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[314043us] memory outside the span: 306960 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi, 64 MB at 0x95800000 for HDMI
+[347037us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[1539962us] A14 audio: link to the sound part up=1 at 20 ms
+[2304211us] A14 battery: at 785 ms USB-C port 1 connected=0 gives=0 power=0 partner=0 agreed=0 charging=0, raw 0 0
+[2304247us] A14 battery: 97% external=0 charging=0 full=0, 12936 mV -168 mA -1 min, 5297 of 5444 mAh (new 6030), 60 cycles, 3043/100 C, raw 1 2 0
+[2689603us] A14 battery: at 1170 ms USB-C port 2 connected=0 gives=0 power=0 partner=0 agreed=0 charging=0, raw 0 0
+[3270395us] A14 battery: 97% external=1 charging=1 full=0, 12912 mV 197 mA -1 min, 5297 of 5444 mAh (new 6030), 60 cycles, 3043/100 C, raw 2 5 2
+[3270402us] A14 battery: at 1751 ms USB-C port 3 connected=0 gives=0 power=0 partner=0 agreed=0 charging=0, raw 0 0
+[9823477us] A14 heat: critical limits of the firmware 7ff 7ff 7ff, on 0 0 0
+[9972102us] BSD root: disk8s1, major 1, minor 15
+[10029693us] A14 HDMI: mark=0 go=1 screen=1
+[11574538us] A14 audio: speakers offered to macOS=1
+[11683451us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[13039940us] A14 audio: microphones rest, headset=0, run 1, step 10 status=0, 68160 frames in 1448 ms, loudest left=1100 right=1085 of 32768, gaps=0 dropped=51776
+[21415988us] A14 sleep: on
+[24895244us] A14 input: keyboard try=0 engine=1 fw=00000303 off=0 hid=1 power=1 reset=1/1 map=1 status=08000081 fail=0/0 faults=0
+[24896364us] A14 input: Zenbook Keyboard resource=1 attached=1 started=1
+[24900165us] A14 input: Zenbook Keyboard Light resource=1 attached=1 started=1
+[24900393us] A14 input: Zenbook Keyboard Light Keys resource=1 attached=1 started=1
+[24910791us] A14 input: touchpad try=0 engine=1 fw=00000303 off=0 hid=1 power=1 reset=1/1 map=1 status=08000081 fail=0/0 faults=0
+[24983577us] A14 input: keyboard light level=2 wanted=2 sent=1 failed=0 presses=0 alone=0
+[25357295us] A14 heat: before the first word the EC had 54 C, fan 3307 rpm, board 48/42/46 C
+[25359464us] A14 heat: fan follows, bus=1 failed=0 kept=61 of 61 rpm=3307 status=8000081 faults=0
+[25830338us] A14 ports: mark=0 go=1
+[25908512us] A14 ports: USB-A start=0 fast=0 0 id=33313130 version=3139302a cap=1100020 params=4000340 control=101000 general=4
+[25920905us] A14 ports: USB-A driver=1
+[25924613us] A14 ports: USB-C 2 start=0 fast=6 0 id=33313130 version=3139312a cap=1100020 params=2000340 control=101000 general=d
+[25925924us] A14 ports: USB-C 2 driver=1
+[25925959us] A14 ports: USB-A port 2 is 206e1, status=18
+[25926013us] A14 ports: USB-C 2 port 1 is 2a0, status=1
+[26327635us] A14 ports: USB-A port 2 is e0006e1, status=18
+[26327689us] A14 ports: USB-C 2 port 1 is e0002a0, status=18
+[26528660us] A14 ports: USB-A port 2 is e000603, status=18
+[27684463us] A14 GPU clock: 60% low, 30% at 825 MHz, 8% at 1107 MHz, changes=8 temperature=548 failed=0 acd=0
+[28132575us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 power=3 e0002a0 e0002a0
+[28533981us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 power=3 e0002a0 e000603 e0002a0 e0002a0
+[33378510us] A14 heat: fan 3552 rpm, told 71, board 52/43/49
+[35954711us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 power=3 e0002a0 e000603 e0002a0 e0002a0
+[35954776us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 power=3 e0002a0 e0002a0
+[38657501us] A14 wifi: 7 Received EE event: MISSION MODE
+[39164604us] A14 bluetooth: mark=0 go=1
+[41073940us] A14 bluetooth: start 0, chip product=13 soc=400c1211 rom=201 patch=38e6 firmware "BTFW.HSP.2.1.0-00660-USB_UART_PATCHZ-6" baud=3000000 sent=163223 received=346 commands=664 timeouts=0
+[41595022us] A14 bluetooth: link: chip: command 0c6d failed, status=11
+[41653239us] A14 bluetooth: link: chip: command 2035 failed, status=42
+[43402589us] A14 heat: fan 3885 rpm, told 63, board 55/45/52
+[47687547us] A14 GPU clock: 12% low, 61% at 825 MHz, 26% at 1107 MHz, changes=22 temperature=564 failed=0 acd=0
+[53517343us] A14 battery: 97% external=0 charging=0 full=0, 13205 mV -500 mA -1 min, 5304 of 5444 mAh (new 6030), 60 cycles, 3043/100 C, raw 1 2 0
+[53530235us] A14 backlight: level 1016 of 2047 ok=1 after 2 requests, events=8 retries=0 faults=0
+[54826491us] A14 NVMe: mark=0 go=1, read-only
+[56945980us] A14 NVMe: link step=0 stopped clock=0 state=11 speed=3 lanes=4
+[57257875us] A14 NVMe: controller step=0 refusal=0 version=10400 status=1
+[57257947us] A14 NVMe: ready=1 disk=1 polling=0
+[58211972us] A14 input: keyboard light level=3 wanted=3 sent=2 failed=0 presses=1 alone=1
+[60238671us] A14 input: keyboard light level=0 wanted=0 sent=3 failed=0 presses=4 alone=2
+[64052921us] A14 input: keyboard light level=1 wanted=1 sent=4 failed=0 presses=9 alone=3
+[67401603us] A14 input: keyboard light level=2 wanted=2 sent=5 failed=0 presses=10 alone=4
+[68734488us] A14 input: keyboard light level=3 wanted=3 sent=6 failed=0 presses=10 alone=4
+[69467213us] A14 heat: CPU 628 GPU 572 most 749, told 64 C, fan 3809 rpm, board 54/45/52, clock 100%, failed=0, asleep told=0 missed=0
+[69826766us] A14 camera: mark=0 go=1
+[69826891us] A14 camera: found, light=241/0 reset=801/0 gcc=80000000/80000000 supplies=1
+[69826892us] A14 camera: next: the camera's voltage (MXC, low)
+[70129957us] A14 camera: voltage mxc.lvl address=300a0 at least 64: level 2 (64) sent=1
+[70150001us] A14 camera: next: the camera's clocks and power domain
+[70450267us] A14 camera: clocks: light=241/0 reset=801/0 clock pin=1 domain=f822f800/04070000 ahb=00000001 axi=00000001 cci=00000001 mclk=80000000 sources=0/0/0/0
+[70450270us] A14 camera: clocks failed at=0 rung=0 asked=1 gcc=00000001/00000001
+[70450271us] A14 camera: next: the control bus
+[70751144us] A14 camera: bus version=10070000 started=1
+[70751147us] A14 camera: next: the sensor's power, with the light
+[71059059us] A14 camera: supply ldom3 1800 mV address=40b00
+[71065723us] A14 camera: supply ldob7 2800 mV address=41800
+[71075129us] A14 camera: sensor on: light=200/3 reset=1a00/3 clock pin=1c4 domain=f822f800/04070000 ahb=00000001 axi=00000001 cci=00000001 mclk=00000001 sources=0/0/0/0
+[71075130us] A14 camera: sensor power failed at=0
+[71076770us] A14 bluetooth: mark cleared=0
+[71077418us] A14 camera: sensor id=5602 error=0 events=00001000 answered=1 (an OV02C10 says 5602)
+[73184936us] A14 input: keyboard light level=2 wanted=2 sent=7 failed=0 presses=10 alone=4
+[73537356us] A14 input: keyboard light level=1 wanted=1 sent=8 failed=0 presses=10 alone=4
+[74080724us] A14 camera: supply ldob7 off address=41800
+[74083032us] A14 camera: supply ldom3 off address=40b00
+[74085344us] A14 camera: off: light=200/0 reset=1a00/0 clock pin=1c1 domain=0022f801/04088000 ahb=80000000 axi=80000000 cci=80000000 mclk=80000000 sources=0/0/0/0
+[74085345us] A14 camera: next: the camera's voltage, off
+[74088438us] A14 input: keyboard light level=0 wanted=0 sent=9 failed=0 presses=10 alone=4
+[74388635us] A14 camera: voltage mxc.lvl address=300a0 at least 0: level 0 (0) sent=1
+[74405948us] A14 input: keyboard light level=1 wanted=1 sent=10 failed=0 presses=10 alone=4
+[74451862us] A14 input: keyboard light level=2 wanted=2 sent=11 failed=0 presses=10 alone=4
+[74634153us] A14 input: keyboard light level=3 wanted=3 sent=12 failed=0 presses=10 alone=4
+[75435475us] A14 input: keyboard light level=2 wanted=2 sent=13 failed=0 presses=10 alone=4
+[75550577us] A14 input: keyboard light level=1 wanted=1 sent=14 failed=0 presses=10 alone=4
+[75638638us] A14 input: keyboard light level=0 wanted=0 sent=15 failed=0 presses=10 alone=4
+[76122094us] A14 input: keyboard light level=1 wanted=1 sent=16 failed=0 presses=10 alone=4
+[76184283us] A14 input: keyboard light level=2 wanted=2 sent=17 failed=0 presses=10 alone=4
+[76367779us] A14 input: keyboard light level=3 wanted=3 sent=18 failed=0 presses=10 alone=4
+[76391554us] A14 camera: self-test ended, answered=1, mark cleared=0
+[76719065us] A14 input: keyboard light level=2 wanted=2 sent=19 failed=0 presses=10 alone=4
+[76816936us] A14 input: keyboard light level=1 wanted=1 sent=20 failed=0 presses=10 alone=4
+[87260195us] A14 NVMe: mark cleared=0, reads=28 MB=0 failures=0 interrupts=32 polling=0
+[87260223us] A14 NVMe: disk10, 488386 MB, type=GUID_partition_scheme holds=partitions writable=0
+[87695887us] A14 GPU clock: 23% low, 21% at 825 MHz, 54% at 1107 MHz, changes=23 temperature=576 failed=0 acd=0
+[92433775us] A14 input: keyboard light level=1 wanted=1 sent=26 failed=0 presses=39 alone=7
+[110443473us] A14 bluetooth: start 0, chip product=13 soc=400c1211 rom=201 patch=38e6 firmware "BTFW.HSP.2.1.0-00660-USB_UART_PATCHZ-6" baud=3000000 sent=327972 received=5678 commands=1329 timeouts=0
+[110965212us] A14 bluetooth: link: chip: that 2 times more
+[110965214us] A14 bluetooth: link: chip: command 0c6d failed, status=11
+[110988498us] A14 bluetooth: link: chip: command 2035 failed, status=42
+[116089743us] A14 bluetooth: link: mac: add a device to the list, type=1
+[116091105us] A14 bluetooth: link: mac: connect (LE) list=1 own type=0 peer type=0 modes=3 scan=48/48 interval=8-24 latency=0 timeout=72
+[116265964us] A14 bluetooth: link: chip: the wanted device is near, kind=13 modes=1/0 strength=-47
+[116266735us] A14 bluetooth: link: searches paused for the new link, classic=1 LE=1
+[116266741us] A14 bluetooth: link: chip: connected (LE) status=00 handle=1 role=0 peer type=1 interval=24 latency=0 timeout=72; device seen 1 times, last kind=13 modes=1/0 strength=-47
+[116268162us] A14 bluetooth: link: mac: take a device off the list
+[116439064us] A14 bluetooth: link: chip: disconnected 1 status=00 reason=3e; asked mac=0 device=0, sent by itself=0, last question=00 answered=1
+[119608197us] A14 heat: fan 4677 rpm, told 65, board 55/46/53
+[127704128us] A14 GPU clock: 8% low, 49% at 825 MHz, 41% at 1107 MHz, changes=33 temperature=560 failed=0 acd=0
+[129634616us] A14 heat: CPU 648 GPU 564 most 706, told 65 C, fan 4409 rpm, board 55/45/53, clock 100%, failed=0, asleep told=0 missed=0
+[131705352us] A14 GPU clock: 0% low, 49% at 825 MHz, 50% at 1107 MHz, changes=6 temperature=560 failed=0 acd=0
+[147709785us] A14 GPU clock: 0% low, 70% at 825 MHz, 29% at 1107 MHz, changes=6 temperature=556 failed=0 acd=0
+[167714144us] A14 GPU clock: 0% low, 91% at 825 MHz, 8% at 1107 MHz, changes=8 temperature=540 failed=0 acd=0
+[171727603us] A14 battery: 96% external=0 charging=0 full=0, 12687 mV -1376 mA 247 min, 5253 of 5444 mAh (new 6030), 60 cycles, 3049/100 C, raw 1 2 0
+[187718421us] A14 GPU clock: 0% low, 51% at 825 MHz, 48% at 1107 MHz, changes=5 temperature=564 failed=0 acd=0
+[189371026us] A14 wifi: 6 wlan0: associated
+[189801533us] A14 heat: CPU 687 GPU 576 most 687, told 67 C, fan 4400 rpm, board 54/44/51, clock 100%, failed=0, asleep told=0 missed=0
+[218714735us] A14 wifi: stage=4 scans=8 networks=16 beacons=0 frames=+1340 interrupts=+3661 vectors=01ec407f cpu-ms=120 memory=47844992/47844992 failures=0 helper=1/0
+[225894350us] A14 heat: fan 5195 rpm, told 75, board 58/46/55
+[235919628us] A14 heat: fan 5674 rpm, told 72, board 59/47/57
+[245947418us] A14 heat: fan 5324 rpm, told 64, board 59/47/57
+[249956703us] A14 heat: CPU 605 GPU 576 most 761, told 62 C, fan 5183 rpm, board 57/46/56, clock 100%, failed=0, asleep told=0 missed=0
+[255973331us] A14 heat: fan 4968 rpm, told 63, board 56/46/55
+[266000383us] A14 heat: fan 4520 rpm, told 62, board 55/46/54
+[276027863us] A14 heat: fan 4130 rpm, told 58, board 55/45/53
+[277575854us] A14 battery: 95% external=0 charging=0 full=0, 12707 mV -1486 mA 188 min, 5199 of 5444 mAh (new 6030), 60 cycles, 3052/100 C, raw 1 2 0
+[286053350us] A14 heat: fan 3782 rpm, told 62, board 54/45/53
+[287721862us] A14 GPU clock: 0% low, 12% at 825 MHz, 87% at 1107 MHz, changes=70 temperature=592 failed=0 acd=0
+[310117344us] A14 heat: CPU 620 GPU 588 most 660, told 60 C, fan 3823 rpm, board 54/46/53, clock 100%, failed=0, asleep told=0 missed=0
+[370273045us] A14 heat: CPU 565 GPU 540 most 656, told 58 C, fan 3802 rpm, board 52/44/51, clock 100%, failed=0, asleep told=0 missed=0
+[387725749us] A14 GPU clock: 2% low, 18% at 825 MHz, 78% at 1107 MHz, changes=78 temperature=548 failed=0 acd=0
+[410358149us] A14 battery: 94% external=0 charging=0 full=0, 12586 mV -1494 mA 197 min, 5144 of 5444 mAh (new 6030), 60 cycles, 3052/100 C, raw 1 2 0
+[430428239us] A14 heat: CPU 589 GPU 556 most 671, told 60 C, fan 3802 rpm, board 54/45/53, clock 100%, failed=0, asleep told=0 missed=0
+[487728812us] A14 GPU clock: 2% low, 15% at 825 MHz, 82% at 1107 MHz, changes=47 temperature=588 failed=0 acd=0
+[490581327us] A14 heat: CPU 710 GPU 592 most 710, told 70 C, fan 3816 rpm, board 55/45/53, clock 100%, failed=0, asleep told=0 missed=0
+[496598140us] A14 heat: fan 4107 rpm, told 67, board 56/46/54
+[506624474us] A14 heat: fan 4492 rpm, told 65, board 56/46/54
+[520023291us] A14 sleep: asked to sleep, lid open
+[520033482us] A14 input: keyboard light level=0 wanted=0 sent=27 failed=0 presses=43 alone=7
+[520228827us] A14 sleep: saved, going to sleep
+[526679662us] A14 heat: fan 4060 rpm, told 57, board 54/45/53
+[531740449us] A14 battery: 93% external=0 charging=0 full=0, 12493 mV -1385 mA 194 min, 5090 of 5444 mAh (new 6030), 60 cycles, 3053/100 C, raw 1 2 0
+[547731582us] Yoga Data: save 52975, 9528 MB used, 30407 MB free, 0 MB waiting, 2674 saves (average 25 ms, longest 2995 ms), 860 MB and 23340 maps written, failed 0, read errors 0
+[550133569us] A14 input: keyboard light level=0 wanted=0 sent=28 failed=0 presses=43 alone=7
+[550680252us] vfs_unmountall(system) end
+[550680407us] CPU halted
+[550702427us] A14 NVMe: ready for power off=1
+[550702428us] Yoga power: off
