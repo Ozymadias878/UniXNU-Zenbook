@@ -67,6 +67,13 @@ next_action = ["Move to the current UniXNU main branch and compare unixnu status
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The image with 183 patches starts all 8 cores and the desktop."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-46.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1078dce973f6dc6aff01b3ec37b3936539ac42a5"
@@ -136,7 +143,7 @@ findings = [
   "The APSS watchdog at 0x17410000 belongs to the part of hamoa.dtsi that Purwa keeps.",
   "A wrong CPU subtype on the kernel entry of the prelinked file makes the loader stop with \"Load Error\". patches/linux-host/unixnu-linux-arm64e.patch sets the right one for Linux builds.",
   "The device tree has a bluetooth node for the UART at 0xa98000. The loader passes it on; the driver checks that it is there.",
-  "proprietary-files.txt lists the video decoder's firmware, qcvss8380_pa.mbn and qcvss8380.mbn of the Windows driver store. Which of the two the secure firmware takes on this chip is what the video area's first stage asks.",
+  "proprietary-files.txt lists the video decoder's firmware, qcvss8380_pa.mbn and qcvss8380.mbn of the Windows driver store. The secure firmware of this laptop takes the first of the two (area video).",
 ]
 completion = [
   "UEFI starts the loader from USB.",
@@ -208,6 +215,13 @@ findings = [
 completion = ["All 8 cores are online with working timers and IPIs, also after a sleep."]
 limits = ["The effect of the clock speeds and the deep rest on battery life is not measured.", "A whole cluster is never switched off."]
 next_action = ["Compare the battery's rate at rest with a start that has a14-cpu-power=0."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The clock speeds follow the load and the heat limit with 0 refused changes. All 8 cores run again after a sleep of 775 s."
 
 [[area.evidence]]
 kind = "device"
@@ -361,6 +375,13 @@ next_action = ["Measure the save time on a USB SSD."]
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "linkd runs from 25 s until the shutdown after its index was emptied. 3453 saves to the USB drive with 0 failures and 0 read errors."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-46.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1078dce973f6dc6aff01b3ec37b3936539ac42a5"
@@ -422,6 +443,7 @@ paths = [
   "tests/a14-scale.cpp",
   "package/yoga-usb/A14Shift.h",
   "tests/a14-shift.cpp",
+  "tests/yoga-picture.py",
   "package/yoga-usb/A14Backlight.cpp",
   "package/yoga-usb/A14DpAux.h",
   "tests/a14-backlight.cpp",
@@ -455,14 +477,14 @@ findings = [
   "The built-in panel and the HDMI screen are two separate displays for WindowServer. YogaDisplay.cpp starts the HDMI driver after the panel (see the hdmi area).",
   "Scanout uses the framebuffer that UEFI set up. YogaPresenter.h copies each WindowServer picture to it with four threads after the GPU has finished. A copy takes 3 ms.",
   "Copies start in step with the panel refresh, so moving windows show no tearing.",
-  "A14Shift.h moves the picture on the panel by one pixel about every three minutes, within two pixels of its place, against uneven wear of the OLED. It waits for a picture that differs from the last one in half of 1536 points, or for one after a black screen. The pixels are the same as without it, except that up to two rows and columns at an edge are repeated. The display test passes in QEMU with it. Not run on the laptop.",
+  "A14Shift.h moves the picture on the panel by one pixel about every three minutes, within two pixels of its place, against uneven wear of the OLED. It waits for a picture that differs from the last one in half of 1536 points, or for one after a black screen. The pixels are the same as without it, except that up to two rows and columns at an edge are repeated. The display test passes in QEMU with it. In a14-usb-48 the log has two moves in 17 minutes. The driver waited up to 679 s for a suitable picture, so the interval can be much longer than three minutes.",
   "WindowServer renders in Metal format 550. The Metal bundle stores it as BGRA8, because BGR10A2 has 2 bits of alpha and shows steps in shadows.",
   "A scaled display mode makes WindowServer render at another size and expects the hardware to scale. A14Scale.h scales in the copy threads with bilinear filtering.",
   "The OS profile describes a MacBook Pro with a camera housing. All three product values above must be 0 to remove the housing and the area reserved for it.",
   "The account addon has a display override for vendor 610, product 756e6b6e, which offers 1280x798, 1440x898 and 1600x998 points at two pixels per point.",
   "Brightness is set in the panel's DPCD registers over the AUX channel. A14Backlight.cpp publishes an AppleARMBacklight. The nits values are the panel specification.",
   "The Bluetooth driver starts from the display driver, after Wi-Fi. The display test passes in QEMU with it on.",
-  "The video decoder's first test starts from the display driver, after the camera's. It waits 110 s in a thread of its own and draws nothing. Not run in QEMU or on the laptop with it.",
+  "The video decoder's first test starts from the display driver, after the camera's. It waits 110 s in a thread of its own and draws nothing.",
 ]
 completion = [
   "Kernel text and the desktop show with the right colors.",
@@ -474,6 +496,13 @@ limits = [
   "Each picture is copied. Direct scanout is not implemented.",
 ]
 next_action = ["Program the display controller so that it reads WindowServer's surface directly."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The desktop runs with the pixel shift (positions -2,0 and -1,0)."
 
 [[area.evidence]]
 kind = "device"
@@ -576,6 +605,13 @@ limits = [
   "Other touchpad models of this laptop (Linux names an ELAN one) are not supported.",
 ]
 next_action = ["Test the keyboard light after a sleep.", "Test three-finger and four-finger gestures and record the result."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The keyboard light changes its level with F4, turns off for the sleep and has its level back after it (level=2, failed=0). A key ends the sleep."
 
 [[area.evidence]]
 kind = "device"
@@ -688,6 +724,13 @@ next_action = ["Enable UBWC and compare the pictures per second and tools/gpu-ch
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The desktop runs on the GPU for 17 minutes, before and after a sleep of 775 s."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-42.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "08647a4c77ea457ead1c8a965d70d0f7b3cec1a5"
@@ -752,9 +795,17 @@ completion = [
   "Safari and the App Store load data.",
 ]
 limits = [
+  "After a long sleep (775 s) the firmware of the chip can crash. The recovery does not finish, and Wi-Fi stays off until a restart.",
   "Speed, range and roaming are not measured.",
 ]
 next_action = ["Measure the throughput with iperf3 at a fixed distance."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "Wi-Fi joins a network and works until the sleep. After 775 s of sleep its firmware reports a crash (MHI_CB_EE_RDDM), and Wi-Fi stays off until a restart."
 
 [[area.evidence]]
 kind = "device"
@@ -898,6 +949,13 @@ next_action = ["Record with a headset microphone and compare it with the built-i
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The link to the audio processor comes up and the speakers play in 3 separate runs."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-46.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1078dce973f6dc6aff01b3ec37b3936539ac42a5"
@@ -970,7 +1028,7 @@ findings = [
   "The cause found for that: IOPlatformExpert::PMRegisterDevice makes every driver a child of the root power domain. AppleUSBHostPort lets its power level float once its device is on and relies on the device, as its power child, to hold it on. Without that child the port goes from kPowerStateOn to kPowerStateSuspended while the descriptors are read. QEMU's controller transfers through a suspended port, so the QEMU test did not show the fault. The DWC3 controller transfers nothing and does not complete the Stop Endpoint command either. a14-usb-power-tree.patch makes the port the power parent of its IOUSBHostDevice. In QEMU the ports with a device then stay on (PORTSC e000e03). On the laptop the USB-A port then stays in U0 (e000603), and a wireless mouse works (a14-usb-42). It also works after a sleep, when the port is reset and set up again (a14-usb-43).",
   "In the sleep of a14-usb-43 the controller stopped before its port had suspended the mouse (\"host controller error while halting\"), because the port was still a child of the root power domain. The port was powered off and the mouse was found anew after the wake. The patch now makes the controller the power parent of its ports, and a hub's device that of the hub's ports.",
   "In a sleep A14Xhci takes Apple's state 2, in which it runs on without interrupts and its ports and devices are suspended. Apple's driver turns remote wake on when it configures a device that has it. The sleeping core reads each port ten times per second and wakes the laptop when one is in resume (PORTSC bits 8:5 = 15). A device may draw at most 2.5 mA while suspended. In a14-usb-45 a mouse in USB-A ended a sleep of 46.5 s.",
-  "The USB wake test failed in 2 of 13 runs of a14-usb-46 in QEMU (hardwareException 0x40, every USB device lost on the way to sleep). A trace of a failed run shows that QEMU restarted the keyboard's endpoint by itself after macOS had stopped it, without a doorbell. The test runs without usb-kbd now. That form of the test: NOT RUN. Not seen on the laptop, where one sleep with a USB mouse passed (a14-usb-45).",
+  "The USB wake test failed in 2 of 13 runs of a14-usb-46 in QEMU (hardwareException 0x40, every USB device lost on the way to sleep). A trace of a failed run shows that QEMU restarted the keyboard's endpoint by itself after macOS had stopped it, without a doorbell. The test runs without usb-kbd now. The test without usb-kbd has not been run yet. The fault has not been seen on the laptop, where a USB mouse ended a sleep in a14-usb-45 and a14-usb-46.",
   "In QEMU a USB stick is reset and found again after every wake: macOS sends GET_STATUS for an endpoint, QEMU 8.2's usb-storage stalls it, and QEMU then refuses the new address of a port that still has a slot. The power tree of this port is not the cause. A USB stick has not been tested on the laptop.",
   "If a port is suspended below a device that is on all the same, A14Ports.cpp asks for the port within 200 ms and writes a line with \"suspended port\".",
   "Bit 4 of the log settings of ports (offset 0xb0) and devices (0x140) gives a line for each change of power state. The controller's bit 4 gives two lines for each control transfer and stays off.",
@@ -984,6 +1042,13 @@ limits = [
   "The second USB-C port has USB 2 only.",
 ]
 next_action = ["Test a keyboard and a storage device in both ports."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "A mouse receiver in USB-A works from the start until it is unplugged. Both controllers run."
 
 [[area.evidence]]
 kind = "device"
@@ -1087,6 +1152,13 @@ next_action = ["Change the size of a connected screen in Settings and record the
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The driver starts. No screen was tested in this run."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-46.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "1078dce973f6dc6aff01b3ec37b3936539ac42a5"
@@ -1182,6 +1254,13 @@ limits = [
 next_action = [
   "Read a large part of the drive in macOS and in Windows and compare the checksums.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The controller of the internal drive becomes ready next to the new video test, and macOS gets the drive read-only."
 
 [[area.evidence]]
 kind = "device"
@@ -1364,7 +1443,7 @@ findings = [
   "A14CamSensor.h starts the sensor only while A14CamPower.h has it on and the light's pin reads high. The buffer is filled with zeros before the picture path goes off. The log has counts and register values, never picture data.",
   "No bandwidth vote (BCM MM1) is made for the camera: the display shares it, the firmware's vote is unknown, and a vote from here would replace it.",
   "A byte (29) in the header of a14-adsp.bin counts starts that did not complete with the camera driver on. After two such starts the next one skips it.",
-  "The IFE's write master takes 32-bit addresses, and the VM has no low memory in one piece on this laptop. a14-camera-memory.patch keeps 16 MiB below 4 GiB back at the start, behind the blocks for Wi-Fi and HDMI. a14-camera=0 leaves them to the VM. Not run on the laptop.",
+  "The IFE's write master takes 32-bit addresses, and the VM has no low memory in one piece on this laptop. a14-camera-memory.patch keeps 16 MiB below 4 GiB back at the start, behind the blocks for Wi-Fi and HDMI. a14-camera=0 leaves them to the VM. In a14-usb-48 the block is at 0x99800000.",
   "macOS 27.3 serves USB cameras from UVCAssistant.systemextension, a CoreMediaIO camera extension that launchd starts through com.apple.cmio.registerassistantservice. The system volume has no DAL plug-in folder.",
 ]
 completion = [
@@ -1375,6 +1454,7 @@ completion = [
   "Stage 4: FaceTime and Photo Booth show the camera's picture, and the light is on for exactly as long as an app uses the camera.",
 ]
 limits = [
+  "In a14-usb-48 the sensor, the lanes, the decoder and the writer work together: four pictures in 176 ms, 1092 of 1092 lines, 4377 packets without a CRC error, 2635867 bytes of 2638272 changed and none behind the picture.",
   "The host test has models of the clock controller, the control bus, the sensor, the receiver, the decoder and the writer, written from Linux's sources, not from the hardware.",
   "Four raw pictures at each start, counted and wiped. Nothing shows them and no app sees a camera.",
   "Whether the writer keeps to its last address without a new one, and what its address status register means, is taken from Qualcomm's naming, not measured.",
@@ -1382,8 +1462,15 @@ limits = [
   "Whether macOS accepts a camera extension that Apple did not sign is not known.",
 ]
 next_action = [
-  "Read 'A14 camera: memory: ...', 'pictures=...', 'events ...' and 'arrived: ...' of the next start. Good: pictures=4, strayed=0, bytes close to 2638272, lines=1092, behind the picture bytes=0. packets=0: nothing came over the lanes (sensor, lanes, settle count). packets above 0 with pictures=0: the decoder or the writer (data type, the bandwidth vote, the SMMU).",
+  "Implement stage 3: convert the raw pictures and give them to macOS as a camera.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "Four raw pictures of 1928x1092 points reach memory (pictures=4, lines=1092 of 1092, crc errors=0, strayed=0). The camera light turns on. macOS has no camera yet."
 
 [[area.evidence]]
 kind = "device"
@@ -1449,11 +1536,12 @@ procedure = [
   "Boot from external USB, wait three minutes after the desktop appears, and read the lines with A14 video in kernel-boot-log.bin.",
 ]
 findings = [
-  "macOS 27 has a paravirtualized video decoder for Apple's virtual machines inside VideoToolbox. UniXNU/QcomIris answers it from the kernel under Apple's service name, so macOS needs no decoder plug-in of ours and no change in userspace.",
+  "macOS 27 has a paravirtualized video decoder for Apple's virtual machines inside VideoToolbox. UniXNU/QcomIris answers it from the kernel under Apple's service name, so macOS needs no other decoder plug-in and no change in userspace.",
   "Linux's settings for this chip differ from SM8550's in a fourth clock (VIDEO_CC_MVS0_BSE_CLK), the firmware file and one pipe in place of four.",
   "The wallpapers of macOS 27.3 are grids of 36 HEVC pictures of 1024x1024 (Main or Main Still Picture, 8 bits, 4:2:0) that make 6016x6016, 9 to 22 MB a file. Each piece is inside the decoder's limits (96 to 8192).",
   "This kernel runs without a hypervisor. Linux leaves the decoder off in that case (x1-el2.dtso: \"TODO: Add video-firmware iommus to start IRIS from EL2\"): the stream of the decoder's own processor has to be let through the SMMU by the system.",
   "Stage 1 asks the secure firmware only: whether it knows image 9, and whether it takes the headers and hashes of each file as image 9 (the first call of a start, which starts nothing). It reads three clock gates of the main clock controller and the SMMU's match registers. It writes no register of the decoder, of its clock controller or of the SMMU.",
+  "In a14-usb-48 the secure firmware knows image 9 and takes the headers and hashes of qcvss8380_pa.mbn (answer=0/0 taken=1). The decoder has not been started, so this does not show that its program runs.",
   "The decoder's registers must not be written before the secure firmware has started its program: the Linux notes above report a reset of the whole chip for that.",
   "A byte (32) in the header of a14-adsp.bin counts starts that did not complete with the question. After two such starts the next one skips it. tools/deploy-usb-root.ps1 clears the byte.",
 ]
@@ -1465,19 +1553,26 @@ completion = [
   "Stage 5: a new wallpaper appears without a wait, and Safari plays video on the decoder.",
 ]
 limits = [
-  "Not run on the laptop. The host test has a model of the secure firmware's calls, written from Linux's qcom_scm.c.",
+  "The host test has a model of the secure firmware's calls, written from Linux's qcom_scm.c.",
   "No video is decoded. Nothing of the decoder is started.",
   "Whether macOS decodes the pieces of a still picture through VideoToolbox's paravirtualized decoder is not known.",
   "If the secure firmware takes neither file, hardware video decoding is not possible in this way on this laptop.",
 ]
 next_action = [
-  "Read the 'A14 video:' lines of the first start that has them. taken=1: go on with stage 2. answer= with other numbers for both files: compare them with the reports from Linux and decide whether to stop.",
+  "Implement stage 2: give the decoder power and have the secure firmware start its program.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "Stage 1 is complete: the secure firmware takes the headers and hashes of qcvss8380_pa.mbn (taken=1). The system keeps running after the question."
 
 [[area.evidence]]
 kind = "source"
 reference = "package/a14-video/A14Video.cpp"
-result = "Stage 1: the question to the secure firmware about the two firmware files. Not run on the laptop."
+result = "Stage 1: the question to the secure firmware about the two firmware files."
 
 [[area]]
 id = "power"
@@ -1530,15 +1625,15 @@ findings = [
   "In a14-usb-41 the laptop did not charge: with a charger in the second USB-C port the firmware said \"discharging, no charger\" for the whole run, from 2.3 s on, before the USB ports' code started. A14PortTalk.h registers for the ports' messages and answers them, as Linux's pmic_glink_altmode.c and ucsi_glink.c do. In a14-usb-43 that did not make it charge.",
   "In a14-usb-43 the firmware said about once a second that the second USB-C port was in use again. Once, for 6 seconds, it named a charger with 3 A by the Type-C resistor and no power delivery contract. The status of the ports missed the boot drive and a hub that worked. A14ChargeLog.h reads the charging part's own log.",
   "In a14-usb-44 the laptop charged for 51 seconds with the charger in from the start (external=1 from 1.65 s). Then the port was empty, and when something was connected again 2.7 s later, the firmware found it anew about once a second and never charged. At the start the link was looked at every 3 ms, later every 100 ms. So the firmware may miss the charger's 30 ms while it waits for the answer of the driver. The link is now looked at every 3 ms for 4 s after each message of a port, for 30 s at most.",
-  "In a14-usb-45 every message of the ports was answered within 4 ms and the laptop still did not charge, so slow answers were not the cause. The charging firmware's own log shows a power delivery hard reset every 1037 ms: the charger's offer comes twice with the same number, the second copy is dropped, the firmware's own message that is being sent is discarded, and 26 ms later the charger resets the port. 125 ms after the port's power is back, before the offer, the firmware asks for a lower power mode. That it is too slow then is a guess.",
+  "In a14-usb-45 every message of the ports was answered within 4 ms and the laptop still did not charge, so slow answers were not the cause. The charging firmware's own log shows a power delivery hard reset every 1037 ms: the charger's offer comes twice with the same number, the second copy is dropped, the firmware's own message that is being sent is discarded, and 26 ms later the charger resets the port. 125 ms after the port's power is back, before the offer, the firmware asks for a lower power mode. Whether it is too slow in that mode is not known.",
   "In a14-usb-46 ringing the audio processor's doorbell and a reset of the port did not help: a power source of 60 W was in the second USB-C port from the start (whether it was the usual charger is not known), and the talk with it failed about 260 times. Charging began between 257 and 291 s, perhaps after something was plugged in anew, and lasted until the end, over a sleep.",
   "The charging log of a14-usb-46 has whole rounds: the charger does not hear the receipt for its offer and sends the offer again, 2.0 ms after the first. The firmware's request goes to the transmitter 1.2 to 1.3 ms after the first, so while the second is on the line, is dropped, and is not sent again. Why the first receipt is lost is not known.",
-  "A14PortTalk.h and A14ChargeLog.h now try to move that request in time. The firmware writes about 60 log lines between the offer and the request. Four ways take turns, eight rounds each: no log, no log and doorbell, all of the log, all of the log and constant questions for it. The way that worked is kept for the next charger until the next start. The port is no longer reset. Not run on the laptop.",
+  "A14PortTalk.h and A14ChargeLog.h now try to move that request in time. The firmware writes about 60 log lines between the offer and the request. Four ways take turns, eight rounds each: no log, no log and doorbell, all of the log, all of the log and constant questions for it. The way that worked is kept for the next charger until the next start. The port is no longer reset. In a14-usb-48 the charger was in from the start. The firmware accepted it 3.2 s after the kernel without starting over (loops=0), so none of the four ways was used. It supplied the laptop until it was unplugged at about 745 s. The battery was full, so the log has charging=0 full=1.",
   "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep.",
   "The EC runs the fan, from a CPU temperature that the system has to write to its register c6:00. Windows does so through ACPI. Without that the EC keeps the value of the start, 75 C on the Linux user's laptop, so the fan runs all the time and does not follow the real heat. A14Heat.cpp writes the hottest CPU or GPU sensor every two seconds, also in sleep, and nothing else. When the sensors say nothing it writes 90 C, also after a panic. a14-usb-42 did so for 240 s without a failure: the EC had 75 C and 3286 rpm before, then 3836 rpm at 55 C and about 4400 rpm at 63 to 67 C, with 52 to 57 C on the board. So the speed does not depend on the told temperature alone. In a14-usb-43 its writes in a sleep of 5 s worked (told=3 missed=0), and the EC still had the last value of a14-usb-42 after the laptop had been off. So before turning off or restarting it writes back the first value it read, 75 C at least. In a14-usb-45 the EC had 75 C at the start. The writes in a sleep of 46.5 s worked (told=24 missed=0), and the owner reports that the fan was off during the sleep.",
-  "The CPU clock limit comes down in steps of 10 percent to 50 from 98 C, or when the EC's board sensor has 62 C as in Windows, and from 85 C while the fan is not known to follow. A14CpuPower.cpp carries out the CPU limit. The GPU goes to 825 MHz at 90 C and to its low clock at 98 C.",
+  "The CPU clock limit comes down in steps of 10 percent to 50 from 98 C, or when the EC's board sensor has 62 C as in Windows, and from 85 C while the fan is not known to follow. A14CpuPower.cpp carries out the CPU limit. In a14-usb-48 a speed test brought the clock limit down to 1488 MHz on cluster 0 and 1622 MHz on cluster 1 for a short time. The GPU goes to 825 MHz at 90 C and to its low clock at 98 C.",
   "The hottest CPU sensor in the logs of a14-usb-25 to 40 is 74.2 C, in a14-usb-42 74.6 C, and no busy core was below its usual clock.",
-  "The firmware leaves the critical limits of the CPU and GPU sensors open (0x7ff, no interrupt on). When a sensor has 115 C for two seconds, as in Linux and Windows the limit for turning off, A14Heat.cpp shuts the system down, and cuts the power 30 s later if it is still as hot. This has only run in QEMU. The hottest sensor in a14-usb-44 is 76.1 C, in a14-usb-45 78.5 C, and in a14-usb-46 79.7 C.",
+  "The firmware leaves the critical limits of the CPU and GPU sensors open (0x7ff, no interrupt on). When a sensor has 115 C for two seconds, as in Linux and Windows the limit for turning off, A14Heat.cpp shuts the system down, and cuts the power 30 s later if it is still as hot. This has only run in QEMU. The hottest sensor in a14-usb-44 is 76.1 C, in a14-usb-45 78.5 C, in a14-usb-46 79.7 C, and in a14-usb-48 88.0 C during a speed test.",
   "XNU does not finish the power notifications at shutdown in this port. a14-power-down.patch calls PSCI SYSTEM_OFF or SYSTEM_RESET after the file systems are unmounted.",
   "The touch that selects Sleep in the menu can wake the laptop again. a14-usb-38 did so after 2.9 s. A touch now counts only after the touchpad was quiet for one second.",
   "YogaUsbTransport.cpp has a14_drive_file(), which reads blocks of a file on the USB drive for the video decoder's test. It reads only when called and changes nothing in sleep or wake.",
@@ -1548,14 +1643,21 @@ completion = [
   "Shut Down turns the laptop off.",
 ]
 limits = [
-  "Sleep by the idle timer is not confirmed on the laptop.",
+  "After a sleep of 775 s in a14-usb-48 the firmware of the Wi-Fi chip had crashed, and Wi-Fi did not come back until a restart. After the shorter sleeps of earlier images (5 to 47 s) it did not.",
   "Sleep does not work each time. In a14-usb-44 the laptop stayed awake after a request from the menu. Something did not answer the request, and which program it was is not known.",
   "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows. How much battery a long sleep uses is not measured.",
   "The power button does not wake the laptop. Waking by a mouse is confirmed for the USB-A port only. A closed lid ignores it.",
-  "Charging can start late. In a14-usb-46 it started between 258 and 291 s after the kernel. In a14-usb-41, a14-usb-43 and a14-usb-45 the laptop did not charge. A charger that is connected during sleep has not been tried.",
+  "Charging can start late. In a14-usb-46 it started between 258 and 291 s after the kernel. In a14-usb-41, a14-usb-43 and a14-usb-45 the laptop did not charge. In a14-usb-48 the charger was accepted at once. A charger that is connected during sleep has not been tried.",
   "The fan's speed cannot be chosen, the EC decides it. The fan stopped only during sleep. The limits for a hot CPU or GPU have not been reached on the laptop.",
 ]
-next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Find out what delays the start of charging.", "Start with the charger in, unplug it, plug it in again, and look for external=1 within a few seconds.", "Find out why the laptop stayed awake in a14-usb-44 after \"saved, going to sleep\"."]
+next_action = ["Find out why the firmware of the Wi-Fi chip crashes in a long sleep, and make the recovery finish.", "Find out what delays the start of charging.", "Start with the charger in, unplug it, plug it in again, and look for external=1 within a few seconds.", "Find out why the laptop stayed awake in a14-usb-44 after \"saved, going to sleep\"."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "Sleep by the idle timer: 775 s, ended by a key with 0 core failures, and the fan controller gets the temperature in sleep (told=388 missed=0). A charger that is in from the start supplies the laptop from 3.2 s on (external=1)."
 
 [[area.evidence]]
 kind = "device"
@@ -1661,8 +1763,8 @@ procedure = [
 findings = [
   "Drawing one line of text on the panel takes about 10 ms, so the text console is off by default.",
   "The log continued only until the first picture turned the text console off. a14-log-without-console.patch removes that dependency.",
-  "Settings' Lock Screen page was blank because its program crashed: MKBDeviceGetGracePeriod, which reads the key store's configuration (selector 31), gave it nothing. The software key store now answers with a grace period of 0 s, which macOS took without an answer too. Setting another delay (selector 8 is refused) is not implemented.",
-  "a14-usb-47 (22620f9) panicked at 17.4 s, at its first start: \"IOGMD: not wired for the IODMACommand\". loginwindow asks selector 31 with room for more than 4096 bytes, so IOKit passes the caller's pages as a descriptor, and YogaKeyEvents.cpp wrote to it without prepare(). That happens at every start, as soon as loginwindow runs. Both copies there now prepare and complete the descriptor. yoga_key_test() in YogaSwapTest.h asks the same way in QEMU, where loginwindow does not run in the display test.",
+  "Settings' Lock Screen page was blank because its program crashed: MKBDeviceGetGracePeriod, which reads the key store's configuration (selector 31), gave it nothing. The software key store now answers with a grace period of 0 s, which macOS took without an answer too. Setting another delay (selector 8 is refused) is not implemented. The page works in a14-usb-48.",
+  "a14-usb-47 (22620f9) panicked at 17.4 s, at its first start: \"IOGMD: not wired for the IODMACommand\". loginwindow asks selector 31 with room for more than 4096 bytes, so IOKit passes the caller's pages as a descriptor, and YogaKeyEvents.cpp wrote to it without prepare(). That happens at every start, as soon as loginwindow runs. Both copies there now prepare and complete the descriptor, and a14-usb-48 starts and runs. yoga_key_test() in YogaSwapTest.h asks the same way in QEMU, where loginwindow does not run in the display test.",
   "The file date in Windows does not change when the kernel writes the log. Check the boot-args line to identify the image.",
 ]
 completion = ["A completed run and a panic both leave a readable log on the drive."]
@@ -1671,6 +1773,13 @@ limits = [
   "A full log can contain network names and addresses. Do not publish it.",
 ]
 next_action = ["Record the last console lines of a start that fails before USB storage, in a photo with vc-text=1."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The Lock Screen page of Settings and Control Center work, as the owner reports. The decoded log covers the run from the first kernel line to power off."
 
 [[area.evidence]]
 kind = "device"
@@ -1781,6 +1890,13 @@ limits = [
   "The workflow stage1-kernel.yml uploads images in private repositories only.",
 ]
 next_action = ["Run tools/pack-mac-seeds.py and tools/mac-seeds/make-seeds.sh from the current source on a Mac."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-48.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
+result = "The image a14-usb-48, manifest 59cb921be44c, was written with make-usb.ps1 and starts. It includes a14-video.bin."
 
 [[area.evidence]]
 kind = "device"
