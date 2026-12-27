@@ -1,4 +1,5 @@
 # UniXNU for the ASUS Zenbook A14 (UX3407QA)
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/E1E6FDTLM)
 
 This device repository starts **macOS 27.3 (`26C5035r`)** on the Snapdragon X Plus model of the Zenbook A14, from an external USB
 drive and without a hypervisor. It uses [UniXNU](https://github.com/UniXNU/UniXNU) and is derived from
