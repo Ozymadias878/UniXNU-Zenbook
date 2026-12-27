@@ -126,8 +126,26 @@ struct Bus {
     void delay(unsigned) {}
 };
 
+// Polls every 200 ms, as A14Ports.cpp does.
+void stuckPorts()
+{
+    Stuck s;
+    for (int i = 0; i < 500; ++i) CHECK(!s.look(false, false));             // nothing plugged in
+    for (int i = 0; i < 10; ++i) CHECK(!s.look(true, false));               // two seconds to get going
+    for (int i = 0; i < 500; ++i) CHECK(!s.look(true, true));               // works
+    unsigned starts = 0, first = 0;
+    for (unsigned i = 0; i < 500; ++i) if (s.look(i % 5 != 0, false) && !starts++) first = i;   // comes and goes with each try
+    CHECK(starts == 2 && first >= 19 && first < 30);
+    for (int plug = 0; plug < 20; ++plug) {
+        for (int i = 0; i < 30; ++i) starts += s.look(false, false);
+        for (int i = 0; i < 100; ++i) starts += s.look(true, false);
+    }
+    CHECK(starts == 8);
+}
+
 int main()
 {
+    stuckPorts();
     CHECK(kUsbCores[0].base != 0x0a600000 && kUsbCores[1].base != 0x0a600000);
     for (const UsbCore &core : kUsbCores) {
         UsbStep links[2] = {};
@@ -145,6 +163,12 @@ int main()
         // Without the fast part the controller runs from the USB 2 clock.
         CHECK(l.written.count(core.base + 0xf8808) == !fast);
         if (!fast) CHECK((l.reg[core.base + 0xf8808] & 0x109) == 9);
+        // A new start of the USB 2 parts leaves the same settings and touches nothing of the fast ones.
+        const auto before = l.reg;
+        l.written.clear();
+        usb.again();
+        CHECK(l.wrong.empty() && l.reg == before);
+        for (uint32_t at : l.written) for (const UsbPhy &p : core.phy) CHECK(!p.super || at < p.super || at >= p.super + 0x2000);
         for (unsigned i = 0; i < core.phys; ++i) {
             // What qcom_snps_eusb2_hsphy_init leaves behind.
             const uint32_t p = core.phy[i].high;

@@ -29,6 +29,8 @@ void CleanPoC_DcacheRegion(vm_offset_t va, size_t length);
 void flush_dcache64(addr64_t address, unsigned count, int physical);
 uint64_t mach_continuous_time(void);
 int a14_drive_mark(uint32_t at, int value);     // YogaUsbTransport.cpp
+extern uint64_t a14_hdmi_block_base, a14_hdmi_block_size;
+vm_map_address_t phystokv(uint64_t pa);
 bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired, uint32_t *detail);
 void a14_hdmi_test(IOService *display, uint32_t width, uint32_t height, const uint8_t *(*front)(void));     // YogaDisplay.cpp
 
@@ -103,7 +105,6 @@ struct Board {
     Hardware *hardware;
     Link *link;
     bool fake;                              // the emulator, which has none of this
-    IOBufferMemoryDescriptor *memory[2];
     uint8_t *pixels[2];
     uint32_t address[2], stride, bytes, front;
     bool dark;
@@ -113,33 +114,18 @@ struct Board {
 
     void take() { IOLockLock(lock); }
     void give() { IOLockUnlock(lock); }
-    A14_RARE void release() {
-        for (unsigned i = 0; i < 2; ++i) {
-            if (memory[i]) memory[i]->complete();
-            OSSafeReleaseNULL(memory[i]);
-            pixels[i] = nullptr;
-        }
-        bytes = 0;
-    }
     A14_RARE bool room(const ShengDpTiming &m) {
         const uint32_t row = (uint32_t(m.h_active) * 4 + 255) & ~255u, need = (row * m.v_active + 16383) & ~16383u;
-        if (need > bytes) {
-            release();
-            for (unsigned i = 0; i < 2; ++i) {
-                memory[i] = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous),
-                                                                             need, 0xffffc000);
-                IOByteCount length = 0;
-                const uint64_t at = memory[i] && !memory[i]->prepare() ? memory[i]->getPhysicalSegment(0, &length, kIOMemoryMapperNone) : 0;
-                if (!at || length < need || at + need > 1ull << 32) {
-                    IOLog("A14 HDMI: no memory, %u bytes at %llx length=%llu\n", need, at, uint64_t(length));
-                    release();
-                    return false;
-                }
-                address[i] = uint32_t(at);
-                pixels[i] = static_cast<uint8_t *>(memory[i]->getBytesNoCopy());
-            }
-            bytes = need;
+        // The VM has no low memory in one piece on this laptop, so the kernel kept a block back (patches/xnu/a14-hdmi-memory.patch).
+        if (need > a14_hdmi_block_size / 2) {
+            IOLog("A14 HDMI: no memory, %u bytes of %llu\n", need, a14_hdmi_block_size / 2);
+            return false;
         }
+        for (unsigned i = 0; i < 2; ++i) {
+            address[i] = uint32_t(a14_hdmi_block_base + i * (a14_hdmi_block_size / 2));
+            pixels[i] = reinterpret_cast<uint8_t *>(phystokv(address[i]));
+        }
+        bytes = need;
         stride = row;
         front = 0;
         for (uint8_t *p : pixels) {
@@ -856,7 +842,7 @@ A14_RARE void disconnect(A14HdmiScreen *screen)
     screen->getWorkLoop()->runAction(A14HdmiScreen::plugged, screen, nullptr);
     board.take();
     if (!board.fake) board.link->stop();
-    board.release();
+    board.bytes = 0;
     board.give();
 }
 

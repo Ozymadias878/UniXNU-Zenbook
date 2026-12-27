@@ -1,0 +1,14 @@
+--- a/osfmk/kern/machine.c
++++ b/osfmk/kern/machine.c
+@@ -607,8 +607,9 @@
+ 
+ // These are configured through sysctls.
+ #if DEVELOPMENT || DEBUG
+-uint32_t phy_read_panic = 1;
+-uint32_t phy_write_panic = 1;
++/* As in a release kernel: a register that answers after more than 500 us is no reason to stop macOS. */
++uint32_t phy_read_panic = 0;
++uint32_t phy_write_panic = 0;
+ uint64_t simulate_stretched_io = 0;
+ #else
+ uint32_t phy_read_panic = 0;

@@ -114,6 +114,13 @@ class UsbPower {
         (void)io.read(kGcc + first);
         io.delay(us);
     }
+    // The quirks of hamoa.dtsi: no sleep of the PHYs on their own.
+    void quirks() const {
+        for (unsigned i = 0; i < core.phys; ++i) {
+            set(core.base + 0xc200 + 4 * i, 1u << 6 | 1u << 8, 0);
+            set(core.base + 0xc2c0 + 4 * i, 1u << 17 | 1u << 27, 0);
+        }
+    }
     void highSpeed(const UsbPhy &phy) const {
         set(kTcsr + phy.highClock, 0, 1);
         if (phy.releasePin) {
@@ -153,6 +160,11 @@ public:
                !(io.read(kGcc + core.clocks[1]) >> 31);
     }
     uint32_t dwc(uint32_t reg) const { return io.read(core.base + reg); }
+    // The USB 2 parts once more, as after pulling the plug: their repeater and their own reset.
+    void again() const {
+        for (unsigned i = 0; i < core.phys; ++i) highSpeed(core.phy[i]);
+        quirks();
+    }
     // Both parts of a USB-A port work without the fast one, so a fast part that does not start only takes its speed.
     UsbStep start(UsbStep (&links)[2]) const {
         if (!domain(core.power)) return kUsbNoPower;
@@ -177,15 +189,30 @@ public:
         }
         const uint32_t id = dwc(0xc120);
         if (id >> 16 != 0x5533 && id >> 16 != 0x3331 && id >> 16 != 0x3332) return kUsbNoCore;
-        // The quirks of hamoa.dtsi: no sleep of the PHYs on their own.
-        for (unsigned i = 0; i < core.phys; ++i) {
-            set(core.base + 0xc200 + 4 * i, 1u << 6 | 1u << 8, 0);
-            set(core.base + 0xc2c0 + 4 * i, 1u << 17 | 1u << 27, 0);
-        }
+        quirks();
         set(core.base + 0xc110, 3u << 12 | 3u << 4, 1u << 12);          // host, real time
         const uint32_t length = dwc(0) & 0xff;
         if (length < 0x20 || length & 3) return kUsbNoHost;
         return wait(core.base + length + 4, 1u << 11, 0, 200) ? kUsbReady : kUsbNoHost;
+    }
+};
+
+// Tells when a port needs a new start: something is plugged in, but for four seconds no device came of it. macOS gives up after eight tries in
+// nine seconds. Looked at every 200 ms. Two new starts for each plug, eight in all, so that a broken device costs little.
+struct Stuck {
+    unsigned there = 0, gone = 0, starts = 0, all = 0;
+    bool look(bool connected, bool device) {
+        if (device) {
+            *this = {0, 0, 0, all};
+            return false;
+        }
+        gone = connected ? 0 : gone + 1;
+        if (gone > 25) there = starts = 0;                  // out for five seconds
+        if (!connected || ++there < 20 || starts >= 2 || all >= 8) return false;
+        there = 0;
+        ++starts;
+        ++all;
+        return true;
     }
 };
 

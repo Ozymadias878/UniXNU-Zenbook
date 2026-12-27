@@ -2533,6 +2533,7 @@
   "__ZN12AppleUSBXHCIC2EPK11OSMetaClass": "0xfffffe000b454978",
   "__ZN12AppleUSBXHCID2Ev": "0xfffffe000b4549e8",
   "__ZN12AppleUSBXHCI10gMetaClassE": "0xfffffe000cc7c3f8",
+  "__Z15a14UsbExceptionP12AppleUSBXHCIj": "0xfffffe000b469a68",
   "__ZTV12AppleUSBXHCI": "0xfffffe0008a0dc60"
  }
 }

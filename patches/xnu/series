@@ -32,3 +32,5 @@ a14-volumes-later.patch
 a14-sleep.patch
 a14-signed-blocks.patch
 a14-power-interest.patch
+a14-hdmi-memory.patch
+a14-slow-registers.patch

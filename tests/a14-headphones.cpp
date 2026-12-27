@@ -42,7 +42,7 @@ int main()
     // Sound, and silence again, with the jack still watched.
     for (int i = 0; i < 2; ++i) {
         CHECK(e.ready() && !d.heard() && e.play(-10) && d.heard() && !d.loudEarly && d.reg(a14::kReceive, 0x414) == 0xf6);
-        CHECK(d.reg(a14::kReceive, 0x4d4) == 0xf6 && (d.chip[0x30d3] & 0x1f) == 12 && (d.chip[0x30d6] & 0x1f) == 12);
+        CHECK(d.reg(a14::kReceive, 0x4d4) == 0xf6 && (d.chip[0x30d3] & 0x1f) == 11 && (d.chip[0x30d6] & 0x1f) == 11);
         e.volume(5);
         CHECK(d.reg(a14::kReceive, 0x414) == 0);
         e.stop();

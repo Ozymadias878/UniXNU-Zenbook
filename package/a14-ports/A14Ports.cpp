@@ -81,6 +81,9 @@ public:
 };
 OSDefineMetaClassAndStructors(A14UsbNub, IOService)
 
+// AppleUSBXHCI::hardwareException: stops the controller, after which macOS's driver resets it and looks at every port again.
+void a14UsbException(AppleUSBXHCI *controller, uint32_t reason);
+
 class A14Xhci final : public AppleUSBXHCI {
     OSDeclareDefaultStructors(A14Xhci)
     IOTimerEventSource *timer;
@@ -98,6 +101,7 @@ class A14Xhci final : public AppleUSBXHCI {
     static void look(OSObject *object, IOTimerEventSource *source) {
         auto *self = static_cast<A14Xhci *>(object);
         if (self->isInactive()) return;
+        if (__atomic_exchange_n(&self->restart, false, __ATOMIC_ACQ_REL)) a14UsbException(self, 0x40);    // "command failure"
         // Run without halt or suspend. IOKit's power state says nothing here, it stays 0 without IOKit's power management.
         const volatile uint32_t *op = self->registers + (self->registers[0] & 0xff) / 4;
         if ((op[0] & 1) && !(op[1] & 1)) {
@@ -118,6 +122,16 @@ public:
     volatile uint32_t *registers;
     bool lowFirst;          // the emulator's controller takes the halves of a 64-bit register the other way round
     bool used;              // something is plugged in
+    bool restart;           // asks the timer for a new start of the controller
+    // What macOS's driver writes to the log: bit 0 (its default) faults, 1 errors, 2 the result of each command, 3 the steps of adding a device.
+    void explain(bool on) {
+        const auto set = [on](void *object, uint32_t offset, uint32_t bits) {
+            auto *flags = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(object) + offset);
+            *flags = on ? *flags | bits : *flags & ~bits;
+        };
+        set(this, 0x534, 1u << 1 | 1u << 3);
+        if (void *commands = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(this) + 0xf48)) set(commands, 0x1860, 1u << 1 | 1u << 2);
+    }
     bool start(IOService *provider) override {
         if (!AppleUSBXHCI::start(provider)) return false;
         nanoseconds_to_absolutetime(20000000, &window);
@@ -207,7 +221,15 @@ struct Hardware {
     void delay(unsigned us) const { IODelay(us); }
 };
 
-struct Host { A14Xhci *driver; const char *name; uint32_t now, told, same, reports; };
+struct Host {
+    A14Xhci *driver;
+    const char *name;
+    uint32_t now, told, same, reports;
+    uint32_t ports[8], changes;         // PORTSC as last written to the log
+    a14::Stuck stuck;
+    const a14::UsbCore *core;
+    Hardware *hardware;
+};
 Host hosts[2];
 bool managed;           // IOKit's power management runs, and switches things on and off by itself
 
@@ -350,6 +372,45 @@ A14_RARE void visit(IOService *parent, unsigned depth, Seen &seen, bool tell)
     OSSafeReleaseNULL(children);
 }
 
+// What a port that does not work is about: the controller's settings for its USB 2 part, that part's own, and its repeater.
+A14_RARE void details(const Host &host)
+{
+    if (!host.core) return;
+    static const uint8_t registers[] = {0x3c, 0x50, 0x54, 0x64, 0x78, 0x7c, 0x94};
+    const a14::UsbPower<Hardware> usb(*host.hardware, *host.core);
+    IOLog("A14 ports: %s control=%x general=%x user=%x %x state=%x", host.name, usb.dwc(0xc110), usb.dwc(0xf8808), usb.dwc(0xc12c), usb.dwc(0xc11c), usb.dwc(0xc118));
+    for (unsigned i = 0; i < host.core->phys; ++i) {
+        const a14::UsbPhy &phy = host.core->phy[i];
+        IOLog(", part %u: config=%x %x clock=%x phy", i, usb.dwc(0xc200 + 4 * i), usb.dwc(0xc2c0 + 4 * i), host.hardware->read(a14::kTcsr + phy.highClock));
+        for (const uint8_t reg : registers) IOLog(" %x", host.hardware->read(phy.high + reg));
+        if (phy.releasePin) IOLog(" pin=%x %x", host.hardware->read(a14::kTlmm + 0x1000 * phy.releasePin), host.hardware->read(a14::kTlmm + 0x1000 * phy.releasePin + 4));
+    }
+    IOLog("\n");
+}
+
+// Every change of a port, up to 200 lines, and a new start of the controller and its PHYs for a device that is there but never gets an address.
+A14_RARE void care(Host &host, bool test)
+{
+    const volatile uint32_t *op = host.driver->registers + (host.driver->registers[0] & 0xff) / 4;
+    const uint32_t ports = host.driver->registers[1] >> 24;
+    bool connected = false, news = false;
+    for (uint32_t i = 0; i < ports && i < 8; ++i) {
+        const uint32_t now = op[0x100 + 4 * i];
+        connected = connected || (now & 1);
+        if (now == host.ports[i]) continue;
+        host.ports[i] = now;
+        if (host.changes++ < 200) IOLog("A14 ports: %s port %u is %x, status=%x\n", host.name, i + 1, now, op[1]);
+        news = true;
+    }
+    host.driver->explain(!host.driver->used);
+    const bool again = host.stuck.look(connected, host.driver->used) || test;
+    if ((news && connected && !host.driver->used && host.changes < 40) || again) details(host);
+    if (!again) return;
+    IOLog("A14 ports: %s starts again\n", host.name);
+    if (host.core) a14::UsbPower<Hardware>(*host.hardware, *host.core).again();
+    __atomic_store_n(&host.driver->restart, true, __ATOMIC_RELEASE);
+}
+
 A14_RARE void look(Host &host, bool force)
 {
     Seen seen = {};
@@ -404,6 +465,10 @@ A14_RARE void supplies()
     rails.rail("ldob13", 3072);
     rails.rail("ldod3", 1800);
     rails.rail("ldob14", 3072);
+    // The reference clock on its way to the PHYs (x1e80100_tcsr_tx1_rpt0_rx0_regulators and tx0_rpt3_rx3 in tcsrcc-x1e80100.c).
+    rails.rail("ldoi3", 880);
+    rails.rail("ldoj3", 880);
+    rails.rail("ldoj2", 1256);
 }
 
 A14_RARE void startPorts()
@@ -427,6 +492,8 @@ A14_RARE void startPorts()
         if (!hardware->add(core.base, 0xfd000)) break;
         if (i) IOLog("A14 ports: repeater=%x\n", unsigned(a14::usbRepeater(*hardware)));
         hosts[i].name = core.name;
+        hosts[i].core = &core;
+        hosts[i].hardware = hardware;
         if (prepare(core, *hardware, *smmu, table, bank)) IOLog("A14 ports: %s driver=%u\n", core.name, unsigned(publish(hosts[i], core.base, core.interrupt, i + 1, false)));
     }
     // The table and the windows stay: the controllers use the one, and a fault report the others.
@@ -474,7 +541,11 @@ void work(void *mode, wait_result_t)
         if (emulator) startEmulator();
         else startPorts();
         for (unsigned round = 0;; ++round) {
-            for (Host &host : hosts) if (host.driver) look(host, round == 50);
+            for (Host &host : hosts) {
+                if (!host.driver) continue;
+                look(host, round == 50);
+                care(host, emulator && round == 300);
+            }
             // Alive for ten seconds with the ports on.
             if (round == 50 && !emulator) (void)a14_drive_mark(kMarkAt, 0);
             IOSleep(200);

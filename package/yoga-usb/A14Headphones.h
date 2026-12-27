@@ -28,8 +28,9 @@ constexpr ChipSetting kJackSettings[] = {
 
 // Sound: first the chip's clocks and converters, then the supplies of its amplifiers and those (wcd938x.c and wcd-clsh-v2.c, both sides at
 // once), in the mode CLS_AB_LOHIFI that alsa-ucm-conf wants for laptops, without the volume compressor. 0x30d3 and 0x30d6 are the
-// amplifiers' gain: 0 to 24, 1.5 dB less each, and Linux's users get 4. Nobody knows yet how loud that is here, so this stays 12 dB below.
-constexpr uint8_t kEarGain = 0x20 | 12;
+// amplifiers' gain: 0 to 24, 1.5 dB less each, and Linux's users get 4. The owner found 12 good and wanted a little more: 11, which is
+// 10.5 dB below Linux.
+constexpr uint8_t kEarGain = 0x20 | 11;
 constexpr ChipSetting kEarOn[] = {
     {0x3408, 0x01, 0x01, 0}, {0x3008, 0x01, 0x01, 0}, {0x340d, 0x40, 0x00, 0}, {0x340e, 0x40, 0x00, 0}, {0x340f, 0x40, 0x00, 0},
     {0x3408, 0x02, 0x02, 0}, {0x3128, 0x10, 0x10, 0}, {0x3409, 0x03, 0x03, 0}, {0x344e, 0x0c, 0x0c, 0}, {0x30d9, 0x80, 0x00, 0},

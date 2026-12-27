@@ -1,0 +1,71 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2338,19 +2338,22 @@
+  */
+ #define A14_LOW_BLOCK_SIZE  (64ULL << 20)
+ #define A14_LOW_BLOCK_ALIGN (8ULL << 20)
+-pmap_paddr_t a14_low_block_base;
+-uint64_t     a14_low_block_size;
++pmap_paddr_t a14_low_block_base, a14_hdmi_block_base;
++uint64_t     a14_low_block_size, a14_hdmi_block_size;
+ 
++/* The same for the two pictures of a screen at the HDMI socket (package/a14-hdmi): 64 MiB hold two of 3840x2160. */
+ static void
+-a14_low_block_take(void)
++a14_low_block_take(const char *owner, uint32_t wanted, pmap_paddr_t *block, uint64_t *size)
+ {
+ 	pmap_paddr_t base, end;
+-	uint32_t wifi = 2;
+ 
+-	PE_parse_boot_argn("wifi", &wifi, sizeof(wifi));
+-	for (unsigned int i = 0; wifi != 0 && arm_vm_outside_range(i, &base, &end); i++) {
++	PE_parse_boot_argn(owner, &wanted, sizeof(wanted));
++	for (unsigned int i = 0; wanted != 0 && arm_vm_outside_range(i, &base, &end); i++) {
+ 		pmap_paddr_t pa;
+ 
++		if (a14_low_block_size != 0 && base <= a14_low_block_base && a14_low_block_base < end) {
++			base = a14_low_block_base + a14_low_block_size;
++		}
+ 		base = (base + A14_LOW_BLOCK_ALIGN - 1) & ~(A14_LOW_BLOCK_ALIGN - 1);
+ 		if (base >= end || end - base < A14_LOW_BLOCK_SIZE || base + A14_LOW_BLOCK_SIZE > (4ULL << 30)) {
+ 			continue;
+@@ -2362,8 +2365,8 @@
+ 			}
+ 		}
+ 		if (pa == base + A14_LOW_BLOCK_SIZE) {
+-			a14_low_block_base = base;
+-			a14_low_block_size = A14_LOW_BLOCK_SIZE;
++			*block = base;
++			*size = A14_LOW_BLOCK_SIZE;
+ 			return;
+ 		}
+ 	}
+@@ -2376,12 +2379,14 @@
+ 	pmap_paddr_t base, end;
+ 	uint32_t adopted = 0, refused = 0;
+ 
+-	a14_low_block_take();
++	a14_low_block_take("wifi", 2, &a14_low_block_base, &a14_low_block_size);
++	a14_low_block_take("a14-hdmi", 1, &a14_hdmi_block_base, &a14_hdmi_block_size);
+ 	for (unsigned int i = 0; arm_vm_outside_range(i, &base, &end); i++) {
+ 		for (pmap_paddr_t pa = base; pa < end; pa += PAGE_SIZE) {
+ 			const ppnum_t pn = (ppnum_t)atop(pa);
+ 
+-			if (pa >= a14_low_block_base && pa < a14_low_block_base + a14_low_block_size) {
++			if ((pa >= a14_low_block_base && pa < a14_low_block_base + a14_low_block_size) ||
++			    (pa >= a14_hdmi_block_base && pa < a14_hdmi_block_base + a14_hdmi_block_size)) {
+ 				continue;
+ 			}
+ 
+@@ -2414,8 +2419,9 @@
+ 	machine_info.max_mem = max_mem_actual;
+ 	ml_outside_memory_pages = adopted;
+ 	ml_outside_memory_refused = refused;
+-	printf("memory outside the span: %u pages adopted, %u refused, %llu MB at 0x%llx kept for Wi-Fi\n", adopted, refused,
+-	    (unsigned long long)(a14_low_block_size >> 20), (unsigned long long)a14_low_block_base);
++	printf("memory outside the span: %u pages adopted, %u refused, %llu MB at 0x%llx kept for Wi-Fi, %llu MB at 0x%llx for HDMI\n", adopted, refused,
++	    (unsigned long long)(a14_low_block_size >> 20), (unsigned long long)a14_low_block_base,
++	    (unsigned long long)(a14_hdmi_block_size >> 20), (unsigned long long)a14_hdmi_block_base);
+ }
+ STARTUP(EARLY_BOOT, STARTUP_RANK_MIDDLE, ml_adopt_outside_memory);
+ 
