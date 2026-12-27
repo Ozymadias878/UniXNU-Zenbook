@@ -38,3 +38,5 @@ a14-camera-memory.patch
 a14-slow-registers.patch
 a14-usb-power-tree.patch
 a14-new-link-index.patch
+a14-timer-set.patch
+a14-store-bypass.patch

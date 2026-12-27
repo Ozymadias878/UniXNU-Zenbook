@@ -158,16 +158,35 @@ struct CoreRest {
 
 // Which speed a cluster needs. Up at once: a core that was busy the whole time since the last look gets most of the way, and everything at
 // the look after that. Down slowly, so that work that comes back with every picture keeps its speed between the pictures.
+// The looks come with interrupts, and a core that computes gets none for up to 10 ms. soonUs says when it needs one of its own.
 struct CpuPace {
     static constexpr uint32_t kLookUs = 4000, kHoldUs = 50000, kFallUs = 10000, kFull = 90, kWakeKhz = 1400000;
+    static constexpr uint32_t kQuickUs = 500, kLowUs = 2000, kShortUs = 8000, kShortHoldUs = 20000;
+    bool early = false;                                         // looks of its own, and sooner while it may be too slow
     const CpuSpeeds *speeds = nullptr;
     uint64_t looked = 0, keptAt = 0;                            // microseconds
     uint64_t rested[4] = {};
     uint32_t held = 0, full = 0, now = 0;                       // held: kHz to keep; now: which speed was asked for last
     uint32_t limit = 0;                                         // kHz, 0 is none
-    uint32_t lookUs = kLookUs;
+    uint32_t lookUs = kLookUs, leastUs = 0;                     // least: CPUCP wants no more than one request in this time
+    uint32_t holdUs = kHoldUs;
+    uint64_t wokeAt = 0;                                        // when work came after a long rest
+    bool quick = false;                                         // it has just begun to work, or was busy the whole time
 
-    bool due(uint64_t us) const { return us - looked >= lookUs; }
+    uint32_t most() const { return !limit ? speeds->count - 1 : speeds->atMost(limit); }
+    uint32_t pauseUs() const {
+        if (!early) return lookUs;
+        const bool low = speeds->khz[now] < speeds->khz[speeds->count - 1] / 5 * 3;
+        const uint32_t pause = quick ? kQuickUs : low ? kLowUs : lookUs;
+        return pause < leastUs ? leastUs : pause;
+    }
+    bool due(uint64_t us) const { return us - looked >= (speeds && speeds->count ? pauseUs() : lookUs); }
+    // How long until a working core should be looked at, 0 when it has the highest speed already.
+    uint32_t soonUs(uint64_t us) const {
+        if (!early || !speeds || !speeds->count || now >= most()) return 0;
+        const uint64_t past = us - looked, pause = pauseUs();
+        return past + 100 < pause ? uint32_t(pause - past) : 100;
+    }
     // rest: what each core has rested in all, in microseconds. Answers the speed to ask for.
     uint32_t look(uint64_t us, const uint64_t rest[4]) {
         const uint64_t time = us - looked;
@@ -184,16 +203,19 @@ struct CpuPace {
         const uint32_t top = speeds->khz[speeds->count - 1];
         uint32_t want = uint32_t(uint64_t(speeds->khz[now]) * most / 80);   // a quarter more than what was used
         full = most >= kFull ? full + 1 : 0;
+        quick = full == 1;
         if (full >= 2) want = top;
         else if (full && want < top / 5 * 3) want = top / 5 * 3;
         if (want > top) want = top;
         if (want >= held) {
             held = want;
             keptAt = us;
-        } else if (us - keptAt >= kHoldUs) {
+            // One short piece of work does not keep the speed for long. With the next one, a picture later, it does.
+            holdUs = early && us - wokeAt < kShortUs ? kShortHoldUs : kHoldUs;
+        } else if (us - keptAt >= holdUs) {
             const uint32_t lower = held / 4 * 3;
             held = want > lower ? want : lower;
-            keptAt = us - (kHoldUs - kFallUs);
+            keptAt = us - (holdUs - kFallUs);
         }
         return pick();
     }
@@ -202,18 +224,21 @@ struct CpuPace {
     uint32_t woke(uint64_t us, const uint64_t rest[4]) {
         looked = us;                                            // what it does from now on counts
         for (uint32_t i = 0; i < 4; ++i) rested[i] = rest[i];
-        if (us - keptAt >= kHoldUs) {
+        if (us - keptAt >= holdUs) {
             held = kWakeKhz;
+            holdUs = kHoldUs;
             keptAt = us - (kHoldUs - 2 * kFallUs);          // unless it is needed longer
+            wokeAt = us;
         }
         full = 0;
+        quick = true;
         return pick();
     }
     uint32_t pick() const {
         uint32_t level = speeds->atLeast(held);
         if (limit) {
-            const uint32_t most = speeds->atMost(limit);
-            if (level > most) level = most;
+            const uint32_t highest = speeds->atMost(limit);
+            if (level > highest) level = highest;
         }
         return level;
     }

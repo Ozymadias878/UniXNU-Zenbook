@@ -1,0 +1,96 @@
+Lets the board (package/yoga-usb/A14CpuPower.cpp) look at a core that computes before the kernel's next timer deadline. Goes on top of
+a14-cpu-counts.patch, and needs patches/xnu/a14-timer-set.patch.
+
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -98,6 +98,12 @@
+   uint32_t timerLateMost[2];   // counter ticks of the latest
+ } __attribute__ ((aligned (128)));
+ static ArmCpuCoreStats gCore[kArmCpuSlots];
++
++// A board may want work() called while a core computes, long before the kernel's next deadline. The core's timer then fires earlier: held is
++// the kernel's own deadline (CNTV_CVAL_EL0) meanwhile, 0 without such a look. The kernel never learns of it, because its timer code does
++// not set a deadline again that it believes is set.
++struct ArmCpuLook { uint64_t held, looks; } __attribute__ ((aligned (128)));
++static ArmCpuLook gLook[kArmCpuSlots];
+ static volatile uint32_t gCoreSeen = 0;   // logical cores that registered, one bit each
+ static bool gStats = false;               // boot-arg diag=1
+ static uint64_t gCounterHz = 0;           // CNTFRQ_EL0
+@@ -118,6 +124,7 @@
+   void (*idle) (uint32_t cpu, int enter);
+   void (*work) (uint32_t cpu);
+   int (*rest) (void);
++  uint64_t (*soon) (uint32_t cpu);     // counter ticks until this working core wants work() called, 0 for no hurry
+ };
+ static const struct armcpu_power_board *volatile gPowerBoard = nullptr;
+ static const uint32_t kVirtualTimerPpi = 27;
+@@ -853,6 +860,43 @@
+   static_cast<ArmCpu *> (target)->interrupt ();
+ }
+ 
++// With interrupts masked, after the kernel or work() may have changed something.
++static void lookSoon (unsigned cpu)
++{
++  const struct armcpu_power_board *power = __atomic_load_n (&gPowerBoard, __ATOMIC_ACQUIRE);
++  if (power == nullptr || power->soon == nullptr || cpu >= kArmCpuSlots) { return; }
++  const uint64_t ticks = power->soon (cpu);
++  if (ticks == 0) { return; }
++  uint64_t control, at;
++  __asm__ volatile ("mrs %0, cntv_ctl_el0\n\tmrs %1, cntv_cval_el0" : "=r" (control), "=r" (at));
++  const uint64_t look = counter () + ticks;
++  if ((control & 3) != 1 || at <= look) { return; }
++  if (gLook[cpu].held == 0) { gLook[cpu].held = at; }
++  __asm__ volatile ("msr cntv_cval_el0, %0\n\tisb" :: "r" (look) : "memory");
++}
++// Gives the timer back to the kernel's deadline. True when that is still to come.
++static bool lookOver (unsigned cpu)
++{
++  const uint64_t at = gLook[cpu].held;
++  if (at == 0) { return false; }
++  gLook[cpu].held = 0;
++  __asm__ volatile ("msr cntv_cval_el0, %0\n\tisb" :: "r" (at) : "memory");
++  return at > counter ();
++}
++// From ml_set_decrementer (a14-timer-set.patch): the kernel has set this core's timer.
++extern "C" void armcpu_timer_set (uint32_t cpu)
++{
++  if (cpu >= kArmCpuSlots) { return; }
++  gLook[cpu].held = 0;
++  lookSoon (cpu);
++}
++extern "C" uint64_t armcpu_early_looks (void)
++{
++  uint64_t sum = 0;
++  for (const ArmCpuLook &look : gLook) { sum += look.looks; }
++  return sum;
++}
++
+ // The kernel's idle callback: called with interrupts masked right before a core's WFI and right after
+ // it. An idle period that follows one with no interrupt taken in between means the earlier WFI returned without an interrupt for
+ // this core. The idle timeout is left alone.
+@@ -862,6 +906,7 @@
+   const struct armcpu_power_board *power = __atomic_load_n (&gPowerBoard, __ATOMIC_ACQUIRE);
+   const uint64_t now = counter ();
+   if (enter) {
++    (void) lookOver (static_cast<ArmCpu *> (cpu)->logicalId);
+     if (core.wakeOpen != 0) { core.wakeOpen = 0; core.wokenBy[3] = core.wokenBy[3] + 1; }
+     core.idleSince = now;
+     // The kernel has set its timer. A deep rest happens in here, and the WFI after it finds the interrupt that ended it.
+@@ -893,13 +938,15 @@
+       if (drained > 128) { armcpu_irq_long_drains = armcpu_irq_long_drains + 1; }
+       if (drained > armcpu_irq_drain_most) { armcpu_irq_drain_most = drained; }
+       const struct armcpu_power_board *power = __atomic_load_n (&gPowerBoard, __ATOMIC_ACQUIRE);
+-      if (power != nullptr) { power->work (logicalId); }
++      if (power != nullptr) { power->work (logicalId); lookSoon (logicalId); }
+       break;
+     }
+     // Only an interrupt that never stops coming (a level line nobody clears) is a fault: a million in one drain.
+     ++drained;
+     if(diagnosePower && drained>1000000)panic("ArmCpu: IRQ drain exceeds 1000000 id=%llx timer=%llu IPI=%llu",id,armcpu_timer_interrupts,armcpu_ipi_interrupts);
+-    if ((id & 0xffffff) == 27) {
++    if ((id & 0xffffff) == 27 && lookOver (logicalId)) {
++      gLook[logicalId].looks = gLook[logicalId].looks + 1;         // only a look: work() follows below
++    } else if ((id & 0xffffff) == 27) {
+       armcpu_timer_interrupts = armcpu_timer_interrupts + 1;
+       armcpu_core_timer[logicalId] = armcpu_core_timer[logicalId] + 1;
+       timerTaken (core, core.wakeOpen != 0);

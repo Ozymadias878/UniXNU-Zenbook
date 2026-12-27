@@ -3,6 +3,7 @@
 //   g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -I package/yoga-usb tests/a14-heat.cpp -o /tmp/a14-heat && /tmp/a14-heat
 #include "A14Heat.h"
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <initializer_list>
 
@@ -73,11 +74,68 @@ int main() {
         for (int i = 0; i < 50; ++i) assert(h.step(950, 50, true) == 50);          // between the two: stays
         for (int i = 0; i < 30; ++i) h.step(800, 50, true);
         assert(h.percent == 100);
-        assert(h.step(600, 62, true) == 90 && h.step(600, 60, true) == 90);         // the board
-        for (int i = 0; i < 6; ++i) h.step(600, 59, true);
+        for (int b : {50, 55, 58, 59, 58, 59}) assert(h.step(600, b, true, true) == 100);      // the board: nothing below 60
+        assert(h.step(600, 60, true, true) == 92 && h.step(600, 61, true, false) == 92);     // each reading counts once
+        assert(h.step(600, 60, true, true) == 92 && h.step(600, 61, true, true) == 82 && h.step(600, 60, true, true) == 90);
+        assert(h.step(600, 63, true, false) == 80 && h.step(600, 63, true, false) == 70);    // fast from 63
+        for (int i = 0; i < 9; ++i) h.step(600, 70, true, i % 4 == 0);
+        assert(h.percent == 50);
+        assert(h.step(990, 50, true, true) == 90 && h.step(700, 50, true, true) == 90);      // a cool board does not lift the chip's limit
+        for (int i = 0; i < 6; ++i) h.step(600, 50, true);
+        assert(h.percent == 100);
+        assert(h.step(600, 63, true, true) == 90);
+        for (int i = 0; i < 6; ++i) h.step(600, 0, true, i % 4 == 0);               // the EC says nothing any more
         assert(h.percent == 100);
         assert(h.step(850, 0, false) == 90);                                        // no fan: earlier
         assert(h.step(kNoTemperature, 0, true) == 50);
+    }
+    // Ten minutes of full load on many made-up laptops. The rule of a14-usb-42 to 48 swung between all and half of the clock.
+    {
+        struct Old {
+            unsigned percent = 100, calm = 0;
+            unsigned step(int, int board, bool, bool) {
+                if (board >= 62) { calm = 0; if (percent > 50) percent -= 10; }
+                else if (board <= 59) { if (percent < 100 && ++calm >= 6) { calm = 0; percent += 10; } }
+                else calm = 0;
+                return percent;
+            }
+        };
+        struct Result { double peak = 0, mean = 0, swing = 0; };
+        const auto load = [](auto limit, double rise, double tau, double lag, double power) {
+            Result r;
+            double body = 52, sensor = 52, sum = 0, squares = 0;
+            int board = 52;
+            constexpr int kAll = 1200, kFrom = 400;
+            for (int i = 0; i < kAll; ++i) {
+                if (i % 4 == 3) board = int(sensor);
+                const unsigned percent = limit.step(700, board, true, i % 4 == 3);
+                double speed = 1;
+                if (percent < 100) {                    // the speeds the chip really has
+                    double mhz = 710;
+                    for (double m : {806., 998., 1190., 1440., 1670., 1920., 2188., 2611., 2707.}) if (m <= 29.76 * percent) mhz = m;
+                    speed = mhz / 2976;
+                }
+                body += (44 + rise * std::pow(speed, power) - body) * 0.5 / tau;
+                sensor += (body - sensor) * (lag > 0.5 ? 0.5 / lag : 1);
+                if (sensor > r.peak) r.peak = sensor;
+                if (i >= kFrom) { sum += speed; squares += speed * speed; }
+            }
+            r.mean = sum / (kAll - kFrom);
+            r.swing = std::sqrt(std::fmax(0, squares / (kAll - kFrom) - r.mean * r.mean));
+            return r;
+        };
+        double before = 0, now = 0, swungBefore = 0, swings = 0, hottest = 0;
+        unsigned laptops = 0;
+        for (double rise : {20., 24., 30., 40.}) for (double tau : {12., 25., 60.}) for (double lag : {1., 3., 6.}) for (double power : {1.3, 2.2}) {
+            const Result a = load(Old{}, rise, tau, lag, power), b = load(HeatLimit{}, rise, tau, lag, power);
+            assert(b.peak <= a.peak + 0.01);            // never hotter than before
+            assert(b.swing < 0.13);
+            before += a.mean; now += b.mean; swungBefore += a.swing; swings += b.swing; ++laptops;
+            if (b.peak > hottest) hottest = b.peak;
+        }
+        std::printf("full load: speed %.0f%% before, %.0f%% now, swing %.0f%% before, %.0f%% now, hottest board %.1f C\n", 100 * before / laptops,
+                    100 * now / laptops, 100 * swungBefore / laptops, 100 * swings / laptops, hottest);
+        assert(now >= before && swings * 3 < swungBefore);
     }
     {
         Ec ec;

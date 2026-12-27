@@ -1,0 +1,28 @@
+Counts for the log of package/yoga-usb/A14CpuPower.cpp: what ends the cores' rests, and how often each device line interrupts. Goes on top
+of a14-cpu-power.patch.
+
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -1112,6 +1112,22 @@
+   return 0;
+ }
+ 
++// What ended this core's rests (ArmCpuCoreStats::wokenBy), and how many were under 100 us.
++extern "C" uint32_t armcpu_wake_counts (uint32_t cpu, uint32_t out[4])
++{
++  if (cpu >= kArmCpuSlots) { return 0; }
++  for (unsigned i = 0; i < 4; i++) { out[i] = gCore[cpu].wokenBy[i]; }
++  return gCore[cpu].idlePeriods[0];
++}
++// One shared interrupt line per slot and how often it was handled. False after the last one.
++extern "C" bool armcpu_line_count (uint32_t slot, uint32_t *line, uint64_t *count)
++{
++  if (slot >= __atomic_load_n (&gSpiUsed, __ATOMIC_ACQUIRE)) { return false; }
++  *line = gSpi[slot].id;
++  *count = gSpi[slot].count;
++  return true;
++}
++
+ extern "C" void armcpu_power_register (const struct armcpu_power_board *board) { __atomic_store_n (&gPowerBoard, board, __ATOMIC_RELEASE); }
+ 
+ // PSCI_FEATURES of CPU_SUSPEND, and CPU_SUSPEND to a state that keeps everything (bit 30 clear): it comes back here like WFI does, on an

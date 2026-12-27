@@ -69,12 +69,15 @@ int main()
             }
             return pace.now;
         };
-        assert(run(0, 900) == 5 && run(0, 200) == 2);      // idle for a second
-        assert(run(5, 32) == 5);                           // the first look after work came
+        assert(run(0, 400) == 5 && run(0, 200) == 2);      // idle for half a second
+        assert(run(5, 5000) == 2 && run(11, 5000) == 2);   // little work stays there
+        assert(run(12, 32) == 5);                          // the first look after more came
+        assert(run(7, 5000) == 5 && run(4, 1100) == 2);
         assert(run(20, 5000) == 5);
         assert(run(60, 8) == 8);
         assert(run(25, 5000) == 8);                        // the same work at the higher clock
-        assert(run(5, 250) == 8 && run(5, 100) == 5);
+        pace.sinceUs = pace.sumUs = 0;
+        assert(run(5, 250) == 8 && run(5, 100) == 5 && run(5, 700) == 2 && run(100, 32) == 8);
         assert(run(100, 5000) == 8);
         assert(run(100, 8, 905) == 5 && run(100, 1000, 870) == 5 && run(100, 8, 840) == 8);   // too hot, until it has cooled down
         assert(run(100, 8, a14::GpuPace::kHot) == 5);      // no sensor
@@ -83,7 +86,7 @@ int main()
         assert(run(0, 1100) == 2 && run(80, 32) == 8);
         // Nothing above the usual level.
         pace = {1, 3, 3, 3};
-        assert(run(100, 1000) == 3 && run(0, 1100) == 1 && run(1, 32) == 3);
+        assert(run(100, 1000) == 3 && run(0, 1100) == 1 && run(1, 32) == 1 && run(20, 32) == 3);
         // Work that comes in bursts, a job of 2 ms every 16: no going up and down.
         pace = {2, 5, 8, 5};
         uint32_t changes = 0;
@@ -93,6 +96,24 @@ int main()
         }
         printf("light work: %u changes in 8 s\n", changes);
         assert(!changes);
+    }
+    {
+        // A blinking cursor: 1.2 ms of work twice a second. Then ten small pictures a second. Both stay at the low clock.
+        for (const uint32_t every : {500u, 96u}) {
+            a14::GpuPace pace = {2, 5, 8, 5};
+            uint32_t low = 0, all = 0, changes = 0, waited = 0;
+            while (all < 10000000) {
+                const uint32_t us = pace.pauseUs(), before = pace.now;
+                waited += us;
+                const bool work = waited >= every * 1000;
+                if (work) waited = 0;
+                changes += pace.next(work ? 1200 : 0, us, 500) != before;
+                all += us;
+                if (pace.now == 2) low += us;
+            }
+            printf("a job every %u ms: %u%% at the low clock, %u changes\n", every, unsigned(uint64_t(low) * 100 / all), changes);
+            assert(changes == 1 && low > all / 10 * 9);
+        }
     }
     puts("PASS");
 }

@@ -100,7 +100,7 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   `_msgbufp`), not from the screen. Then compare the screen itself: `screendump SCREEN.ppm` in the QEMU monitor, and
   `python3 tests/yoga-picture.py SCREEN.ppm RIGHT DOWN`, with the two numbers of the line `Yoga swap test: moved N times, now by RIGHT,DOWN`. Add `a14-shift=2` to move the picture at every chance instead of about every three minutes. Use this comparison and not a visual check. A build with wrong colors has passed a visual check.
 - **Memory test:** the display test then takes 3 GiB of the RAM disk's pages and gives them back. Expected:
-  `Yoga store test: ... PASS` (the store of the Data disk, with a drive in memory) and `Yoga pool test: pages=786432 bad=0`, and `zones=` does not grow in the `Yoga memory:` lines around it. Start QEMU with
+  `Yoga key test: ... PASS` (the key store answers into pages that nobody has wired), `Yoga store test: ... PASS` (the store of the Data disk, with a drive in memory) and `Yoga pool test: pages=786432 bad=0`, and `zones=` does not grow in the `Yoga memory:` lines around it. Start QEMU with
   `-m 18G` for this, so that it has the A14's high memory bank.
 - **Input test:** in the same copy, change `a14-input=1` to `a14-input=2`. The kernel publishes a test keyboard and mouse and
   sends each a report. Expected: `key=0/0 move=0`, then a chain of A14InputDevice, IOHIDInterface and IOHIDEventDriver for
@@ -125,9 +125,10 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
 - **Temperature test:** in the same copy, add `a14-heat=2`. Expected: `A14 heat test: least=50 gpu=-9999 PASS`. QEMU has neither the sensors nor the fan's controller. Their part has a host test: `tests/a14-heat.cpp`. With
   `a14-heat=3` the emergency shutdown for a chip that is too hot runs 60 s after the start: `A14 heat: TOO HOT`. Without a root volume there is no
   launchd to shut down, so 30 s later `still TOO HOT, power off` and `Yoga power: off` have to follow. QEMU has no SMC and stops there.
-- **Processor speed and rest test:** in the same copy, add `a14-cpu-power=71 a14-sleep-test=5 cpus=1`. The speeds then go nowhere, but every decision
+- **Processor speed and rest test:** in the same copy, add `a14-cpu-power=79 a14-sleep-test=5 cpus=1`. The speeds then go nowhere, but every decision
   is made and counted. The deep rest is real when the `method` of `/psci` in the test copy's device tree is `hvc`: QEMU then answers
-  `CPU_SUSPEND`. Expected: `A14 CPU: PSCI rest features=0, deep rest on`, then lines with rising `changes`, `lowered` and `deep`, `refused=0`, and
+  `CPU_SUSPEND`. Expected: `A14 CPU: PSCI rest features=0, deep rest on`, then lines with rising `changes`, `lowered` and `deep`, `refused=0`, a
+  `woken per s` line for each cluster (one core in QEMU has only `timer`), `early looks` above 0 while it works, and
   the sleep and display tests pass as before. QEMU has no CPUCP. The messages to it and the decisions have a host test:
   `g++ -std=c++20 -I package/yoga-usb tests/a14-cpu-power.cpp -o /tmp/a14-cpu-power && /tmp/a14-cpu-power` (add `-fsanitize=address,undefined`).
 - **Ports test:** in the same copy, add `a14-ports=2` and give QEMU a second controller: `-machine highmem-ecam=off -device qemu-xhci,id=x2

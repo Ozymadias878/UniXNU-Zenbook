@@ -81,6 +81,8 @@ public:
 };
 OSDefineMetaClassAndStructors(A14UsbNub, IOService)
 
+extern "C" { volatile uint32_t a14_usb_looks; }          // how often the timer below ran, for the log of A14CpuPower.cpp
+
 // AppleUSBXHCI::hardwareException: stops the controller, after which macOS's driver resets it and looks at every port again.
 void a14UsbException(AppleUSBXHCI *controller, uint32_t reason);
 
@@ -101,6 +103,7 @@ class A14Xhci final : public AppleUSBXHCI {
     static void look(OSObject *object, IOTimerEventSource *source) {
         auto *self = static_cast<A14Xhci *>(object);
         if (self->isInactive()) return;
+        __atomic_fetch_add(&a14_usb_looks, 1u, __ATOMIC_RELAXED);
         if (__atomic_exchange_n(&self->restart, false, __ATOMIC_ACQ_REL)) a14UsbException(self, 0x40);    // "command failure"
         // Run without halt or suspend. IOKit's power state says nothing here, it stays 0 without IOKit's power management.
         const volatile uint32_t *op = self->registers + (self->registers[0] & 0xff) / 4;

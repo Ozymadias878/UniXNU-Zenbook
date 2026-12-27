@@ -103,9 +103,10 @@ build_esp() {
 
   arm_cpu="$out/tree/drivers/ArmCpu"
   # Each patch changes lines of the one before, so only the last one says whether all are there.
-  if ! git -C "$arm_cpu" apply --reverse --check "$DEVICE/patches/armcpu/a14-cpu-power.patch" 2>/dev/null; then
+  if ! git -C "$arm_cpu" apply --reverse --check "$DEVICE/patches/armcpu/a14-cpu-look.patch" 2>/dev/null; then
     git -C "$arm_cpu" apply "$DEVICE/patches/armcpu/purwa-8-cpu.patch" "$DEVICE/patches/armcpu/a14-platform-sleep.patch" \
-      "$DEVICE/patches/armcpu/a14-cpu-power.patch"
+      "$DEVICE/patches/armcpu/a14-cpu-power.patch" "$DEVICE/patches/armcpu/a14-cpu-counts.patch" \
+      "$DEVICE/patches/armcpu/a14-cpu-look.patch"
   fi
   ./unixnu build kernel --skip-prelink
   ./unixnu build prelink

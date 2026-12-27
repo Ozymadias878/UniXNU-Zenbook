@@ -55,6 +55,7 @@ void a14_keyboard_light_asleep(bool asleep);   // A14Input.cpp
 bool a14_ports_waking(void);                   // A14Ports.cpp
 extern volatile uint64_t a14_asleep_ticks;     // YogaUsbTransport.cpp: its clock stands still in a sleep
 void a14_cpu_power_sleep(bool sleeping);        // A14CpuPower.cpp
+void sheng_wifi_sleep_radio(int sleeping) __attribute__((weak));   // WifiNet.cpp: off, or on again if it was off for a sleep
 }
 
 namespace {
@@ -128,7 +129,9 @@ void setClock(uint64_t seconds) {
 
 // ---- In threads ----
 
+A14_RARE void radio(bool sleeping) { if (sheng_wifi_sleep_radio) sheng_wifi_sleep_radio(sleeping); }
 A14_RARE void save() {
+    radio(true);
     a14_keyboard_light_asleep(true);
     sync_internal();
     if (yoga_data_commit) yoga_data_commit();           // says itself whether everything is on the drive
@@ -149,6 +152,7 @@ A14_RARE void awake(IOPMrootDomain *root) {
           cause ? causeName() : "nothing", s.asleep_ticks * 1000 / counterHz(), s.entries, s.ticks, s.last_reason, s.spurious,
           s.unarmed, s.cpu_off_failures);
     if (!cause) return;
+    radio(false);
     a14_keyboard_light_asleep(false);
     root->claimSystemWakeEvent(root, kWakeEventSource, causeName());
     root->receivePowerNotification(kIOPMClamshellOpened | kAsUserInput);
@@ -174,7 +178,10 @@ A14_RARE IOReturn sleepWake(void *, void *, natural_t message, IOService *, void
         __atomic_store_n(&saveFor, note->powerRef, __ATOMIC_RELEASE);
     }
     // Also when the sleep did not happen.
-    if (message == kIOMessageSystemHasPoweredOn) a14_keyboard_light_asleep(false);
+    if (message == kIOMessageSystemHasPoweredOn) {
+        radio(false);
+        a14_keyboard_light_asleep(false);
+    }
     return kIOReturnSuccess;
 }
 

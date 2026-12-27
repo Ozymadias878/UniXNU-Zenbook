@@ -1,0 +1,78 @@
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -10,6 +10,13 @@
+ #define HAS_CLUSTER 1
+ #define NO_CPU_OVRD 1
+ 
++/*
++ * PSTATE.SSBS. Threads and the kernel run with it set, as on Apple's chips since the M1. Clear, as before, no load may pass an earlier store
++ * whose address is not known yet, and code that writes and soon reads memory runs at a fraction of its speed. The thread switch reads and
++ * sets it only on a chip with ID_AA64PFR1_EL1.SSBS = 2 (gARM_FEAT_SSBS); without, the bit means nothing.
++ */
++#define HAS_ARM_FEAT_SSBS2 1
++
+ #define BCM2837
+ #define ARM_ARCH_TIMER
+ 
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -729,8 +729,13 @@
+ #define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
+ #else
+ #define SCTLR_EIS_DEFAULT         (SCTLR_EIS)
++#if HAS_ARM_FEAT_SSBS2
++/* What PSTATE.SSBS becomes when an exception enters the kernel. */
++#define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
++#else
+ #define SCTLR_DSSBS_DEFAULT       (0)
+ #endif
++#endif
+ 
+ #if ERET_IS_NOT_CONTEXT_SYNCHRONIZING
+ #define SCTLR_EOS_DEFAULT         (0)
+--- a/osfmk/arm64/cswitch.s
++++ b/osfmk/arm64/cswitch.s
+@@ -59,12 +59,12 @@
+ 	mov		x$1, sp
+ 	str		x$1, [$0, SS64_KERNEL_SP]
+ #if HAS_ARM_FEAT_SSBS2
+-#if APPLEVIRTUALPLATFORM
++#if APPLEVIRTUALPLATFORM || defined(BCM2837)
+ 	adrp	x$1, EXT(gARM_FEAT_SSBS)@page
+ 	ldrh	w$1, [x$1, EXT(gARM_FEAT_SSBS)@pageoff]
+ 	cbz		x$1, 1f
+ #endif
+-	mrs		x$1, SSBS
++	mrs		x$1, S3_3_C4_C2_6			// SSBS, which the assembler does not know for this target
+ 	lsr     x$1, x$1, #0 + PSR64_SSBS_SHIFT_64
+ 	strb	w$1, [$0, SS64_KERNEL_SSBS]
+ 1:
+@@ -126,14 +126,14 @@
+ 	ldr		x$1, [$0, SS64_KERNEL_SP]
+ 	mov		sp, x$1
+ #if HAS_ARM_FEAT_SSBS2
+-#if APPLEVIRTUALPLATFORM
++#if APPLEVIRTUALPLATFORM || defined(BCM2837)
+ 	adrp	x$1, EXT(gARM_FEAT_SSBS)@page
+ 	ldrh	w$1, [x$1, EXT(gARM_FEAT_SSBS)@pageoff]
+ 	cbz		x$1, 1f
+ #endif // APPLEVIRTUALPLATFORM
+ 	ldrb	w$1, [$0, SS64_KERNEL_SSBS]
+ 	lsl     x$1, x$1, #0 + PSR64_SSBS_SHIFT_64
+-	msr		SSBS, x$1
++	msr		S3_3_C4_C2_6, x$1
+ 1:
+ #endif // HAS_ARM_FEAT_SSBS2
+ #if HAS_MTE
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -1012,6 +1012,9 @@
+ 	savestate->fp = 0;
+ 	savestate->sp = (uint64_t)kstackptr;
+ 	savestate->pc_was_in_userspace = false;
++#if HAS_ARM_FEAT_SSBS2
++	savestate->ssbs = 1; /* a kernel thread that never enters from user space */
++#endif
+ #if defined(HAS_APPLE_PAC)
+ 	/* Sign the initial kernel stack saved state */
+ 	uint64_t intr = ml_pac_safe_interrupts_disable();

@@ -180,6 +180,78 @@ static void pace() {
     r.go(4, [](uint32_t) { return false; });
 }
 
+// The start of work after a pause, as the kernel sees it: no interrupt comes while a core computes, except the looks that soonUs asks for.
+// Answers how much of the highest speed there was in the first `ms`, in percent. slow: the others of the cluster are not all resting.
+static uint32_t burst(bool early, uint32_t ms, bool others, uint32_t *looks = nullptr) {
+    Run r;
+    r.pace.early = early;
+    r.go(400, [](uint32_t) { return false; });
+    uint64_t done = 0;
+    if (!others) {
+        r.us += 200000;
+        for (auto &x : r.rest) x += 200000;
+        r.pace.now = r.pace.woke(r.us, r.rest);
+    }
+    uint64_t at = r.us + r.pace.soonUs(r.us);
+    const uint32_t top = r.speeds.khz[11];
+    for (uint32_t i = 0; i < ms * 10; ++i) {
+        r.us += 100;
+        for (uint32_t c = 1; c < 4; ++c) r.rest[c] += 100;
+        done += r.speeds.khz[r.pace.now];
+        if (r.pace.early && at && r.us >= at) {
+            if (looks) ++*looks;
+            if (r.pace.due(r.us)) r.pace.now = r.pace.look(r.us, r.rest);
+            const uint32_t next = r.pace.soonUs(r.us);
+            at = next ? r.us + next : 0;
+        }
+    }
+    return uint32_t(done * 100 / (uint64_t(top) * ms * 10));
+}
+
+static void bursts() {
+    uint32_t looks = 0;
+    const uint32_t before = burst(false, 10, false), now = burst(true, 10, false, &looks), others = burst(true, 10, true);
+    printf("first 10 ms after a pause: %u%% of the highest speed without early looks, %u%% with them (%u looks), %u%% beside another core\n",
+           before, now, looks, others);
+    assert(before < 60 && now >= 93 && looks <= 3 && others >= 75);
+    // Small work after each long rest stays at the speed it starts with, and one long piece does not keep the highest one.
+    Run r;
+    r.pace.early = true;
+    for (unsigned i = 0; i < 20; ++i) {
+        r.us += 100000;
+        for (auto &x : r.rest) x += 100000;
+        r.pace.now = r.pace.woke(r.us, r.rest);
+        assert(r.mhz() < 1800 && r.pace.soonUs(r.us) == 500);
+        r.us += 300;                                            // and then all rest again
+    }
+    r.us += 1000; r.pace.now = r.pace.look(r.us, r.rest);
+    r.us += 500; r.pace.now = r.pace.look(r.us, r.rest);
+    assert(r.pace.now == 11 && r.pace.soonUs(r.us) == 0);
+    r.us += 25000;
+    for (auto &x : r.rest) x += 25000;
+    assert(r.speeds.khz[r.pace.woke(r.us, r.rest)] < 1800000);
+    // Pictures at 60 Hz with 6 ms of work each: from the second on the speed waits for the next one.
+    Run p;
+    p.pace.early = true;
+    for (unsigned i = 0; i < 20; ++i) {
+        p.pace.now = p.pace.woke(p.us, p.rest);
+        assert(i < 2 || p.pace.now == 11);
+        for (unsigned k = 0; k < 12; ++k) {
+            p.us += 500;
+            for (uint32_t c = 1; c < 4; ++c) p.rest[c] += 500;
+            if (p.pace.due(p.us)) p.pace.now = p.pace.look(p.us, p.rest);
+        }
+        p.us += 10700;
+        for (auto &x : p.rest) x += 10700;
+    }
+    // The heat limit ends the looks where it ends the speed, and CPUCP's pause counts.
+    p.pace.limit = 1500000;
+    p.pace.now = p.pace.pick();
+    assert(p.mhz() <= 1500 && !p.pace.soonUs(p.us));
+    p.pace.limit = 0; p.pace.leastUs = 3000; p.pace.quick = true; p.pace.looked = p.us;
+    assert(p.pace.soonUs(p.us) == 3000);
+}
+
 static void rest() {
     a14::CoreRest r;
     assert(r.deep(~0ull, 600) && !r.deep(599, 600));
@@ -201,6 +273,7 @@ static void rest() {
 int main() {
     questions();
     pace();
+    bursts();
     rest();
     puts("a14-cpu-power: PASS");
 }

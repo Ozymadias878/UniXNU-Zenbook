@@ -46,30 +46,51 @@ struct FanStory {
     }
 };
 
-// The highest CPU clock, as a share of the top one. The chip protects itself near its own limit; this keeps it from getting there.
-// The limits of Windows (ACPI): 62 degrees on the EC's first sensor, on the board, with half the clock as the least.
+// The highest CPU clock, as a share of the top one, from two limits. The lower one counts.
+// The chip changes its temperature within a second: from 98 degrees fast steps down, and slow ones back up below 92.
+// The board, the EC's first sensor, takes half a minute, and Windows (ACPI, TZ39) keeps it at 62 degrees with half the clock as the least. Fast
+// steps would swing between all and half of the clock there, as in a14-usb-48. So every new reading moves this limit as ACPI's formula does: by
+// how much the board got warmer, and by how far it is from 60. From 63 it goes down as fast as for the chip.
 struct HeatLimit {
     static constexpr unsigned kLeast = 50, kStep = 10;
-    static constexpr int kHot = 980, kCool = 920, kBoardHot = 62, kBoardCool = 59;
+    static constexpr int kHot = 980, kCool = 920;
     static constexpr int kCareful = 850, kCarefulCool = 790;     // while it is not known whether the fan runs
-    unsigned percent = 100, calm = 0;
+    static constexpr int kBoardAim = 60, kBoardHot = 63, kRise = 8, kAway = 2;     // percent for each degree
+    unsigned percent = 100, chip = 100, body = 100, calm = 0, blind = 0;
+    int before = 0;
 
-    // Every half second. board: whole degrees, 0 when unknown.
-    unsigned step(int hottest, int board, bool fanKnown) {
+    static unsigned within(int share) { return share < int(kLeast) ? kLeast : share > 100 ? 100 : unsigned(share); }
+
+    // Every half second. board: whole degrees, 0 when unknown. fresh: it was just read.
+    unsigned step(int hottest, int board, bool fanKnown, bool fresh = false) {
         const int hot = fanKnown ? kHot : kCareful, cool = fanKnown ? kCool : kCarefulCool;
         if (hottest == kNoTemperature) {               // blind: the least heat that still works
             calm = 0;
-            percent = kLeast;
-        } else if (hottest >= hot || board >= kBoardHot) {
+            chip = kLeast;
+        } else if (hottest >= hot) {
             calm = 0;
-            if (percent > kLeast) percent -= kStep;
-        } else if (hottest <= cool && board <= kBoardCool) {
-            if (percent < 100 && ++calm >= 6) {        // three seconds a step on the way back
+            chip = within(int(chip) - int(kStep));
+        } else if (hottest <= cool) {
+            if (chip < 100 && ++calm >= 6) {           // three seconds a step on the way back
                 calm = 0;
-                percent += kStep;
+                chip = within(int(chip) + int(kStep));
             }
         } else calm = 0;
-        return percent;
+
+        if (!board) {
+            before = 0;
+            if (body < 100 && ++blind >= 6) {
+                blind = 0;
+                body = within(int(body) + int(kStep));
+            }
+        } else {
+            blind = 0;
+            if (board >= kBoardHot) body = within(int(body) - int(kStep));
+            else if (fresh && (body < 100 || board >= kBoardAim))
+                body = within(int(body) - (before ? kRise * (board - before) : 0) - kAway * (board - kBoardAim));
+            if (fresh) before = board;
+        }
+        return percent = chip < body ? chip : body;
     }
 };
 

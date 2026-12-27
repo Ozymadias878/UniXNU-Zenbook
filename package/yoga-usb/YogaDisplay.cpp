@@ -156,7 +156,7 @@ void native_legacy_display_late_probe(void) {
     pending = nullptr;
     auto rc = OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
     auto *match = IOService::serviceMatching("IOSurfaceRoot");
-    auto *root = match ? IOService::waitForMatchingService(match, 5000000000ULL) : nullptr;
+    auto *root = match ? IOService::waitForMatchingService(match, 60000000000ULL) : nullptr;
     if (match) match->release();
     PE_Video v = {};
     if (rc || !root || PE_current_console(&v) || !valid(v) ||

@@ -28,6 +28,7 @@ int lx_init_ath11k_pci_init(void);
 void lx_exit_ath11k_pci_exit(void);
 int mhi_init_hook(void);
 void nw_ath11k_sta_statistics(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struct station_info *info);
+bool nw_ath11k_resetting(struct ieee80211_hw *hw);
 extern const struct bus_type mhi_bus_type;
 extern unsigned int ath11k_debug_mask;
 
@@ -208,6 +209,8 @@ unsigned nw_wifi_wait_ms(unsigned maximum)
 {
 	unsigned bounded;
 
+	if (g_hw && nw_ath11k_resetting(g_hw))
+		return min(maximum, 10u);
 	if (nw_mainline_pending() || nw_wifi_control_pending())
 		return 0;
 	bounded = nw_mainline_next_wait_ms(maximum);
@@ -407,12 +410,21 @@ int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b)
 int nw_wifi_step(void)
 {
 	static unsigned last_frames;
-	static u64 next;
+	static u64 next, reset_until;
 	unsigned frames;
 	bool moved;
 
 	nw_wifi_control_poll();
 	lx_pump();
+	/* While crashed firmware starts again, requests wait: a radio switched on now would fail and stay off. */
+	if (g_hw && nw_ath11k_resetting(g_hw)) {
+		if (!reset_until)
+			reset_until = lx_now_ms() + 20000;
+		if (lx_now_ms() < reset_until)
+			return lx_next_wait_ms(10) == 0;
+	} else {
+		reset_until = 0;
+	}
 	nw_mainline_run();
 	if (g_hw && lx_now_ms() >= next) {
 		char link[128];
@@ -427,7 +439,7 @@ int nw_wifi_step(void)
 	return moved || nw_mainline_pending() || nw_wifi_control_pending() || lx_next_wait_ms(1000) == 0;
 }
 
-/* The laptop does not sleep under this port, so the radio's own suspend state is not used. */
+/* The radio is off while the laptop sleeps (sheng_wifi_sleep_radio), so its own suspend state is not used. */
 int nw_wifi_m3_request(int enter) { (void)enter; return -EOPNOTSUPP; }
 int nw_wifi_m3_state(void) { return NW_M3_AWAKE; }
 

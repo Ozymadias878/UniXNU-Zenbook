@@ -8,6 +8,9 @@
 #include "YogaDataStore.h"
 
 extern "C" void yoga_memory_report(bool zones);
+extern "C" kmod_info_t g_kernel_kmod_info;
+extern "C" void yoga_events_init(void) __asm__("__GLOBAL__sub_I_YogaKeyEvents.cpp");
+extern "C" IOService *yoga_keyevents_allocate(void);
 
 namespace {
 // 3 GiB of the RAM disk's pages. They used to come from the kernel's zones, which panic at about 2 GiB.
@@ -149,12 +152,20 @@ OSObject *yoga_test_surface(IOService *root, uint32_t w, uint32_t h, bool plain)
 }
 
 // The key store's answer to loginwindow about the password delay (selector 31), as IOKit passes it when the caller's room is more than 4096
-// bytes: a descriptor of pages that nobody has wired. a14-usb-47 wrote to it as it was, and that panics.
+// bytes: a descriptor of pages that nobody has wired. a14-usb-47 wrote to it as it was, and that panics. The key store starts with the
+// Data disk, which this test does not have, so it gets one of its own.
 void yoga_key_test() {
     constexpr uint32_t room = 16384;
-    OSDictionary *match = IOService::serviceMatching("AppleKeyStore");
-    IOService *store = match ? IOService::waitForMatchingService(match, 1000000000ULL) : nullptr;
-    if (match) match->release();
+    const OSSymbol *name = OSSymbol::withCString("AppleKeyStore");
+    bool known = name && OSMetaClass::getMetaClassWithName(name);
+    if (name && !known)
+        if (void *classes = OSMetaClass::preModLoad(g_kernel_kmod_info.name)) {
+            yoga_events_init();
+            known = OSMetaClass::postModLoad(classes) == kOSReturnSuccess;
+        }
+    if (name) name->release();
+    IOService *store = known ? yoga_keyevents_allocate() : nullptr;
+    if (store && (!store->init(static_cast<OSDictionary *>(nullptr)) || !store->attach(started) || !store->start(started))) OSSafeReleaseNULL(store);
     IOUserClient *client = nullptr;
     auto *bytes = static_cast<uint8_t *>(IOMallocZeroData(room));
     auto *out = bytes ? IOMemoryDescriptor::withAddressRange(mach_vm_address_t(bytes), room, kIODirectionIn, kernel_task) : nullptr;

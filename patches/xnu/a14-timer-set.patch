@@ -1,0 +1,12 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2838,6 +2838,9 @@
+ 	} else {
+ 		__builtin_arm_wsr64(KERNEL_CNTV_TVAL_EL0, counter_value);
+ 	}
++	/* ArmCpu may look at this core before that (a14-cpu-look.patch). */
++	extern void armcpu_timer_set(uint32_t cpu);
++	armcpu_timer_set((uint32_t)cdp->cpu_number);
+ }
+ 
+ /**

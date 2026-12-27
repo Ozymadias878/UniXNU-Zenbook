@@ -9,23 +9,27 @@ namespace a14 {
 // Which level to run at, from how busy the GPU was since the last look.
 struct GpuPace {
     static constexpr uint32_t kMuch = 30, kLittle = 12;            // percent
-    static constexpr uint32_t kCalmUs = 300000, kIdleUs = 1000000;
+    // Light work of half a second in all, such as a blinking cursor, is done at the low clock. A look with kLittle there ends that.
+    static constexpr uint32_t kCalmUs = 300000, kLight = 6, kLightUs = 500000;
     static constexpr int kHot = 900, kCool = 850;                  // tenths of a degree; Linux slows down at 95 degrees
     static constexpr int kVeryHot = 980, kLessHot = 920;
     uint32_t low, usual, top;   // levels
     uint32_t now;
-    uint32_t calmUs = 0, idleUs = 0;
+    uint32_t calmUs = 0, sinceUs = 0, sumUs = 0;    // sum: busy in the half second that began `since` ago
     bool hot = false, veryHot = false;
 
     uint32_t next(uint32_t busyUs, uint32_t us, int temperature) {
         hot = temperature >= (hot ? kCool : kHot);
         veryHot = temperature >= (veryHot ? kLessHot : kVeryHot);
         const uint32_t percent = us ? uint32_t(uint64_t(busyUs) * 100 / us) : 0;
-        idleUs = busyUs ? 0 : idleUs + us;
+        sinceUs += us;
+        sumUs += busyUs;
+        const bool full = sinceUs >= kLightUs, light = full && uint64_t(sumUs) * 100 < uint64_t(sinceUs) * kLight;
+        if (full) sinceUs = sumUs = 0;
         calmUs = percent < kLittle ? calmUs + us : 0;
         if (percent >= kMuch) now = top;
-        else if (idleUs >= kIdleUs) now = low;
-        else if ((busyUs && now == low) || (now == top && calmUs >= kCalmUs)) now = usual;
+        else if (light) now = low;
+        else if ((percent >= kLittle && now == low) || (now == top && calmUs >= kCalmUs)) now = usual;
         if (hot && now == top) now = usual;
         if (veryHot) now = low;
         return now;

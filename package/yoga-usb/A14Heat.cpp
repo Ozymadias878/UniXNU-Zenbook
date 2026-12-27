@@ -148,7 +148,8 @@ A14_RARE void watch(void *, wait_result_t) {
     bool ready = false, looked = false, knew = false;
     unsigned percent = 100;
     int most = a14::kNoTemperature;
-    uint32_t failed = 0;
+    uint32_t failed = 0, slowed = 0, said = 0;
+    unsigned least = 100;
     for (uint32_t turn = 0;; ++turn) {
         int cpu, gpu;
         const int now = hottest(&cpu, &gpu);
@@ -184,18 +185,22 @@ A14_RARE void watch(void *, wait_result_t) {
             IOLog("A14 heat: fan %s, bus=%u failed=%u kept=%u of %u rpm=%u status=%x faults=%u\n", known ? "follows" : "NOT known",
                   unsigned(ready), failed, fan.told, story.tell(), fan.rpm, bus.lastStatus, faults);
         knew = known;
-        const unsigned next = limit.step(now, known ? fan.boardTemperature() : 0, known);
+        const unsigned next = limit.step(now, known ? fan.boardTemperature() : 0, known, turn % 4 == 3);
+        if (next < 100) ++slowed;
+        if (next < least) least = next;
         if (next != percent) {
-            const bool first = next < percent && percent == 100;
+            const bool first = next < percent && percent == 100 && ++said <= 20;
             limitClock(percent = next);
             if (first)
                 IOLog("A14 heat: hot, CPU %d GPU %d board %d, slower%s\n", cpu, gpu, fan.boardTemperature(),
                       clockless ? " (no clock control)" : "");
         }
         if (turn % 120 == 119) {
-            IOLog("A14 heat: CPU %d GPU %d most %d, told %u C, fan %u rpm, board %u/%u/%u, clock %u%%, failed=%u, asleep told=%u missed=%u\n",
-                  cpu, gpu, most, fan.told, fan.rpm, fan.board[0], fan.board[1], fan.board[2], percent, failed, asleepTold, asleepMissed);
+            IOLog("A14 heat: CPU %d GPU %d most %d, told %u C, fan %u rpm, board %u/%u/%u, clock %u%%, slowed %u s to %u%%, failed=%u, asleep told=%u missed=%u\n",
+                  cpu, gpu, most, fan.told, fan.rpm, fan.board[0], fan.board[1], fan.board[2], percent, slowed / 2, least, failed, asleepTold, asleepMissed);
             most = a14::kNoTemperature;
+            slowed = 0;
+            least = 100;
         }
         IOSleep(500);
     }

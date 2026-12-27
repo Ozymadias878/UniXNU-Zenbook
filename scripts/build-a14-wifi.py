@@ -121,6 +121,30 @@ def prepare(module):
          '\t\tar->state_11d = ATH11K_11D_IDLE;\n\t}\n'
          '\tar->channel_update_until = 0;\n\n'
          '\tINIT_LIST_HEAD(&local_update_list);\n')])
+    # A restart after the firmware crashed. Linux tells mac80211 first and lets its thread and the reset wait for each other. One thread runs
+    # everything here and starts no such work while a mutex is held, so both waits ran out, the restart failed, and the queues that carry
+    # the frames of a join stayed stopped for good. Tell mac80211 once the new firmware runs, and let every start open the queues.
+    core = (tree / 'core.c').read_text()
+    start = core.index('\treinit_completion(&ab->reconfigure_complete);\n\tath11k_core_post_reconfigure_recovery(ab);\n')
+    end = core.index('\tath11k_hif_irq_disable(ab);\n\tath11k_hif_ce_irq_disable(ab);\n\n\tath11k_hif_power_down(ab, false);\n', start)
+    (tree / 'core.c').write_text(core[:start] + '\tath11k_core_post_reconfigure_recovery(ab);\n\n' + core[end:])
+    edit(tree / 'core.c', [
+        ('\tab->is_reset = true;\n',
+         '\tab->is_reset = true;\n\treinit_completion(&ab->reconfigure_complete);\n'
+         '\tset_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);\n\tset_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);\n'),
+        ('\t\t\tieee80211_restart_hw(ar->hw);\n', '\t\t\tif (!ab->is_reset)\n\t\t\t\tieee80211_restart_hw(ar->hw);\n'),
+        ('\tif (ab->is_reset)\n\t\tcomplete_all(&ab->reconfigure_complete);\n',
+         '\tif (ab->is_reset) {\n\t\tcomplete_all(&ab->reconfigure_complete);\n'
+         '\t\tfor (int i = 0; i < ab->num_radios; i++) {\n\t\t\tstruct ath11k *ar = ab->pdevs[i].ar;\n\n'
+         '\t\t\tif (ar && ar->state == ATH11K_STATE_RESTARTING)\n\t\t\t\tieee80211_restart_hw(ar->hw);\n\t\t}\n\t}\n')],
+        '\n/* From the crash of the firmware until the new one is set up. */\nbool nw_ath11k_resetting(struct ieee80211_hw *hw)\n'
+        '{\n\tstruct ath11k_base *ab = ((struct ath11k *)hw->priv)->ab;\n\n'
+        '\treturn ab->is_reset && !completion_done(&ab->reconfigure_complete);\n}\n')
+    edit(tree / 'mac.c', [('\tmutex_unlock(&ar->conf_mutex);\n\n\trcu_assign_pointer(ab->pdevs_active[ar->pdev_idx],\n\t\t\t   &ab->pdevs[ar->pdev_idx]);\n\n\treturn 0;\n',
+                           '\tif (ar->state == ATH11K_STATE_ON) {\n\t\tif (ab->is_reset) {\n\t\t\tab->is_reset = false;\n'
+                           '\t\t\tatomic_dec(&ab->reset_count);\n\t\t\tatomic_set(&ab->fail_cont_count, 0);\n\t\t\tcomplete(&ab->reset_complete);\n\t\t}\n'
+                           '\t\tieee80211_wake_queues(ar->hw);\n\t}\n'
+                           '\tmutex_unlock(&ar->conf_mutex);\n\n\trcu_assign_pointer(ab->pdevs_active[ar->pdev_idx],\n\t\t\t   &ab->pdevs[ar->pdev_idx]);\n\n\treturn 0;\n')])
     # The chip's start, with a report of what it says and with the image written out of the caches (nw_wifi11.c).
     edit(tree / 'mhi.c', [('\tret = mhi_sync_power_up(ab_pci->mhi_ctrl);\n', '\tret = nw_mhi_start(ab_pci->mhi_ctrl);\n'),
                           ('mhi_ctrl->write_reg = ath11k_mhi_op_write_reg;', 'mhi_ctrl->write_reg = nw_mhi_write_reg;')])
