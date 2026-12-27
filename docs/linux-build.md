@@ -136,6 +136,8 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
 - **USB wake test:** the ports test and the sleep test together: `a14-ports=2 a14-sleep-test=120 cpus=1` and the second controller. After `A14 sleep:
   saved, going to sleep`, wait five seconds and move the mouse in QEMU's monitor: `mouse_move 20 20`. Expected: nothing before the move, then
   `awake by A14 USB`, `remote wake`, and the same devices as before, with no `terminateDevice` and no `host controller error while halting` between.
+  About 0.2 s after the wake the USB stick logs `kUSBHostReturnPipeStalled, resetting...` and is then dropped and found again (`reset API call`). That is the emulator:
+  macOS asks a stick for the status of an endpoint after each wake, and QEMU 8.2's `usb-storage` does not know that request. Real sticks have to.
 - **Battery test:** in the same copy, add `a14-battery=2`. The kernel then has a simulated battery, looks for it as powerd does and listens to
   its changes. Expected: two `A14 battery:` lines and `A14 battery test: found=1 told=1 PASS`. The messages have a host test:
   `g++ -std=c++20 -I package/yoga-usb tests/a14-battery.cpp -o /tmp/a14-battery && /tmp/a14-battery`.

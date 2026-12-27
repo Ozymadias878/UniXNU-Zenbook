@@ -24,27 +24,27 @@ Other Zenbook A14 models have a different SoC, touchpad or Wi-Fi chip and are no
 
 ## Status
 
-Results of the images `a14-usb-38` to `a14-usb-44` from 2026-12-26 and 2026-12-27:
+Results of the images `a14-usb-38` to `a14-usb-45` from 2026-12-26 and 2026-12-27:
 
 | Function | State |
 | --- | --- |
 | Desktop on the GPU, all text sizes, brightness | Works |
 | Keyboard, volume and brightness keys, touchpad | Works |
-| Keyboard backlight | The slider of macOS appears, but the light did not change in the first test. A fix is in the source and not run on the laptop |
+| Keyboard backlight | Works with F4 and the slider of macOS |
 | Wi-Fi, Safari, App Store, 1080p60 video | Works |
 | Speakers, headphones, built-in microphones | Works |
 | Files and settings after a restart | Works |
-| Sleep from the menu and by the lid | Works, but not each time. In `a14-usb-44` the laptop stayed awake |
+| Sleep from the menu and by the lid | Works in most tests. In `a14-usb-44` the laptop stayed awake |
 | Shut Down | Works |
-| USB-A | A wireless mouse works, also after a sleep. Other devices are not tested |
+| USB-A | A wireless mouse works and wakes the laptop. Other devices are not tested |
 | Second USB-C port | A mouse behind a hub works, at USB 2 speed |
 | HDMI | Works with a 2560x1440 screen at 60 Hz. Smaller sizes are offered but not tested. No sound |
 | Internal NVMe, read-only | Disk Utility lists the drive. Reading files is not tested |
-| Bluetooth | Finds devices. A keyboard did not connect. Sound is not tested |
+| Bluetooth | A keyboard works. A mouse and sound are not tested |
 | Battery level | Works |
-| Charging | Not reliable. In a14-usb-44 it worked once, for 51 seconds |
+| Charging | Does not work reliably. It worked once, for 51 s in `a14-usb-44` |
 | Fan control by the measured temperature | Works |
-| Camera | No pictures yet. Stage 1 of 4 works: the sensor answers and its light turns on |
+| Camera | No pictures yet. The sensor answers, its light turns on, and the receiver for the pictures starts |
 | Hardware video decoding | Not implemented |
 | Touch ID and other functions of the Secure Enclave | Not available |
 
@@ -69,7 +69,7 @@ Results of the images `a14-usb-38` to `a14-usb-44` from 2026-12-26 and 2026-12-2
    scripts/package.sh --check
    ```
 
-   Expected: `check done: 180 patches`.
+   Expected: `check done: 181 patches`.
 2. Build the image. On a Mac:
 
    ```sh
