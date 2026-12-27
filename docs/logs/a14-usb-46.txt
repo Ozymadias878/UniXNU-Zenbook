@@ -1,0 +1,257 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Everything else in the log is left out, because a
+full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-46, manifest.json SHA-256 starts with c490c8a69342, macOS 27.3 (26C5035r)
+Source:    commit 1078dce973f6dc6aff01b3ec37b3936539ac42a5. The image was built from the development tree, whose
+           compiled sources equal this commit.
+Run:       2026-12-27, 15 minutes, mouse receiver in USB-A, charger in the second USB-C port, shut down from macOS, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[314272us] memory outside the span: 306960 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi, 64 MB at 0x95800000 for HDMI
+[347158us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[1488195us] A14 audio: link to the sound part up=1 at 20 ms
+[2254415us] A14 battery: at 787 ms left=62648 mWh rate=-702 mW external=0 charging=0
+[2254420us] A14 battery: USB-C rounds=1 last=80000000 failed=0 lost=0 news=4 lines=1 loops=0 resets=0, log answers=1 odd=0 text=8033
+[2254454us] A14 battery: at 787 ms USB-C port 1 connected=0 gives=0 power=0 partner=0 agreed=0 charging=0, raw 0 0
+[2254489us] A14 battery: 99% external=0 charging=0 full=0, 13000 mV -54 mA -1 min, 5396 of 5450 mAh (new 6030), 60 cycles, 3061/100 C, raw 1 2 0
+[2636432us] A14 battery: at 1169 ms USB-C port 2 connected=0 gives=0 power=0 partner=0 agreed=0 charging=0, raw 0 0
+[3042837us] A14 battery: at 1575 ms USB-C port 3 connected=0 gives=0 power=0 partner=0 agreed=0 charging=0, raw 0 0
+[9902072us] A14 heat: critical limits of the firmware 7ff 7ff 7ff, on 0 0 0
+[10025855us] BSD root: disk8s1, major 1, minor 15
+[10105866us] A14 HDMI: mark=0 go=1 screen=1
+[11506538us] A14 audio: speakers offered to macOS=1
+[11637329us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[12970786us] A14 audio: microphones rest, headset=0, run 1, step 10 status=0, 68160 frames in 1447 ms, loudest left=615 right=696 of 32768, gaps=0 dropped=51776
+[17883342us] A14 sleep: on
+[20640050us] A14 battery: at 19172 ms USB-C port 2 connected=1 gives=0 power=5 partner=1 agreed=0 charging=1, raw 202d0204 1
+[21954883us] A14 backlight: level 716 of 2047 ok=1 after 1 requests, events=8 retries=0 faults=0
+[24973333us] A14 input: keyboard try=0 engine=1 fw=00000303 off=0 hid=1 power=1 reset=1/1 map=1 status=08000081 fail=0/0 faults=0
+[24974425us] A14 input: Zenbook Keyboard resource=1 attached=1 started=1
+[24978044us] A14 input: Zenbook Keyboard Light resource=1 attached=1 started=1
+[24978393us] A14 input: Zenbook Keyboard Light Keys resource=1 attached=1 started=1
+[24988949us] A14 input: touchpad try=0 engine=1 fw=00000303 off=0 hid=1 power=1 reset=1/1 map=1 status=08000081 fail=0/0 faults=0
+[25020288us] A14 input: keyboard light command 41 taken=1 answered=0
+[25027432us] A14 input: keyboard light command d0 taken=1 answered=0
+[25033398us] A14 input: keyboard light command ba taken=1 answered=0
+[25033400us] A14 input: keyboard light level=3 wanted=3 sent=1 failed=0 presses=0 alone=0
+[25435647us] A14 heat: before the first word the EC had 75 C, fan 3593 rpm, board 51/45/49 C
+[25437875us] A14 heat: fan follows, bus=1 failed=0 kept=63 of 63 rpm=3593 status=8000081 faults=0
+[25908652us] A14 ports: mark=0 go=1
+[25987598us] A14 ports: USB-A start=0 fast=0 0 id=33313130 version=3139302a cap=1100020 params=4000340 control=101000 general=4
+[25999352us] A14 ports: USB-A driver=1
+[26003075us] A14 ports: USB-C 2 start=0 fast=6 0 id=33313130 version=3139312a cap=1100020 params=2000340 control=101000 general=d
+[26004540us] A14 ports: USB-C 2 driver=1
+[26004575us] A14 ports: USB-A port 2 is 206e1, status=18
+[26004624us] A14 ports: USB-C 2 port 1 is 2a0, status=1
+[26406714us] A14 ports: USB-A port 2 is e0006e1, status=18
+[26406770us] A14 ports: USB-C 2 port 1 is e0002a0, status=18
+[26607062us] A14 ports: USB-A port 2 is e000603, status=18
+[26645349us] A14 battery: at 25178 ms USB-C port 2 connected=0 gives=0 power=0 partner=0 agreed=0 charging=0, raw 0 0
+[27643621us] A14 GPU clock: 48% low, 40% at 825 MHz, 11% at 1107 MHz, changes=12 temperature=572 failed=0 acd=0
+[28212645us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 power=3 e0002a0 e0002a0
+[28612906us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 power=3 e0002a0 e000603 e0002a0 e0002a0
+[33457976us] A14 heat: fan 4053 rpm, told 74, board 55/46/52
+[36038864us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 power=3 e0002a0 e000603 e0002a0 e0002a0
+[36038935us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 power=3 e0002a0 e0002a0
+[38736999us] A14 wifi: 7 Received EE event: MISSION MODE
+[39236472us] A14 bluetooth: mark=0 go=1
+[41156204us] A14 bluetooth: start 0, chip product=13 soc=400c1211 rom=201 patch=38e6 firmware "BTFW.HSP.2.1.0-00660-USB_UART_PATCHZ-6" baud=3000000 sent=163223 received=346 commands=664 timeouts=0
+[41738105us] A14 bluetooth: link: chip: command 2035 failed, status=42
+[41887489us] A14 bluetooth: link: mac: add a device to the list, type=1
+[41888660us] A14 bluetooth: link: opened by plan 0
+[41888665us] A14 bluetooth: link: mac: connect (LE) list=1 own type=0 peer type=0 modes=1 scan=48/48 interval=8-24 latency=0 timeout=72
+[43480011us] A14 heat: fan 5500 rpm, told 71, board 59/48/56
+[47646933us] A14 GPU clock: 0% low, 35% at 825 MHz, 64% at 1107 MHz, changes=20 temperature=607 failed=0 acd=0
+[47889522us] A14 bluetooth: link: mac: stop connecting (LE), device seen 0 times, last kind=0 modes=0/0 strength=0
+[47890300us] A14 bluetooth: link: chip: connected (LE) status=02 handle=0 role=0 peer type=0 interval=0 latency=0 timeout=0; device seen 0 times, last kind=0 modes=0/0 strength=0; answers to scans=0
+[47890844us] A14 bluetooth: link: opened by plan 0
+[47890848us] A14 bluetooth: link: mac: connect (LE) list=1 own type=0 peer type=0 modes=1 scan=480/48 interval=8-24 latency=0 timeout=72
+[54904510us] A14 NVMe: mark=0 go=1, read-only
+[57018700us] A14 NVMe: link step=0 stopped clock=0 state=11 speed=3 lanes=4
+[57329792us] A14 NVMe: controller step=0 refusal=0 version=10400 status=1
+[57329876us] A14 NVMe: ready=1 disk=1 polling=0
+[59517761us] A14 heat: fan 6056 rpm, told 67, board 59/49/57
+[62540927us] A14 battery: at 61073 ms left=62648 mWh rate=-26625 mW external=0 charging=0
+[62540930us] A14 battery: USB-C rounds=20 last=80000900 failed=0 lost=0 news=193 lines=60 loops=59 resets=1, log answers=26 odd=0 text=180429
+[69542540us] A14 heat: fan 5183 rpm, told 67, board 57/48/55
+[69542544us] A14 heat: CPU 675 GPU 584 most 797, told 67 C, fan 5183 rpm, board 57/48/55, clock 100%, failed=0, asleep told=0 missed=0
+[69905149us] A14 camera: mark=0 go=1
+[69905290us] A14 camera: found, light=241/0 reset=801/0 gcc=80000000/80000000 supplies=1
+[69905291us] A14 camera: next: the camera's voltage (MXC, low)
+[70208437us] A14 camera: voltage mxc.lvl address=300a0 at least 64: level 2 (64) sent=1
+[70229449us] A14 camera: next: the camera's clocks and power domain
+[70529710us] A14 camera: clocks: light=241/0 reset=801/0 clock pin=1 domain=f822f800/04070000 ahb=00000001 axi=00000001 cci=00000001 mclk=80000000 sources=0/0/0/0
+[70529713us] A14 camera: clocks failed at=0 rung=0 asked=1 gcc=00000001/00000001
+[70529714us] A14 camera: next: the control bus
+[70830765us] A14 camera: bus version=10070000 started=1
+[70830767us] A14 camera: next: the sensor's power, with the light
+[71139228us] A14 camera: supply ldom3 1800 mV address=40b00
+[71146038us] A14 camera: supply ldob7 2800 mV address=41800
+[71155936us] A14 camera: sensor on: light=200/3 reset=1a00/3 clock pin=1c4 domain=f822f800/04070000 ahb=00000001 axi=00000001 cci=00000001 mclk=00000001 sources=0/0/0/0
+[71155938us] A14 camera: sensor power failed at=0
+[71158172us] A14 camera: sensor id=5602 error=0 events=00001000 answered=1 (an OV02C10 says 5602)
+[71158225us] A14 camera: next: the receiver's supplies
+[71159237us] A14 bluetooth: mark cleared=0
+[71464876us] A14 camera: supply ldoc2 880 mV address=42700
+[71471483us] A14 camera: supply ldoc1 1200 mV address=41b00
+[71477119us] A14 camera: next: the picture path's PLLs, clocks and power domain
+[71778382us] A14 camera: picture clocks failed at=0 supplied=1 pll0=e0000005/1/00008407 pll3=e0000005/1/00000407 domain=f822f800/04070000 gcc=00200001/00200001
+[71778401us] A14 camera: picture clocks 1 0 1 1 1 1 1 1 1 1 sources 300 20e 107 302 107 600
+[71778403us] A14 camera: next: the receiver, the decoder and the writer
+[72084285us] A14 camera: receiver=40010000 decoder=30000000 wrapper=00000001 writer=30000002
+[72084288us] A14 camera: next: the picture path, off
+[72387232us] A14 camera: supply ldoc1 off address=41b00
+[79570098us] A14 heat: fan 4823 rpm, told 69, board 57/48/55
+[82650259us] A14 wifi: 6 wlan0: associated
+[84904791us] A14 CPU: speeds: mark=0 go=1
+[84906865us] A14 CPU: cluster 0: result=0 flags=6a000000 speeds=12 dropped=0 rest=0 us, word=18830154 bell=0 0 0
+[84906868us] A14 CPU: cluster 0 MHz: 710=0 806=1 998=2 1190=3 1440=4 1670=5 1920=6 2188=7 2611=8 2707=9 2976=a 3244=b
+[84909368us] A14 CPU: cluster 1: result=0 flags=6a000000 speeds=13 dropped=2 rest=0 us, word=1883015c bell=0 0 0
+[84909370us] A14 CPU: cluster 1 MHz: 710=0 806=1 998=2 1190=3 1440=4 1670=5 1920=6 2188=7 2611=8 2707=9 2976=a 3244=d 3417=e
+[84909397us] A14 CPU: cluster 0: 110 s, resting 0% (deep 0%), clock 3244 MHz, 0% lowest 100% highest, now 3244, changes=0 lowered=0 refused=0 limit=0, rests=0 deep=0
+[84909400us] A14 CPU: cluster 1: 110 s, resting 0% (deep 0%), clock 3417 MHz, 0% lowest 100% highest, now 3417, changes=0 lowered=0 refused=0 limit=0, rests=0 deep=0
+[87334387us] A14 NVMe: mark cleared=0, reads=28 MB=0 failures=0 interrupts=32 polling=0
+[87334412us] A14 NVMe: disk10, 488386 MB, type=GUID_partition_scheme holds=partitions writable=0
+[87654847us] A14 GPU clock: 6% low, 32% at 825 MHz, 60% at 1107 MHz, changes=34 temperature=623 failed=0 acd=0
+[88755549us] A14 wifi: stage=4 scans=5 networks=28 beacons=0 frames=+725 interrupts=+1740 vectors=01ec407f cpu-ms=45 memory=47801984/47801984 failures=0 helper=2/1
+[94909420us] A14 CPU: cluster 0: 10 s, resting 58% (deep 0%), clock 2970 MHz, 5% lowest 85% highest, now 3244, changes=323 lowered=131 refused=0 limit=0, rests=198103 deep=0
+[94909424us] A14 CPU: cluster 1: 10 s, resting 71% (deep 0%), clock 2425 MHz, 22% lowest 57% highest, now 710, changes=447 lowered=168 refused=0 limit=0, rests=60319 deep=0
+[94911755us] A14 CPU: deep rest: mark=0 go=1
+[94911757us] A14 CPU: PSCI rest features=3, deep rest on
+[122921057us] A14 battery: at 121453 ms left=62359 mWh rate=-18395 mW external=0 charging=0
+[122921060us] A14 battery: USB-C rounds=40 last=80000904 failed=0 lost=0 news=369 lines=118 loops=117 resets=1, log answers=26 odd=0 text=180429
+[124912773us] A14 CPU: cluster 0: 30 s, resting 69% (deep 17%), clock 3003 MHz, 3% lowest 86% highest, now 3244, changes=1126 lowered=440 refused=0 limit=0, rests=539073 deep=11039
+[124912777us] A14 CPU: cluster 1: 30 s, resting 94% (deep 53%), clock 1442 MHz, 53% lowest 19% highest, now 710, changes=1744 lowered=610 refused=0 limit=0, rests=94931 deep=4042
+[125687241us] A14 heat: fan 4295 rpm, told 61, board 52/46/51
+[127663030us] A14 GPU clock: 0% low, 86% at 825 MHz, 13% at 1107 MHz, changes=35 temperature=528 failed=0 acd=0
+[129688976us] A14 battery: 98% external=0 charging=0 full=0, 12767 mV -1394 mA 229 min, 5369 of 5450 mAh (new 6030), 60 cycles, 3067/100 C, raw 1 2 0
+[129698027us] A14 heat: CPU 572 GPU 528 most 785, told 61 C, fan 3985 rpm, board 52/46/51, clock 100%, failed=0, asleep told=0 missed=0
+[131663373us] A14 GPU clock: 0% low, 48% at 825 MHz, 51% at 1107 MHz, changes=6 temperature=548 failed=0 acd=0
+[135714978us] A14 heat: fan 3782 rpm, told 60, board 52/46/51
+[135862400us] A14 bluetooth: link: chip: the wanted device is near, kind=15 modes=1/0 strength=-47
+[135863490us] A14 bluetooth: link: searches paused for the new link, classic=0 LE=1
+[135863495us] A14 bluetooth: link: chip: connected (LE) status=00 handle=1 role=0 peer type=1 interval=24 latency=0 timeout=72; device seen 1 times, last kind=15 modes=1/0 strength=-47; answers to scans=0
+[135864338us] A14 bluetooth: link: mac: take a device off the list
+[135870212us] A14 bluetooth: link: mac: encrypt (LE)
+[136090276us] A14 bluetooth: link: chip: encryption status=00 handle=1 on=1
+[136180524us] A14 bluetooth: link: chip: packet length send=27 receive=27
+[136240943us] A14 bluetooth: link: chip: the device's features status=00 handle=1 long packets=1 2M=1
+[136241551us] A14 bluetooth: link: mac: messages of up to 527 bytes
+[136330271us] A14 bluetooth: link: device: messages of up to 23 bytes
+[137292000us] A14 bluetooth: link: mac: change 1 to interval=12-12 latency=22 timeout=200
+[137590394us] A14 bluetooth: link: chip: 1 changed status=00 interval=12 latency=22 timeout=200
+[145230117us] A14 audio: sound runs, headphones=0, run 1, step 10 status=0, left=2f 0 right=2f 0 bus=20406, pieces=0 of 0 gaps=0 dropped=0 level=-60 bus starts=1
+[147666961us] A14 GPU clock: 26% low, 29% at 825 MHz, 44% at 1107 MHz, changes=13 temperature=540 failed=0 acd=0
+[147762736us] A14 heat: keyboard light power=240 taken, sent=1 failed=0 status=8000081
+[147802772us] A14 heat: keyboard light power=226 taken, sent=2 failed=0 status=8000081
+[147830902us] A14 heat: keyboard light power=212 taken, sent=3 failed=0 status=8000081
+[147850858us] A14 input: keyboard light command 41 taken=1 answered=0
+[147857971us] A14 input: keyboard light command d0 taken=1 answered=0
+[147859303us] A14 heat: keyboard light power=198 taken, sent=4 failed=0 status=8000081
+[147864052us] A14 input: keyboard light command ba taken=1 answered=0
+[147864055us] A14 input: keyboard light level=2 wanted=2 sent=2 failed=0 presses=1 alone=0
+[159831099us] A14 battery: at 158363 ms USB-C port 2 connected=1 gives=0 power=5 partner=1 agreed=0 charging=1, raw 202d0204 1
+[166039084us] A14 heat: fan 4510 rpm, told 72, board 56/48/54
+[166134392us] A14 input: keyboard light level=3 wanted=3 sent=38 failed=0 presses=4 alone=0
+[166219227us] A14 input: keyboard light level=3 wanted=3 sent=39 failed=0 presses=4 alone=0
+[167670252us] A14 GPU clock: 0% low, 6% at 825 MHz, 93% at 1107 MHz, changes=3 temperature=615 failed=0 acd=0
+[168932838us] A14 battery: at 167465 ms USB-C port 2 connected=0 gives=0 power=0 partner=0 agreed=0 charging=0, raw 0 0
+[184917950us] A14 CPU: cluster 0: 60 s, resting 59% (deep 7%), clock 3080 MHz, 2% lowest 89% highest, now 3244, changes=2324 lowered=857 refused=0 limit=0, rests=1285169 deep=19784
+[184917954us] A14 CPU: cluster 1: 60 s, resting 74% (deep 21%), clock 2701 MHz, 16% lowest 67% highest, now 3417, changes=3720 lowered=1304 refused=0 limit=0, rests=357692 deep=9805
+[187674593us] A14 GPU clock: 0% low, 35% at 825 MHz, 63% at 1107 MHz, changes=12 temperature=639 failed=0 acd=0
+[189951303us] A14 battery: at 188483 ms left=61939 mWh rate=-26961 mW external=0 charging=0
+[189951307us] A14 battery: USB-C rounds=62 last=80000904 failed=0 lost=0 news=573 lines=183 loops=182 resets=1, log answers=42 odd=0 text=220704
+[190099782us] A14 heat: CPU 754 GPU 647 most 754, told 76 C, fan 5246 rpm, board 59/49/56, clock 100%, failed=0, asleep told=0 missed=0
+[228241351us] A14 battery: 97% external=0 charging=0 full=0, 12568 mV -1956 mA 170 min, 5314 of 5450 mAh (new 6030), 60 cycles, 3071/100 C, raw 1 2 0
+[244918080us] A14 CPU: cluster 0: 60 s, resting 57% (deep 7%), clock 3059 MHz, 2% lowest 87% highest, now 3244, changes=3778 lowered=1395 refused=0 limit=0, rests=2064419 deep=27296
+[244918085us] A14 CPU: cluster 1: 60 s, resting 71% (deep 21%), clock 2651 MHz, 18% lowest 63% highest, now 710, changes=6246 lowered=2241 refused=0 limit=0, rests=594729 deep=17236
+[250259183us] A14 heat: CPU 616 GPU 564 most 785, told 65 C, fan 4707 rpm, board 56/48/54, clock 100%, failed=0, asleep told=0 missed=0
+[258435301us] A14 battery: at 256967 ms left=61530 mWh rate=-20875 mW external=0 charging=0
+[258435304us] A14 battery: USB-C rounds=84 last=80000904 failed=0 lost=0 news=771 lines=249 loops=248 resets=1, log answers=42 odd=0 text=220704
+[287679714us] A14 GPU clock: 5% low, 40% at 825 MHz, 54% at 1107 MHz, changes=59 temperature=509 failed=0 acd=0
+[291152375us] A14 battery: 97% external=1 charging=1 full=0, 12809 mV 1158 mA -1 min, 5288 of 5450 mAh (new 6030), 60 cycles, 3071/100 C, raw 2 5 2
+[304918119us] A14 CPU: cluster 0: 60 s, resting 73% (deep 12%), clock 2672 MHz, 5% lowest 61% highest, now 2188, changes=7633 lowered=2837 refused=0 limit=0, rests=3121065 deep=38778
+[304918124us] A14 CPU: cluster 1: 60 s, resting 91% (deep 37%), clock 1629 MHz, 44% lowest 21% highest, now 710, changes=9277 lowered=3294 refused=0 limit=0, rests=735306 deep=23448
+[310414242us] A14 heat: CPU 558 GPU 521 most 702, told 57 C, fan 3489 rpm, board 50/46/50, clock 100%, failed=0, asleep told=0 missed=0
+[321274206us] A14 battery: at 319806 ms left=61482 mWh rate=11004 mW external=1 charging=1
+[321274210us] A14 battery: USB-C rounds=90 last=80000900 failed=0 lost=0 news=822 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[350202090us] A14 audio: sound runs, headphones=0, run 2, step 10 status=0, left=2f 0 right=2f 0 bus=20406, pieces=167 of 167 gaps=1 dropped=0 level=0 bus starts=1
+[364918184us] A14 CPU: cluster 0: 60 s, resting 85% (deep 18%), clock 1887 MHz, 14% lowest 17% highest, now 2188, changes=15949 lowered=6146 refused=0 limit=0, rests=3751037 deep=55347
+[364918190us] A14 CPU: cluster 1: 60 s, resting 97% (deep 50%), clock 1217 MHz, 51% lowest 2% highest, now 1920, changes=12407 lowered=4371 refused=0 limit=0, rests=803808 deep=29282
+[370569779us] A14 heat: CPU 514 GPU 501 most 601, told 52 C, fan 3494 rpm, board 49/45/49, clock 100%, failed=0, asleep told=0 missed=0
+[381780959us] A14 battery: at 380313 ms left=61638 mWh rate=10795 mW external=1 charging=1
+[381780972us] A14 battery: USB-C rounds=92 last=80000900 failed=0 lost=0 news=836 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[387683650us] A14 GPU clock: 0% low, 25% at 825 MHz, 74% at 1107 MHz, changes=25 temperature=528 failed=0 acd=0
+[398816544us] A14 bluetooth: link: chip: disconnected 1 status=00 reason=13; asked mac=60 device=0, sent by itself=9, last question=0a answered=1
+[398821848us] A14 bluetooth: link: mac: add a device to the list, type=1
+[398824013us] A14 bluetooth: link: opened by plan 0
+[398824018us] A14 bluetooth: link: mac: connect (LE) list=1 own type=0 peer type=0 modes=1 scan=48/48 interval=8-24 latency=0 timeout=72
+[404824314us] A14 bluetooth: link: mac: stop connecting (LE), device seen 0 times, last kind=15 modes=1/0 strength=-47
+[404824935us] A14 bluetooth: link: chip: connected (LE) status=02 handle=0 role=0 peer type=0 interval=0 latency=0 timeout=0; device seen 0 times, last kind=15 modes=1/0 strength=-47; answers to scans=0
+[404825296us] A14 bluetooth: link: opened by plan 0
+[404825300us] A14 bluetooth: link: mac: connect (LE) list=1 own type=0 peer type=0 modes=1 scan=480/48 interval=8-24 latency=0 timeout=72
+[411885120us] A14 battery: 98% external=1 charging=1 full=0, 13201 mV 787 mA 8 min, 5315 of 5450 mAh (new 6030), 60 cycles, 3067/100 C, raw 2 5 2
+[424918334us] A14 CPU: cluster 0: 60 s, resting 83% (deep 22%), clock 2155 MHz, 15% lowest 29% highest, now 2188, changes=23270 lowered=9143 refused=0 limit=0, rests=4274278 deep=73559
+[424918339us] A14 CPU: cluster 1: 60 s, resting 94% (deep 55%), clock 1374 MHz, 49% lowest 11% highest, now 710, changes=15235 lowered=5374 refused=0 limit=0, rests=876599 deep=35250
+[430734285us] A14 heat: CPU 479 GPU 509 most 616, told 51 C, fan 3307 rpm, board 48/44/48, clock 100%, failed=0, asleep told=0 missed=0
+[442296012us] A14 battery: at 440828 ms left=61794 mWh rate=10192 mW external=1 charging=1
+[442296020us] A14 battery: USB-C rounds=94 last=80000900 failed=0 lost=0 news=849 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[484919357us] A14 CPU: cluster 0: 60 s, resting 91% (deep 28%), clock 1443 MHz, 20% lowest 2% highest, now 2188, changes=36060 lowered=14599 refused=0 limit=0, rests=4736583 deep=95802
+[484919363us] A14 CPU: cluster 1: 60 s, resting 99% (deep 76%), clock 960 MHz, 61% lowest 0% highest, now 2188, changes=16901 lowered=5913 refused=0 limit=0, rests=898011 deep=38534
+[487687396us] A14 GPU clock: 0% low, 16% at 825 MHz, 83% at 1107 MHz, changes=10 temperature=505 failed=0 acd=0
+[490875205us] A14 heat: CPU 554 GPU 485 most 561, told 55 C, fan 3317 rpm, board 47/44/47, clock 100%, failed=0, asleep told=0 missed=0
+[502594703us] A14 battery: at 501127 ms left=61927 mWh rate=9376 mW external=1 charging=1
+[502594715us] A14 battery: USB-C rounds=96 last=80000900 failed=0 lost=0 news=861 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[544919716us] A14 CPU: cluster 0: 60 s, resting 87% (deep 31%), clock 1566 MHz, 46% lowest 22% highest, now 3244, changes=41805 lowered=17079 refused=0 limit=0, rests=5249815 deep=115950
+[544919720us] A14 CPU: cluster 1: 60 s, resting 99% (deep 64%), clock 958 MHz, 66% lowest 0% highest, now 1440, changes=18383 lowered=6375 refused=0 limit=0, rests=928872 deep=42125
+[551029476us] A14 heat: CPU 475 GPU 477 most 585, told 49 C, fan 3307 rpm, board 46/43/46, clock 100%, failed=0, asleep told=0 missed=0
+[562904244us] A14 battery: at 561436 ms left=62059 mWh rate=8729 mW external=1 charging=1
+[562904249us] A14 battery: USB-C rounds=98 last=80000900 failed=0 lost=0 news=873 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[587692290us] A14 GPU clock: 3% low, 29% at 825 MHz, 67% at 1107 MHz, changes=18 temperature=457 failed=0 acd=0
+[604920837us] A14 CPU: cluster 0: 60 s, resting 86% (deep 32%), clock 1616 MHz, 48% lowest 27% highest, now 710, changes=46913 lowered=19287 refused=0 limit=0, rests=5714201 deep=137706
+[604920853us] A14 CPU: cluster 1: 60 s, resting 98% (deep 67%), clock 1101 MHz, 57% lowest 5% highest, now 806, changes=19809 lowered=6802 refused=0 limit=0, rests=959577 deep=45256
+[611182717us] A14 heat: CPU 487 GPU 473 most 540, told 50 C, fan 3297 rpm, board 45/43/45, clock 100%, failed=0, asleep told=0 missed=0
+[623112888us] A14 battery: at 621645 ms left=62191 mWh rate=8136 mW external=1 charging=1
+[623112900us] A14 battery: USB-C rounds=100 last=80000900 failed=0 lost=0 news=885 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[664921170us] A14 CPU: cluster 0: 60 s, resting 88% (deep 34%), clock 1397 MHz, 56% lowest 18% highest, now 3244, changes=51889 lowered=21439 refused=0 limit=0, rests=6183824 deep=159481
+[664921175us] A14 CPU: cluster 1: 60 s, resting 99% (deep 70%), clock 979 MHz, 62% lowest 0% highest, now 806, changes=21194 lowered=7237 refused=0 limit=0, rests=986946 deep=48557
+[671346682us] A14 heat: CPU 471 GPU 501 most 534, told 50 C, fan 3291 rpm, board 46/43/46, clock 100%, failed=0, asleep told=0 missed=0
+[683324098us] A14 battery: at 681856 ms left=62311 mWh rate=7621 mW external=1 charging=1
+[683324101us] A14 battery: USB-C rounds=102 last=80000900 failed=0 lost=0 news=897 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[687696658us] A14 GPU clock: 2% low, 37% at 825 MHz, 60% at 1107 MHz, changes=19 temperature=532 failed=0 acd=0
+[713443302us] A14 battery: 99% external=1 charging=1 full=0, 13209 mV 554 mA 6 min, 5371 of 5450 mAh (new 6030), 60 cycles, 3060/100 C, raw 2 5 2
+[724921331us] A14 CPU: cluster 0: 60 s, resting 87% (deep 33%), clock 1637 MHz, 45% lowest 27% highest, now 1440, changes=58074 lowered=24136 refused=0 limit=0, rests=6649091 deep=182207
+[724921340us] A14 CPU: cluster 1: 60 s, resting 98% (deep 65%), clock 985 MHz, 67% lowest 2% highest, now 710, changes=22554 lowered=7664 refused=0 limit=0, rests=1020644 deep=52374
+[731547438us] A14 heat: CPU 491 GPU 521 most 636, told 52 C, fan 3312 rpm, board 47/44/47, clock 100%, failed=0, asleep told=0 missed=0
+[743881724us] A14 battery: at 742414 ms left=62419 mWh rate=7093 mW external=1 charging=1
+[743881729us] A14 battery: USB-C rounds=104 last=80000900 failed=0 lost=0 news=909 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[778900088us] A14 audio: sound runs, headphones=0, run 3, step 10 status=0, left=2f 0 right=2f 0 bus=20406, pieces=224 of 224 gaps=2 dropped=0 level=0 bus starts=1
+[784921453us] A14 CPU: cluster 0: 60 s, resting 77% (deep 26%), clock 2502 MHz, 19% lowest 64% highest, now 3244, changes=61345 lowered=25505 refused=0 limit=0, rests=7168829 deep=204619
+[784921457us] A14 CPU: cluster 1: 60 s, resting 94% (deep 66%), clock 1367 MHz, 54% lowest 16% highest, now 1440, changes=24654 lowered=8407 refused=0 limit=0, rests=1089364 deep=58082
+[786487306us] A14 audio: sound runs, headphones=0, run 4, step 10 status=0, left=2f 0 right=2f 0 bus=20406, pieces=275 of 275 gaps=3 dropped=0 level=0 bus starts=1
+[787704304us] A14 GPU clock: 5% low, 45% at 825 MHz, 49% at 1107 MHz, changes=34 temperature=532 failed=0 acd=0
+[791720813us] A14 heat: CPU 561 GPU 513 most 620, told 57 C, fan 3302 rpm, board 50/44/48, clock 100%, failed=0, asleep told=0 missed=0
+[804250851us] A14 battery: at 802783 ms left=62516 mWh rate=5516 mW external=1 charging=1
+[804250854us] A14 battery: USB-C rounds=106 last=80000900 failed=0 lost=0 news=921 lines=264 loops=0 resets=1, log answers=42 odd=0 text=220704
+[844921534us] A14 CPU: cluster 0: 60 s, resting 78% (deep 21%), clock 2101 MHz, 29% lowest 42% highest, now 710, changes=65595 lowered=27242 refused=0 limit=0, rests=7895384 deep=220513
+[844921550us] A14 CPU: cluster 1: 60 s, resting 90% (deep 43%), clock 1645 MHz, 46% lowest 23% highest, now 710, changes=27651 lowered=9519 refused=0 limit=0, rests=1276885 deep=64729
+[851879660us] A14 heat: CPU 459 GPU 461 most 644, told 47 C, fan 3302 rpm, board 46/43/46, clock 100%, failed=0, asleep told=0 missed=0
+[864478949us] A14 battery: at 863011 ms left=62600 mWh rate=6513 mW external=1 charging=1
+[886839645us] A14 sleep: asked to sleep, lid open
+[886856232us] A14 input: keyboard light level=0 wanted=0 sent=40 failed=0 presses=4 alone=0
+[887030920us] A14 sleep: saved, going to sleep
+[887706628us] A14 GPU clock: 7% low, 81% at 825 MHz, 10% at 1107 MHz, changes=53 temperature=477 failed=0 acd=0
+[893612185us] A14 sleep: awake by A14 USB after 8810 ms, sleeps=1 looks=88 reason=1 spurious=0 unarmed=0 core failures=0
+[893615274us] A14 bluetooth: link: chip: that 2 times more
+[893615279us] A14 bluetooth: link: chip: command 2005 failed, status=0c
+[904928195us] A14 CPU: cluster 0: 68 s, resting 71% (deep 23%), clock 1609 MHz, 52% lowest 26% highest, now 3244, changes=69660 lowered=28898 refused=0 limit=0, rests=8394761 deep=236528
+[904928199us] A14 CPU: cluster 1: 68 s, resting 79% (deep 43%), clock 1349 MHz, 55% lowest 13% highest, now 2611, changes=30235 lowered=10439 refused=0 limit=0, rests=1375303 deep=69938
+[907712759us] Yoga Data: save 57154, 10844 MB used, 29091 MB free, 0 MB waiting, 2435 saves (average 26 ms, longest 3286 ms), 752 MB and 22408 maps written, failed 0, read errors 0
+[912098043us] A14 heat: CPU 499 GPU 509 most 607, told 52 C, fan 3317 rpm, board 49/44/48, clock 100%, failed=0, asleep told=5 missed=0
+[922795058us] vfs_unmountall(system) end
+[922795210us] CPU halted
+[922817310us] A14 NVMe: ready for power off=1
+[922817620us] Yoga power: off
