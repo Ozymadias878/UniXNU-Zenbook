@@ -1,0 +1,75 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Everything else in the log is left out, because a
+full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-40, manifest.json SHA-256 starts with e58fce2f6bc4, macOS 27.3 (26C5035r)
+Source:    commit 624fcd2cfdcfbbbc92c731685cd3846d38eb80fb. The image was built from the development tree. Its compiled
+           sources differ from this commit in one comment of package/yoga-usb/A14Headphones.h.
+Run:       2026-12-27, 6 minutes, HDMI screen with 2560x1440, shut down from macOS, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[314366us] memory outside the span: 306944 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi, 64 MB at 0x95800000 for HDMI
+[347544us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[9925394us] A14 HDMI: mark=0 go=1 screen=1
+[9928182us] BSD root: disk8s1, major 1, minor 15
+[11624736us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[12971078us] A14 audio: microphones rest, headset=0, run 1, step 10 status=0, 68160 frames in 1443 ms, loudest left=2786 right=1964 of 32768, gaps=0 dropped=51776
+[20090870us] A14 sleep: on
+[25805535us] A14 ports: USB-A start=0 fast=0 0 id=33313130 version=3139302a cap=1100020 params=4000340 control=101000 general=4
+[25817343us] A14 ports: USB-A driver=1
+[25820919us] A14 ports: USB-C 2 start=0 fast=6 0 id=33313130 version=3139312a cap=1100020 params=2000340 control=101000 general=d
+[25822256us] A14 ports: USB-A port 2 is 2a0, status=8
+[26223832us] A14 ports: USB-A port 2 is e0002a0, status=18
+[27829444us] A14 ports: USB-A devices=0 limits=4000340 cmd=40d status=18 e0002a0 e0002a0 e0002a0 e0002a0
+[28029829us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 e0002a0 e0002a0
+[35855395us] A14 ports: USB-A devices=0 limits=4000340 cmd=40d status=18 e0002a0 e0002a0 e0002a0 e0002a0
+[35855413us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 e0002a0 e0002a0
+[35861084us] A14 HDMI: link=0 rate=270000 lanes=4 order=e4 pll=1010101 a3a3a3a3 phy=7070707 errors=0 status=8
+[35966210us] A14 HDMI: 2560x1440@60 clock=241500 picture=0 ready=401 frames=6 line=197 waiting=0
+[35966361us] A14 HDMI: told macOS connected=1 modes=1 2560x1440@60
+[36104916us] A14 HDMI: a picture of 2560x1440 goes to 2560x1440 at 0,0
+[38223835us] A14 HDMI: told macOS connected=0 modes=1 2560x1440@60
+[38559121us] A14 wifi: 7 Received EE event: MISSION MODE
+[40099345us] A14 HDMI: link=0 rate=270000 lanes=4 order=e4 pll=1010101 a3a3a3a3 phy=7070707 errors=0 status=8
+[40205509us] A14 HDMI: 2560x1440@60 clock=241500 picture=0 ready=401 frames=6 line=305 waiting=0
+[40205626us] A14 HDMI: told macOS connected=1 modes=1 2560x1440@60
+[41471662us] A14 ports: USB-A port 2 is e000603, status=18
+[41475173us] AppleUSBXHCICommandRing: AppleUSBXHCICommandRing::setAddress: slot 1
+[41475366us] AppleUSBXHCICommandRing: AppleUSBXHCICommandRing::setAddress: completed with result code 1
+[41672758us] A14 ports: USB-A port 2 is e000663, status=18
+[43677589us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 e0002a0 e000663 e0002a0 e0002a0
+[48695695us] IOUSBHostDevice@01200000: IOUSBHostDevice::start_block_invoke: device descriptor fragment is invalid
+[48893857us] A14 ports: USB-A port 2 is 206e1, status=18
+[49295311us] A14 ports: USB-A port 2 is e000663, status=18
+[51301292us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 e0002a0 e000663 e0002a0 e0002a0
+[53945524us] IOUSBHostDevice@01200000: IOUSBHostDevice::start_block_invoke: device descriptor fragment is invalid
+[54724002us] A14 NVMe: mark=0 go=1, read-only
+[56838225us] A14 NVMe: link step=0 stopped clock=0 state=11 speed=3 lanes=4
+[57151178us] A14 NVMe: controller step=0 refusal=0 version=10400 status=1
+[57151180us] A14 NVMe: MTFDKBA512QGN-1BN1AABGA, 1000215216 blocks of 512 bytes, 128 KB at a time, locked=0
+[57151285us] A14 NVMe: ready=1 disk=1 polling=0
+[70183640us] A14 ports: USB-C 2 devices=1 limits=2000340 cmd=40d status=18 e000e63 e0002a0
+[70603639us] A14 HDMI: pictures=103 copy=3030/6964 us gpu=0 missed=0 losses=0 underruns=0 frames=1825
+[75380379us] IOUSBHostDevice@02100000: IOUSBHostDevice::getDescriptorGated: type 0x01 index 0 length 18: compliance violation: USB 2.0 9.2.6.4: standard request timed out after 5000ms
+[83167618us] IOUSBHostDevice@02100000: IOUSBHostDevice::getDescriptorGated: type 0x01 index 0 length 18: compliance violation: USB 2.0 9.2.6.4: standard request timed out after 5000ms
+[87154396us] A14 NVMe: mark cleared=0, reads=28 MB=0 failures=0 interrupts=32 polling=0
+[90824181us] A14 wifi: 6 wlan0: associated
+[98590846us] A14 wifi: stage=4 scans=3 networks=18 beacons=0 frames=+903 interrupts=+1793 vectors=01ec407f cpu-ms=52 memory=47839104/47839104 failures=0 helper=2/1
+[130804874us] A14 HDMI: pictures=135 copy=2981/6964 us gpu=0 missed=0 losses=0 underruns=0 frames=5426
+[191006906us] A14 HDMI: pictures=1660 copy=2793/6964 us gpu=0 missed=0 losses=0 underruns=0 frames=9027
+[251210448us] A14 HDMI: pictures=5237 copy=2742/6964 us gpu=1 missed=0 losses=0 underruns=0 frames=12628
+[252559551us] A14 sleep: asked to sleep, lid open
+[252712626us] A14 sleep: saved, going to sleep
+[258174342us] A14 sleep: awake by A14 touchpad after 16103 ms, sleeps=1 looks=161 reason=1 spurious=0 unarmed=0 core failures=0
+[258211830us] A14 HDMI: a picture of 2560x1440 goes to 2560x1440 at 0,0
+[311433406us] A14 HDMI: pictures=7917 copy=2743/7903 us gpu=2 missed=0 losses=0 underruns=0 frames=17193
+[340854028us] A14 sleep: asked to sleep, lid open
+[340998322us] A14 sleep: saved, going to sleep
+[343701649us] A14 HDMI: a picture of 2560x1440 goes to 2560x1440 at 0,0
+[347672557us] Yoga Data: save 46468, 9189 MB used, 30746 MB free, 0 MB waiting, 1988 saves (average 24 ms, longest 1594 ms), 489 MB and 16888 maps written, failed 0, read errors 0
+[363977306us] vfs_unmountall(system) end
+[363977589us] CPU halted
+[364000045us] A14 NVMe: ready for power off=1
+[364000046us] Yoga power: off

@@ -4,7 +4,7 @@ schema_version = 1
 name = "zenbook-a14"
 soc = "X1P42100"
 os_profile = "macos-27.3-26C5035r"
-summary = "ASUS Zenbook A14 UX3407QA (Snapdragon X Plus X1P42100, Adreno X1-45, 16 GB). macOS 27.3 starts from an external USB drive through the stock UEFI and runs the desktop on the GPU with keyboard, touchpad, Wi-Fi, speakers, headphones, microphones, HDMI, brightness and sleep. The USB-A port does not work yet."
+summary = "ASUS Zenbook A14 UX3407QA (Snapdragon X Plus X1P42100, Adreno X1-45, 16 GB). macOS 27.3 starts from an external USB drive through the stock UEFI and runs the desktop on the GPU with keyboard, touchpad, Wi-Fi, speakers, headphones, microphones, HDMI, brightness and sleep. USB devices in the other ports do not work yet."
 
 [[area]]
 id = "configuration"
@@ -715,16 +715,24 @@ findings = [
   "AppleUSB20XHCI runs on both controllers. It expects three interrupts and the device tree has one, so a timer serves the other two.",
   "This compiler returns one code address for every class when the address of a virtual function is taken. XNU's comparisons for an overridden function therefore never detect one. IOServicePM then does not call the driver at a power change, and Apple's driver creates no ports. a14-power-interest.patch corrects this place. The same comparison for systemWillShutdown in IOPMrootDomain is not corrected.",
   "On the laptop both controllers start (status 0x18). In a14-usb-38 and a14-usb-39 a wired and a wireless mouse in USB-A were detected and reset, but every Address Device command ended with a transaction error (completion code 4), so neither worked.",
-  "The cause found for that: the divider of the USB 2 PHY was set for a reference of 19.2 MHz. RPMH_CXO_CLK of the X1 is 38.4 MHz (clk-rpmh.c, hamoa.dtsi). A connection and its speed are seen without the PHY's PLL, packets are not. The corrected divider has not run on the laptop.",
+  "The cause found for that: the divider of the USB 2 PHY was set for a reference of 19.2 MHz. RPMH_CXO_CLK of the X1 is 38.4 MHz (clk-rpmh.c, hamoa.dtsi). A connection and its speed are seen without the PHY's PLL, packets are not. With the corrected divider, which equals the firmware's values 4b, c8 and 0, Address Device succeeds (a14-usb-40).",
+  "After that, reading the device descriptor fails: it is invalid on USB-A and times out after 5 s on the second USB-C port. The cause is not established.",
   "A byte in the header of a14-adsp.bin counts starts that did not complete with the ports on. After two such starts the ports stay off.",
 ]
 completion = ["A storage device, a mouse and a keyboard work in both ports."]
 limits = [
-  "No device has worked in the USB-A port yet.",
-  "The second USB-C port has USB 2 only and has not been tested with a device.",
+  "No device has worked in either port yet.",
+  "The second USB-C port has USB 2 only.",
   "Hubs are not tested.",
 ]
-next_action = ["Connect a mouse to USB-A with the corrected divider and record the \"A14 ports\" lines."]
+next_action = ["Find out why data after Address Device is lost: log the transfer events and the buffer contents of the first GET_DESCRIPTOR on both controllers."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-40.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "624fcd2cfdcfbbbc92c731685cd3846d38eb80fb"
+result = "Address Device completes with code 1 on USB-A. Reading the device descriptor fails on USB-A and on the second USB-C port."
 
 [[area.evidence]]
 kind = "device"
@@ -776,11 +784,18 @@ findings = [
 ]
 completion = ["A screen shows the desktop, can be disconnected and connected again, and changes its resolution in Settings."]
 limits = [
-  "Tested with one screen, 2560x1440 at 60 Hz. The tested image offers no other sizes. The source has a change for this that has not run on the laptop.",
+  "Tested with one screen, 2560x1440 at 60 Hz. Settings offers smaller sizes since a14-usb-40. These have not been tested.",
   "The pixel clock is limited to 300 MHz: 1920x1080 at 120 Hz, 2560x1440 at 60 Hz or 3840x2160 at 30 Hz.",
   "No sound and no HDR.",
 ]
 next_action = ["Change the size of a connected screen in Settings and record the \"A14 HDMI\" and \"Display:Mode\" lines."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-40.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "624fcd2cfdcfbbbc92c731685cd3846d38eb80fb"
+result = "2560x1440 at 60 Hz with 7917 pictures, 0 underruns and 0 lost links. Settings offers other sizes."
 
 [[area.evidence]]
 kind = "device"
@@ -827,18 +842,25 @@ completion = [
   "The drive and its partitions show in Disk Utility on the A14, a long read gives the same data as Windows, and Windows starts as before.",
 ]
 limits = [
-  "Not run on the laptop.",
+  "The laptop has read the drive, but the disk has not been seen in Disk Utility yet. Reading of files is not tested.",
   "This kernel collection has no NTFS driver, so Windows' files may not open even when the disk shows. BitLocker volumes cannot be opened.",
   "2.5 or 8 GT/s and no power saving on the link.",
 ]
 next_action = [
-  "Read the 'A14 NVMe:' lines of the first start that has them.",
+  "Open Disk Utility, choose View > Show All Devices and record which partitions it lists.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-40.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "624fcd2cfdcfbbbc92c731685cd3846d38eb80fb"
+result = "The link runs at speed 3 with 4 lanes, the controller starts, and macOS gets a disk of 512 GB. 28 reads, 0 failures."
 
 [[area.evidence]]
 kind = "source"
 reference = "package/a14-nvme/A14Nvme.cpp"
-result = "PCIe link, controller start and a write-protected disk for macOS. Not run on the laptop."
+result = "PCIe link, controller start and a write-protected disk for macOS."
 
 [[area]]
 id = "power"
@@ -958,6 +980,13 @@ limits = [
   "A full log can contain network names and addresses. Do not publish it.",
 ]
 next_action = ["Record the last console lines of a start that fails before USB storage, in a photo with vc-text=1."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-40.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "624fcd2cfdcfbbbc92c731685cd3846d38eb80fb"
+result = "The decoded log covers the run from the first kernel line to power off."
 
 [[area.evidence]]
 kind = "device"

@@ -23,7 +23,7 @@ Other Zenbook A14 models have a different SoC, touchpad or Wi-Fi chip and are no
 
 ## Status
 
-Results of the images `a14-usb-38` and `a14-usb-39` from 2026-12-26 and 2026-12-27:
+Results of the images `a14-usb-38` to `a14-usb-40` from 2026-12-26 and 2026-12-27:
 
 | Function | State |
 | --- | --- |
@@ -33,10 +33,10 @@ Results of the images `a14-usb-38` and `a14-usb-39` from 2026-12-26 and 2026-12-
 | Speakers, headphones, built-in microphones | Works |
 | Files and settings after a restart | Works |
 | Sleep from the menu and by the lid, Shut Down | Works |
-| USB-A | Devices are detected but do not work. A change is in the source and has not run on the laptop |
-| Second USB-C port | The controller starts. No device has been tested |
-| HDMI | Works with a 2560x1440 screen at 60 Hz. No sound and no other sizes yet |
-| Internal NVMe, read-only | In the source. Not run on the laptop |
+| USB-A | Devices are detected but do not work |
+| Second USB-C port | A device is detected but does not work |
+| HDMI | Works with a 2560x1440 screen at 60 Hz. Smaller sizes are offered but not tested. No sound |
+| Internal NVMe, read-only | The driver reads the drive. Not yet confirmed in Disk Utility |
 | Bluetooth, camera, battery level, hardware video decoding | Not implemented |
 | Touch ID and other functions of the Secure Enclave | Not available |
 
