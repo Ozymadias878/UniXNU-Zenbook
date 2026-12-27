@@ -1,0 +1,101 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Everything else in the log is left out, because a
+full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-42, manifest.json SHA-256 starts with 8b691dbaa88b, macOS 27.3 (26C5035r)
+Source:    commit 08647a4c77ea457ead1c8a965d70d0f7b3cec1a5. The image was built from the development tree, whose
+           compiled sources equal this commit.
+Run:       2026-12-27, 4.5 minutes, mouse receiver in USB-A, HDMI screen with 2560x1440, shut down from macOS, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[314192us] memory outside the span: 306960 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi, 64 MB at 0x95800000 for HDMI
+[347173us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[2313647us] A14 battery: 90% external=0 charging=0 full=0, 12569 mV -822 mA -1 min, 0 of 0 mAh (new 0), 60 cycles, 3057/100 C, raw 1 2 0
+[9828047us] A14 heat: critical limits of the firmware 7ff 7ff 7ff, on 0 0 0
+[9976480us] BSD root: disk8s1, major 1, minor 15
+[10031708us] A14 HDMI: mark=0 go=1 screen=1
+[11686461us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[17828982us] A14 sleep: on
+[24899291us] A14 input: keyboard try=0 engine=1 fw=00000303 off=0 hid=1 power=1 reset=1/1 map=1 status=08000081 fail=0/0 faults=0
+[24900418us] A14 input: Zenbook Keyboard resource=1 attached=1 started=1
+[24914195us] A14 input: touchpad try=0 engine=1 fw=00000303 off=0 hid=1 power=1 reset=1/1 map=1 status=08000081 fail=0/0 faults=0
+[24917646us] A14 input: Zenbook Touchpad resource=1 attached=1 started=1
+[24918057us] A14 input: Zenbook Touchpad (mouse) resource=1 attached=1 started=1
+[25353929us] A14 heat: before the first word the EC had 75 C, fan 3286 rpm, board 49/44/47 C
+[25356137us] A14 heat: fan follows, bus=1 failed=0 kept=62 of 62 rpm=3286 status=8000081 faults=0
+[25834193us] A14 ports: mark=0 go=1
+[25914073us] A14 ports: USB-A start=0 fast=0 0 id=33313130 version=3139302a cap=1100020 params=4000340 control=101000 general=4
+[25926288us] A14 ports: USB-A driver=1
+[25929933us] A14 ports: USB-C 2 start=0 fast=6 0 id=33313130 version=3139312a cap=1100020 params=2000340 control=101000 general=d
+[25931382us] A14 ports: USB-C 2 driver=1
+[25931411us] A14 ports: USB-A port 2 is 206e1, status=18
+[26333274us] A14 ports: USB-A port 2 is e0006e1, status=18
+[26533380us] A14 ports: USB-A port 2 is e000603, status=18
+[27689871us] A14 GPU clock: 56% low, 36% at 825 MHz, 7% at 1107 MHz, changes=13 temperature=560 failed=0 acd=0
+[28136535us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 power=3 e0002a0 e0002a0
+[28538331us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 power=3 e0002a0 e000603 e0002a0 e0002a0
+[28538347us] A14 ports:   IOUSBHostDevice 46d:c539 speed=1 power=2 of port's 3 below AppleUSB20XHCIPort
+[28538351us] A14 ports:    AppleUSBHostCompositeDevice 0:0 speed=0
+[28538354us] A14 ports:    IOUSBHostInterface 46d:c539 speed=0
+[28538357us] A14 ports:     AppleUserHIDDevice 0:0 speed=0
+[28538359us] A14 ports:      IOHIDInterface 0:0 speed=0
+[28538363us] A14 ports:       IOHIDEventDriver 0:0 speed=0
+[28538366us] A14 ports:    IOUSBHostInterface 46d:c539 speed=0
+[28538368us] A14 ports:     AppleUserHIDDevice 0:0 speed=0
+[28538370us] A14 ports:      IOHIDInterface 0:0 speed=0
+[28538372us] A14 ports:       IOHIDEventDriver 0:0 speed=0
+[28538375us] A14 ports:    IOUSBHostInterface 46d:c539 speed=0
+[28538378us] A14 ports:     AppleUserHIDDevice 0:0 speed=0
+[30464058us] A14 HDMI: link=0 rate=270000 lanes=4 order=e4 pll=1010101 a3a3a3a3 phy=7070707 errors=0 status=8
+[30570410us] A14 HDMI: 2560x1440@60 clock=241500 picture=0 ready=401 frames=6 line=304 waiting=0
+[30570565us] A14 HDMI: told macOS connected=1 modes=1 2560x1440@60
+[30847878us] A14 HDMI: a picture of 2560x1440 goes to 2560x1440 at 0,0
+[32456218us] A14 battery: 89% external=0 charging=0 full=0, 12238 mV -1840 mA 253 min, 0 of 0 mAh (new 0), 60 cycles, 3057/100 C, raw 1 2 0
+[35961381us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 power=3 e0002a0 e000603 e0002a0 e0002a0
+[35961449us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 power=3 e0002a0 e0002a0
+[38665177us] A14 wifi: 7 Received EE event: MISSION MODE
+[39166352us] A14 bluetooth: mark=0 go=1
+[40884202us] A14 input: the touchpad is a mouse now: the pointer did not follow
+[41089097us] A14 bluetooth: start 0, chip product=13 soc=400c1211 rom=201 patch=38e6 firmware "BTFW.HSP.2.1.0-00660-USB_UART_PATCHZ-6" baud=3000000 sent=163223 received=346 commands=664 timeouts=0
+[47694114us] A14 GPU clock: 15% low, 50% at 825 MHz, 34% at 1107 MHz, changes=20 temperature=580 failed=0 acd=0
+[54831020us] A14 NVMe: mark=0 go=1, read-only
+[56946888us] A14 NVMe: link step=0 stopped clock=0 state=11 speed=3 lanes=4
+[57260431us] A14 NVMe: controller step=0 refusal=0 version=10400 status=1
+[57260512us] A14 NVMe: ready=1 disk=1 polling=0
+[69458760us] A14 heat: CPU 643 GPU 556 most 746, told 63 C, fan 4022 rpm, board 55/47/54, clock 100%, failed=0, asleep told=0 missed=0
+[69831436us] A14 camera: mark=0 go=1
+[69831560us] A14 camera: found, light=241/0 reset=801/0 gcc=80000000/80000000 supplies=1
+[69831562us] A14 camera: next: the camera's clocks and power domain
+[70134858us] A14 camera: clocks: light=241/0 reset=801/0 clock pin=1 domain=6822f800/050e0000 ahb=80000000 axi=80000000 cci=80000000 mclk=80000000 sources=0/0/0/0
+[70134859us] A14 camera: clocks failed at=2
+[70138003us] A14 camera: off: light=241/0 reset=801/0 clock pin=1 domain=6822f801/050e0000 ahb=80000000 axi=80000000 cci=80000000 mclk=80000000 sources=0/0/0/0
+[70139947us] A14 camera: self-test ended, answered=0, mark cleared=0
+[70415272us] A14 HDMI: pictures=886 copy=2812/5983 us gpu=0 missed=0 losses=0 underruns=0 frames=2390
+[71092081us] A14 bluetooth: mark cleared=0
+[80881307us] A14 wifi: 6 wlan0: associated
+[87314459us] A14 NVMe: mark cleared=0, reads=28 MB=0 failures=0 interrupts=32 polling=0
+[87314478us] A14 NVMe: disk10, 488386 MB, type=GUID_partition_scheme holds=partitions writable=0
+[87701117us] A14 GPU clock: 27% low, 48% at 825 MHz, 24% at 1107 MHz, changes=17 temperature=596 failed=0 acd=0
+[88693329us] A14 wifi: stage=4 scans=5 networks=15 beacons=0 frames=+858 interrupts=+1761 vectors=01ec407f cpu-ms=50 memory=47836032/47836032 failures=0 helper=2/1
+[106314631us] A14 battery: 88% external=0 charging=0 full=0, 12330 mV -2003 mA 156 min, 0 of 0 mAh (new 0), 60 cycles, 3063/100 C, raw 1 2 0
+[127709193us] A14 GPU clock: 1% low, 77% at 825 MHz, 21% at 1107 MHz, changes=18 temperature=564 failed=0 acd=0
+[129607908us] A14 heat: CPU 628 GPU 556 most 742, told 63 C, fan 4418 rpm, board 55/47/53, clock 100%, failed=0, asleep told=0 missed=0
+[130592503us] A14 HDMI: pictures=2887 copy=2760/5983 us gpu=0 missed=0 losses=0 underruns=0 frames=5990
+[131710427us] A14 GPU clock: 0% low, 98% at 825 MHz, 1% at 1107 MHz, changes=1 temperature=560 failed=0 acd=0
+[139460098us] A14 bluetooth: start 0, chip product=13 soc=400c1211 rom=201 patch=38e6 firmware "BTFW.HSP.2.1.0-00660-USB_UART_PATCHZ-6" baud=3000000 sent=330302 received=35695 commands=1329 timeouts=0
+[147713043us] A14 GPU clock: 0% low, 53% at 825 MHz, 46% at 1107 MHz, changes=9 temperature=556 failed=0 acd=0
+[167717395us] A14 GPU clock: 0% low, 66% at 825 MHz, 33% at 1107 MHz, changes=6 temperature=564 failed=0 acd=0
+[184920785us] A14 input: keyboard reads=38 sent=38 empty=0 failed=0 refused=0 bus=0/0 status=08000081 faults=0
+[187721715us] A14 GPU clock: 3% low, 4% at 825 MHz, 92% at 1107 MHz, changes=6 temperature=592 failed=0 acd=0
+[189765345us] A14 heat: CPU 664 GPU 584 most 730, told 67 C, fan 4409 rpm, board 57/47/55, clock 100%, failed=0, asleep told=0 missed=0
+[190779171us] A14 HDMI: pictures=5056 copy=2743/5983 us gpu=0 missed=0 losses=0 underruns=0 frames=9590
+[211140425us] A14 battery: 87% external=0 charging=0 full=0, 12371 mV -1760 mA 151 min, 0 of 0 mAh (new 0), 60 cycles, 3067/100 C, raw 1 2 0
+[247725154us] Yoga Data: save 48893, 9262 MB used, 30673 MB free, 0 MB waiting, 1208 saves (average 29 ms, longest 2450 ms), 385 MB and 11604 maps written, failed 0, read errors 0
+[249920844us] A14 heat: CPU 548 GPU 528 most 675, told 55 C, fan 3836 rpm, board 52/45/51, clock 100%, failed=0, asleep told=0 missed=0
+[250960425us] A14 HDMI: pictures=5397 copy=2740/5983 us gpu=0 missed=0 losses=0 underruns=0 frames=13189
+[266201787us] vfs_unmountall(system) end
+[266201927us] CPU halted
+[266224300us] A14 NVMe: ready for power off=1
+[266224301us] Yoga power: off
