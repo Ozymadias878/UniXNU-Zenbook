@@ -24,17 +24,17 @@ Other Zenbook A14 models have a different SoC, touchpad or Wi-Fi chip and are no
 
 ## Status
 
-Results of the images `a14-usb-38` to `a14-usb-48` from 2026-12-26 and 2026-12-27:
+Results of the images `a14-usb-38` to `a14-usb-49` from 2026-12-26 and 2026-12-27:
 
 | Function | State |
 | --- | --- |
 | Desktop on the GPU, all text sizes, brightness | Works |
 | Keyboard, volume and brightness keys, touchpad | Works |
 | Keyboard backlight | Works with F4 and the slider of macOS, in three levels. The keyboard has no finer ones |
-| Wi-Fi, Safari, App Store, 1080p60 video | Works. After a sleep of 13 minutes Wi-Fi stayed off until a restart |
+| Wi-Fi, Safari, App Store, 1080p60 video | Works. After a long sleep Wi-Fi needs about a minute to come back |
 | Speakers, headphones, built-in microphones | Works |
 | Files and settings after a restart | Works |
-| Sleep from the menu, by the lid and by the idle timer | Works in most tests. In `a14-usb-44` the laptop stayed awake |
+| Sleep from the menu, by the lid and by the idle timer | Works in most tests. In `a14-usb-44` the laptop stayed awake. A sleep uses about 6 W, measured once |
 | Shut Down | Works |
 | USB-A | A wireless mouse works and wakes the laptop. Other devices are not tested |
 | Second USB-C port | A mouse behind a hub works, at USB 2 speed |
@@ -42,9 +42,10 @@ Results of the images `a14-usb-38` to `a14-usb-48` from 2026-12-26 and 2026-12-2
 | Internal NVMe, read-only | Disk Utility lists the drive. Reading files is not tested |
 | Bluetooth | A keyboard works and connects again after a restart. A mouse and sound are not tested |
 | Battery level | Works |
-| Charging | Works in the last two images. In `a14-usb-46` it started only after four to five minutes |
+| Charging | Not reliable. One charger is accepted only some of the times it is plugged in. Another one with 67 W works each time |
 | Fan control by the measured temperature | Works |
 | Processor speed by load, deep rest of the cores | Works. The effect on battery life is not measured |
+| Speed against Windows on the same laptop | One core 90 to 96 percent, all cores and the 3D scene of the test at least 100 percent. Transparent layers 42 percent, waking a waiting thread 16 percent |
 | Camera | Not usable yet. A test at each start writes four raw pictures to memory and wipes them. macOS has no camera |
 | Hardware video decoding | Not implemented. The secure firmware of the laptop accepts the file with the decoder's firmware |
 | Touch ID and other functions of the Secure Enclave | Not available |
@@ -70,7 +71,7 @@ Results of the images `a14-usb-38` to `a14-usb-48` from 2026-12-26 and 2026-12-2
    scripts/package.sh --check
    ```
 
-   Expected: `check done: 183 patches`.
+   Expected: `check done: 185 patches`.
 2. Build the image. On a Mac:
 
    ```sh
