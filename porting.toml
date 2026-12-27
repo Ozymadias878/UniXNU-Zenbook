@@ -51,6 +51,7 @@ findings = [
   "The components are those of UniXNU-yoga-slim7x, the X1E-78-100 port this repository started from. Results recorded there are not results for this board.",
   "Setup Assistant asks AppleKeyStore for the volume identity status (selector 84, command 0x1a). Every error except \"unsupported mode\" makes it show \"Manually Reformatted Disk Detected\", so the software key store returns that error.",
   "Setup Assistant does not finish without a Secure Enclave. tools/make-account-addon.py therefore writes a local account, the setup marker and automatic login into the runtime addon. The kernel writes these files to the Data volume at the first start.",
+  "The UniXNU device index uses board.description as the title of the device page, so it holds the model and the chips only.",
   "UI scale is 1. A scale of 2 gives 960x600 points on this 1920x1200 panel.",
 ]
 completion = [
