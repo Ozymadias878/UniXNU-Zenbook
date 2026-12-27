@@ -1,0 +1,69 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Everything else in the log is left out, because a
+full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-39, manifest.json SHA-256 starts with 496a8d0394a3, macOS 27.3 (26C5035r)
+Source:    commit fce2243ec9361acbb9e87b2ba94b2683f38e849d. The image was built from the development tree. Its compiled
+           sources differ from this commit in one comment of package/yoga-usb/A14Headphones.h.
+Run:       2026-12-27, 8.5 minutes, HDMI screen with 2560x1440, shut down from macOS, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[314407us] memory outside the span: 306960 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi, 64 MB at 0x95800000 for HDMI
+[347311us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[9821448us] BSD root: disk8s1, major 1, minor 15
+[9873448us] A14 HDMI: mark=0 go=1 screen=1
+[11641463us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[12979821us] A14 audio: microphones rest, headset=0, run 1, step 10 status=0, 68160 frames in 1449 ms, loudest left=87 right=99 of 32768, gaps=0 dropped=51776
+[17538186us] A14 sleep: on
+[25754478us] A14 ports: USB-A start=0 fast=0 0 id=33313130 version=3139302a cap=1100020 params=4000340 control=101000 general=4
+[25766928us] A14 ports: USB-A driver=1
+[25771637us] A14 ports: USB-A port 2 is 206e1, status=18
+[26173421us] A14 ports: USB-A port 2 is e0006e1, status=18
+[26268557us] AppleUSBXHCICommandRing: AppleUSBXHCICommandRing::setAddress: slot 1
+[26268650us] AppleUSBXHCICommandRing: AppleUSBXHCICommandRing::setAddress: completed with result code 4
+[26268665us] A14Xhci@01000000: AppleUSBXHCI::createDevice_block_invoke: setAddress failed with 0xe00002bc
+[26268737us] AppleUSB20XHCIPort@01200000: AppleUSBHostPort::createDevice: failed to create device (0xe00002bc)
+[27376148us] A14 ports: USB-A port 2 is e000603, status=18
+[27392662us] A14Xhci@01000000: AppleUSBXHCI::createDevice_block_invoke: setAddress failed with 0xe00002bc
+[27392725us] AppleUSB20XHCIPort@01200000: AppleUSBHostPort::createDevice: failed to create device (0xe00002bc)
+[27577235us] A14 ports: USB-A port 2 is e0006e1, status=18
+[27777668us] A14 ports: USB-A devices=0 limits=4000340 cmd=40d status=18 e0002a0 e0006e1 e0002a0 e0002a0
+[29582333us] A14 ports: USB-A port 2 is e0006f1, status=18
+[29582364us] A14 ports: USB-A starts again
+[29790066us] A14 ports: USB-A port 2 is e200603, status=19
+[29990811us] A14 ports: USB-A port 2 is 206e1, status=18
+[30295370us] A14 HDMI: link=0 rate=270000 lanes=4 order=e4 pll=1010101 a3a3a3a3 phy=7070707 errors=0 status=8
+[30391980us] A14 ports: USB-A port 2 is e0006f1, status=18
+[30401562us] A14 HDMI: 2560x1440@60 clock=241500 picture=0 ready=401 frames=6 line=305 waiting=0
+[30401711us] A14 HDMI: told macOS connected=1 modes=1 2560x1440@60
+[32658529us] A14 HDMI: told macOS connected=0 modes=1 2560x1440@60
+[34532197us] A14 HDMI: link=0 rate=270000 lanes=4 order=e4 pll=1010101 a3a3a3a3 phy=7070707 errors=0 status=8
+[34638322us] A14 HDMI: 2560x1440@60 clock=241500 picture=0 ready=401 frames=6 line=300 waiting=0
+[34638432us] A14 HDMI: told macOS connected=1 modes=1 2560x1440@60
+[38509573us] A14 wifi: 7 Received EE event: MISSION MODE
+[70503336us] A14 HDMI: pictures=293 copy=2834/5798 us gpu=0 missed=0 losses=0 underruns=0 frames=2152
+[130720723us] A14 HDMI: pictures=470 copy=2795/5798 us gpu=0 missed=0 losses=0 underruns=0 frames=5754
+[150993351us] A14 wifi: 6 wlan0: associated
+[158565549us] A14 wifi: stage=4 scans=3 networks=24 beacons=0 frames=+28409 interrupts=+5196 vectors=01ec407f cpu-ms=273 memory=47971968/47971968 failures=0 helper=2/1
+[190917183us] A14 HDMI: pictures=1845 copy=2746/5798 us gpu=1 missed=0 losses=0 underruns=0 frames=9355
+[244457939us] A14 audio: headphones plugged in=1 at 242989 ms
+[244555760us] A14 audio: sound runs, headphones=1, run 2, step 10 status=0, left=cf 3 right=f4 3 bus=20406, pieces=0 of 0 gaps=1 dropped=0 level=-7 bus starts=1
+[251115642us] A14 HDMI: pictures=4470 copy=2756/5798 us gpu=1 missed=0 losses=0 underruns=0 frames=12955
+[277967571us] A14 audio: headphones plugged in=0 at 276499 ms
+[311312417us] A14 HDMI: pictures=8034 copy=2743/5798 us gpu=1 missed=0 losses=0 underruns=0 frames=16556
+[365228512us] A14 audio: microphones rest, headset=0, run 2, step 10 status=0, 264480 frames in 5535 ms, loudest left=6401 right=7209 of 32768, gaps=0 dropped=52256
+[371511914us] A14 HDMI: pictures=10193 copy=2735/5798 us gpu=1 missed=0 losses=0 underruns=0 frames=20157
+[378274590us] A14 sleep: asked to sleep, lid open
+[378530765us] A14 sleep: saved, going to sleep
+[383453697us] A14 sleep: awake by A14 key after 9802 ms, sleeps=1 looks=98 reason=1 spurious=0 unarmed=0 core failures=0
+[421649588us] A14 sleep: asked to sleep, lid open
+[421931586us] A14 sleep: saved, going to sleep
+[426828756us] A14 sleep: awake by A14 key after 31904 ms, sleeps=2 looks=417 reason=1 spurious=0 unarmed=0 core failures=0
+[431772796us] A14 HDMI: pictures=11081 copy=2744/8254 us gpu=4 missed=0 losses=0 underruns=0 frames=26256
+[491976427us] A14 HDMI: pictures=13534 copy=2767/8254 us gpu=4 missed=0 losses=0 underruns=0 frames=29857
+[507707718us] Yoga Data: save 44472, 9201 MB used, 30734 MB free, 1 MB waiting, 2194 saves (average 24 ms, longest 2717 ms), 650 MB and 20226 maps written, failed 0, read errors 0
+[514012174us] vfs_unmountall(system) end
+[514012332us] CPU halted
+[514012335us] Yoga power: off

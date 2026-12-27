@@ -23,26 +23,26 @@ Other Zenbook A14 models have a different SoC, touchpad or Wi-Fi chip and are no
 
 ## Status
 
-Results of the image `a14-usb-38` from 2026-12-26:
+Results of the images `a14-usb-38` and `a14-usb-39` from 2026-12-26 and 2026-12-27:
 
 | Function | State |
 | --- | --- |
 | Desktop on the GPU, all text sizes, brightness | Works |
 | Keyboard, volume and brightness keys, touchpad | Works |
 | Wi-Fi, Safari, App Store, 1080p60 video | Works |
-| Speakers, headphones | Works |
+| Speakers, headphones, built-in microphones | Works |
 | Files and settings after a restart | Works |
 | Sleep from the menu and by the lid, Shut Down | Works |
-| Built-in microphones | Record silence. A change is in the source and has not run on the laptop |
-| USB-A | A wireless mouse receiver is detected but does not work |
+| USB-A | Devices are detected but do not work. A change is in the source and has not run on the laptop |
 | Second USB-C port | The controller starts. No device has been tested |
-| HDMI | In the source. Not run on the laptop |
+| HDMI | Works with a 2560x1440 screen at 60 Hz. No sound and no other sizes yet |
+| Internal NVMe, read-only | In the source. Not run on the laptop |
 | Bluetooth, camera, battery level, hardware video decoding | Not implemented |
 | Touch ID and other functions of the Secure Enclave | Not available |
 
 [porting.toml](porting.toml) is the device record, with inputs, procedures, findings, limits and evidence for each area.
 [docs/results.md](docs/results.md) lists the result of each build, and
-[docs/logs/a14-usb-38.txt](docs/logs/a14-usb-38.txt) has the log lines behind the table above.
+[docs/logs/](docs/logs) has the log lines behind the table above.
 
 ## Prerequisites
 
@@ -61,7 +61,7 @@ Results of the image `a14-usb-38` from 2026-12-26:
    scripts/package.sh --check
    ```
 
-   Expected: `check done: 177 patches`.
+   Expected: `check done: 179 patches`.
 2. Build the image. On a Mac:
 
    ```sh
@@ -79,7 +79,8 @@ The workflow `package.yml` runs the Mac build on a `macos-26` runner.
 - This repository contains no macOS files, no firmware and no built images. The tools download macOS from Apple.
 - A built image contains Apple's kernel extensions next to GPL-2.0 code. Build it for your own laptop and do not distribute it.
 - Do not commit full logs. They can contain network names, addresses and account names.
-- Nothing in this repository writes to the internal NVMe or to the Windows boot entries. Keep it that way.
+- Nothing in this repository writes to the internal NVMe or to the Windows boot entries. Keep it that way. The driver of the internal
+  drive (`package/a14-nvme`) has no command that writes, erases or changes settings.
 
 ## Documentation
 

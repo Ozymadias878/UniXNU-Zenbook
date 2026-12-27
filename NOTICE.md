@@ -12,7 +12,7 @@
 
 [LICENSES/](LICENSES) holds the texts for BSD-2-Clause-Patent, MIT and GPL-2.0. Other texts are next to the code they cover.
 
-A built kernel combines GPL-2.0 code (the Wi-Fi module, `package/a14-ports`, `package/a14-hdmi`) with Apple's kernel extensions. Build it for
+A built kernel combines GPL-2.0 code (the Wi-Fi module, `package/a14-ports`, `package/a14-hdmi`, `package/a14-nvme`) with Apple's kernel extensions. Build it for
 yourself. Do not distribute it.
 
 ## Where the code comes from

@@ -11,12 +11,16 @@ namespace a14 {
 struct PhyValue { uint16_t at; uint8_t value; };
 struct PhyField { uint16_t at; uint8_t mask, value; };
 
-// qcom_snps_eusb2_hsphy_init with a reference clock of 19.2 MHz.
+// qcom_snps_eusb2_hsphy_init with a reference clock of 38.4 MHz: RPMH_CXO_CLK of the X1 is half of the 76.8 MHz
+// crystal (clk-rpmh.c). With the numbers for 19.2 MHz a device is seen, but every packet fails.
 constexpr PhyField kHighSpeedPhy[] = {
-    {0x94, 0x02, 0x02}, {0x50, 0x02, 0x02}, {0x54, 0x09, 0x09}, {0x130, 0x04, 0x04}, {0x98, 0x40, 0}, {0xb8, 0x01, 0x01}, {0x54, 0x70, 0},
-    {0x5c, 0xff, 0x90}, {0x60, 0x0f, 0x01}, {0x60, 0xf0, 0}, {0x58, 0xfe, 0}, {0x68, 0xfc, 0x20}, {0x68, 0x03, 0x01}, {0x6c, 0x1f, 0x10},
+    {0x94, 0x02, 0x02}, {0x50, 0x02, 0x02}, {0x54, 0x09, 0x09}, {0x130, 0x04, 0x04}, {0x98, 0x40, 0}, {0xb8, 0x01, 0x01}, {0x54, 0x70, 0x40},
+    {0x5c, 0xff, 0xc8}, {0x60, 0x0f, 0}, {0x60, 0xf0, 0}, {0x58, 0xfe, 0}, {0x68, 0xfc, 0x20}, {0x68, 0x03, 0x01}, {0x6c, 0x1f, 0x10},
     {0x70, 0x07, 0}, {0x6c, 0xc0, 0x40}, {0x64, 0x10, 0x10}, {0x7c, 0x07, 0}, {0x7c, 0x60, 0x40}, {0x7c, 0x18, 0x08}, {0x78, 0x38, 0x18},
     {0x78, 0xc0, 0}, {0x64, 0x0c, 0x0c}, {0x3c, 0x01, 0x01}, {0x54, 0x02, 0x02}, {0x54, 0x04, 0}, {0x50, 0x02, 0}, {0x64, 0x08, 0}, {0x94, 0x02, 0}};
+
+// What differs for 19.2 MHz. Only tried when a device fails with the numbers above, so that one log tells which is right.
+constexpr PhyField kSlowClock[] = {{0x54, 0x70, 0}, {0x5c, 0xff, 0x90}, {0x60, 0x0f, 0x01}};
 
 // x1e80100_usb3_uniphy_*_tbl: the 5 Gbit/s part of a USB-A port.
 constexpr PhyValue kUniPhy[] = {
@@ -121,7 +125,7 @@ class UsbPower {
             set(core.base + 0xc2c0 + 4 * i, 1u << 17 | 1u << 27, 0);
         }
     }
-    void highSpeed(const UsbPhy &phy) const {
+    void highSpeed(const UsbPhy &phy, bool slowClock = false) const {
         set(kTcsr + phy.highClock, 0, 1);
         if (phy.releasePin) {
             const uint32_t pin = kTlmm + 0x1000 * phy.releasePin;
@@ -132,7 +136,11 @@ class UsbPower {
             io.sleep(5);
         }
         pulse(phy.highReset, 0, 150);
-        for (const PhyField &f : kHighSpeedPhy) set(phy.high + f.at, f.mask, f.value);
+        for (const PhyField &f : kHighSpeedPhy) {
+            uint32_t value = f.value;
+            for (const PhyField &slow : kSlowClock) if (slowClock && slow.at == f.at && slow.mask == f.mask) value = slow.value;
+            set(phy.high + f.at, f.mask, value);
+        }
     }
     UsbStep superSpeed(const UsbPhy &phy) const {
         constexpr uint32_t kPcs = 0x200;
@@ -161,8 +169,8 @@ public:
     }
     uint32_t dwc(uint32_t reg) const { return io.read(core.base + reg); }
     // The USB 2 parts once more, as after pulling the plug: their repeater and their own reset.
-    void again() const {
-        for (unsigned i = 0; i < core.phys; ++i) highSpeed(core.phy[i]);
+    void again(bool slowClock) const {
+        for (unsigned i = 0; i < core.phys; ++i) highSpeed(core.phy[i], slowClock);
         quirks();
     }
     // Both parts of a USB-A port work without the fast one, so a fast part that does not start only takes its speed.

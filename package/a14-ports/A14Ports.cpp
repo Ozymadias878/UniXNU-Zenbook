@@ -376,7 +376,7 @@ A14_RARE void visit(IOService *parent, unsigned depth, Seen &seen, bool tell)
 A14_RARE void details(const Host &host)
 {
     if (!host.core) return;
-    static const uint8_t registers[] = {0x3c, 0x50, 0x54, 0x64, 0x78, 0x7c, 0x94};
+    static const uint8_t registers[] = {0x3c, 0x50, 0x54, 0x58, 0x5c, 0x60, 0x64, 0x68, 0x6c, 0x78, 0x7c, 0x94};
     const a14::UsbPower<Hardware> usb(*host.hardware, *host.core);
     IOLog("A14 ports: %s control=%x general=%x user=%x %x state=%x", host.name, usb.dwc(0xc110), usb.dwc(0xf8808), usb.dwc(0xc12c), usb.dwc(0xc11c), usb.dwc(0xc118));
     for (unsigned i = 0; i < host.core->phys; ++i) {
@@ -406,8 +406,9 @@ A14_RARE void care(Host &host, bool test)
     const bool again = host.stuck.look(connected, host.driver->used) || test;
     if ((news && connected && !host.driver->used && host.changes < 40) || again) details(host);
     if (!again) return;
-    IOLog("A14 ports: %s starts again\n", host.name);
-    if (host.core) a14::UsbPower<Hardware>(*host.hardware, *host.core).again();
+    const bool slowClock = host.stuck.starts == 2;
+    IOLog("A14 ports: %s starts again, PHY clock=%s MHz\n", host.name, slowClock ? "19.2" : "38.4");
+    if (host.core) a14::UsbPower<Hardware>(*host.hardware, *host.core).again(slowClock);
     __atomic_store_n(&host.driver->restart, true, __ATOMIC_RELEASE);
 }
 
@@ -439,6 +440,12 @@ A14_RARE bool prepare(const a14::UsbCore &core, Hardware &hardware, Window &smmu
     IOLog("A14 ports: %s before: power=%x reset=%x clocks=%x %x %x", core.name, hardware.read(gcc + core.power), hardware.read(gcc + core.reset),
           hardware.read(gcc + core.clocks[0]), hardware.read(gcc + core.clocks[1]), hardware.read(gcc + core.clocks[4]));
     if (usb.answers()) IOLog(" id=%x control=%x general=%x", usb.dwc(0xc120), usb.dwc(0xc110), usb.dwc(0xf8808));
+    // How the firmware left the PHYs, which is what works in its own menus.
+    for (unsigned i = 0; i < core.phys; ++i) {
+        const a14::UsbPhy &phy = core.phy[i];
+        if ((hardware.read(gcc + phy.highReset) & 1) || !(hardware.read(a14::kTcsr + phy.highClock) & 1)) continue;
+        IOLog(", part %u: clock=%x %x %x", i, hardware.read(phy.high + 0x54), hardware.read(phy.high + 0x5c), hardware.read(phy.high + 0x60));
+    }
     IOLog("\n");
     a14::UsbStep links[2] = {};
     const a14::UsbStep step = usb.start(links);

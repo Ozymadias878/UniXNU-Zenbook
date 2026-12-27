@@ -60,10 +60,10 @@ on a Mac.
 
 ## Host tests
 
-Run from this repository. Expected: a line with PASS for each of the 22 tests.
+Run from this repository. Expected: a line with PASS for each of the 23 tests.
 
     for t in tests/a14-*.cpp tests/yoga-data-*.cpp; do
-      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I tests "$t" -o /tmp/host-test &&
+      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I tests "$t" -o /tmp/host-test &&
         /tmp/host-test | tail -n 1
     done
 
@@ -125,6 +125,13 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
 - **HDMI test:** in the same copy, add `a14-hdmi=2`. The kernel then has a simulated screen on the second display and
   sends it four pictures as WindowServer does. Expected: `A14 HDMI test: PASS`. The hardware part has a host test:
   `g++ -std=c++20 -I package/a14-hdmi tests/a14-hdmi.cpp -o /tmp/a14-hdmi && /tmp/a14-hdmi`.
+- **Internal drive test:** make a drive with `python3 tests/emulator/nvme-image.py nvme.img`, note its `sha256sum`, add `a14-nvme=2` in the same
+  copy and give QEMU `-machine highmem-ecam=off -drive if=none,id=n,format=raw,file=nvme.img -device nvme,serial=test,drive=n,mdts=5`. The kernel
+  reads 600 pieces of many sizes, up to 24 at a time, and 60 more while the controller goes off, and then tries to write in every way
+  macOS has. Expected: three partitions with `writable=0`, `A14 NVMe test: reads=600 of 600 bad=0` and `A14 NVMe test: PASS`, and the same `sha256sum` of the image afterwards.
+  Do it again with blocks of 4096 bytes: `nvme-image.py nvme.img 4096` and `logical_block_size=4096,physical_block_size=4096` on the device.
+  The host test sends all 65,536 possible command codes at the innermost function, and has a model of the PCIe link:
+  `g++ -std=c++20 -I package/a14-nvme tests/a14-nvme.cpp -o /tmp/a14-nvme && /tmp/a14-nvme` (add `-fsanitize=address,undefined`).
 
 ## The Metal bundle (GPU addon)
 

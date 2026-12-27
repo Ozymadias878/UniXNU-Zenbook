@@ -234,7 +234,7 @@ bool yoga_test_present(IOUserClient2022 *client, YogaSwapRecord *record, OSObjec
     record->enabled = 1;
     const uint32_t surfaceID = record->surface[0];
     const IOReturn submit = yoga_test_call(client, 5, nullptr, 0, nullptr, 0, record, sizeof(*record));
-    const uint64_t wait[3] = {id[0], 1, 1000};
+    const uint64_t wait[3] = {id[0], 1, 5000};      // ms: QEMU takes 2 s to fit a large picture
     const IOReturn done = yoga_test_call(client, 6, wait, 3, nullptr, 0, nullptr, 0);
     IOSleep(300);
     IOLog("Yoga swap test: begin=%x id=%llu surface=%u submit=%x wait=%x\n", (unsigned)begin, id[0], surfaceID, (unsigned)submit, (unsigned)done);
@@ -323,6 +323,25 @@ extern "C" __attribute__((noinline, cold, minsize)) void a14_hdmi_test(IOService
             }
         failures += !shown || wrong;
         IOLog("A14 HDMI test: %u painted=%u shown=%u wrong pixels=%u of %u\n", i, painted, shown, wrong, w * h);
+        if (surface) surface->release();
+    }
+    // What a smaller and a larger size in Settings makes macOS send: the whole picture on the whole screen. Checked in the middle of
+    // each bar at three heights, the last one in the ramp.
+    const struct { uint32_t w, h; } sizes[] = {{w * 3 / 4, h * 3 / 4}, {w * 3 / 2, h * 3 / 2}};
+    for (const auto &size : sizes) {
+        OSObject *surface = yoga_test_surface(root, size.w, size.h, false);
+        const bool painted = surface && yoga_test_paint(surface, size.w, size.h, 1);
+        const bool shown = painted && yoga_test_present(client, record, surface, {0, 0, size.w, size.h}, {0, 0, w, h});
+        const uint8_t *pixels = shown ? front() : nullptr;
+        uint32_t wrong = pixels ? 0 : ~0u;
+        for (uint32_t i = 0; pixels && i < 24; ++i) {
+            const uint32_t x = (2 * (i % 8) + 1) * w / 16, y = h * (i / 8 * 3 + 1) / 8;
+            const YogaColor c = yoga_test_color(x, y, w, h, 1);
+            const uint8_t *p = pixels + uint64_t(y) * ((w * 4 + 255) & ~255u) + 4 * x;
+            wrong += !yoga_test_near(p[0], c.b / 4) || !yoga_test_near(p[1], c.g / 4) || !yoga_test_near(p[2], c.r / 4);
+        }
+        failures += wrong != 0;
+        IOLog("A14 HDMI test: scaled %ux%u painted=%u shown=%u wrong pixels=%u\n", size.w, size.h, painted, shown, wrong);
         if (surface) surface->release();
     }
     IOLog("A14 HDMI test: %s\n", failures ? "FAIL" : "PASS");

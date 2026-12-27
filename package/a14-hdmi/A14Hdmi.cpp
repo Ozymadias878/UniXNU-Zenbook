@@ -300,7 +300,13 @@ class A14HdmiScreen final : public IOMobileFramebufferLegacy {
         blank = !surface;
         picture = memory;
         pictureStride = surface ? pixelStride(surface) : 0;
+        const uint32_t before = fit.from.width << 16 | fit.from.height;
         fit = fitOf(request);
+        static uint32_t told;
+        if (surface && before != (fit.from.width << 16 | fit.from.height) && told < 20) {
+            ++told;
+            IOLog("A14 HDMI: a picture of %ux%u goes to %ux%u at %u,%u\n", fit.from.width, fit.from.height, fit.to.width, fit.to.height, fit.to.x, fit.to.y);
+        }
         IOLockWakeup(lock, &busy, true);
         IOLockUnlock(lock);
     }
@@ -739,8 +745,10 @@ bool A14HdmiScreen::describe()
         set(source, "MaxSrcRectWidth", 8192);
         set(source, "MaxSrcRectTotal", uint64_t(0));
         set(source, "IOMFBMaxCompressedSizeInBytes", uint64_t(0));
-        set(scaling, "RGBLayer_MinScaleFraction", 1);
-        set(scaling, "RGBLayer_MaxScale", 1);
+        // As the laptop's own panel says it. WindowServer offers other sizes only for a screen that can stretch and shrink a picture
+        // ("min, max scale" in SkyLight's GenerateModeListForDisplay); a14::Fit does that here.
+        set(scaling, "RGBLayer_MinScaleFraction", 4);
+        set(scaling, "RGBLayer_MaxScale", 4);
         ok = setProperty("DisplayAttributes", all) && setProperty("Transport", transport) && setProperty("ColorElements", colors) &&
              setProperty("TimingElements", timings) && setProperty("IOMFBMaxSrcPixels", source) && setProperty("IOMFBScalingLimits", scaling);
     }

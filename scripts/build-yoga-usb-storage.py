@@ -345,8 +345,26 @@ extern "C" void yoga_watchdog_init(void) __asm__("__GLOBAL__sub_I_YogaWatchdog.c
     }
     if (wd) wd->release();
     yoga_start_services(provider, events, watchdog);''')
+    # The base class is registered once, here or for the internal drive's class. In the emulator nothing else needs it.
+    runtime = replace(runtime, '    source_storage_base_init();', '    storageBase = true;\n    source_storage_base_init();')
+    runtime += r'''
+extern "C" bool a14_storage_class(void (*init)(void));
+extern "C" __attribute__((noinline, cold, minsize)) bool a14_storage_class(void (*init)(void))
+{
+    const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
+    const OSSymbol *name = loaded == kOSReturnSuccess && !storageParent ? OSSymbol::withCString("IOBlockStorageDevice") : nullptr;
+    if (name) { storageParent = OSMetaClass::getMetaClassWithName(name); name->release(); }
+    if (!storageParent || storageParent->getClassSize() != sizeof(IOBlockStorageDevice)) return false;
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) return false;
+    if (!storageBase) source_storage_base_init();
+    storageBase = true;
+    init();
+    return OSMetaClass::postModLoad(handle) == kOSReturnSuccess;
+}
+'''
     runtime = replace(runtime, 'static const OSMetaClass *storageParent;',
-                      'extern "C" void yoga_start_services(IOService *, bool, bool);\nstatic const OSMetaClass *storageParent;')
+                      'extern "C" void yoga_start_services(IOService *, bool, bool);\nstatic const OSMetaClass *storageParent;\nstatic bool storageBase;')
     (OUTPUT / 'SourceStorage.cpp').write_text(runtime)
 
     policy = (REFERENCE / 'package/SourceRootPolicies.cpp').read_text()
@@ -369,24 +387,26 @@ def main():
     last = script.index('    if args.check_inputs:', first)
     script = script[:first] + '''    yoga = device / 'package/yoga-usb'
     cdc = device / 'package/yoga-cdc'
+    nvme = device / 'package/a14-nvme'
     adapted = tree / 'build/yoga-usb-sources'
     reference = Path(os.environ['YOGA_STORAGE_REFERENCE']) / 'package'
     includes += ['-I', str(adapted), '-I', str(yoga), '-I', str(ROOT / 'drivers/RamBlock')]
     sources = [base, adapted / 'NativeUfs.cpp', adapted / 'NativeRamBlock.cpp',
                adapted / 'SourceStorage.cpp', adapted / 'SourceRootPolicies.cpp',
                reference / 'SourceRootBinding.cpp', yoga / 'YogaUsbTransport.cpp', yoga / 'YogaBootLog.cpp', yoga / 'YogaKeyEvents.cpp', yoga / 'YogaWatchdog.cpp',
+               nvme / 'A14Nvme.cpp',
                cdc / 'YogaUsbConsole.cpp', cdc / 'qcom-dwc3.c',
                yoga / 'xhci.c', yoga / 'usb_msc.c', ROOT / 'kits/VerifiedRoot/src/verified_root.c',
                ROOT / 'kits/VerifiedRoot/adapters/xnu_crypto.c', anchor]
     latency = None
 ''' + script[last:]
-    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp'):")
+    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'A14Nvme.cpp'):")
     script = replace(script, '        if source == base:\n',
                      "        if source in (base, adapted / 'NativeUfs.cpp'):\n")
     # The kernel's __TEXT has no room left for messages (kits/XnuPrelink), so those of the USB transport go where the Wi-Fi module's are.
     script = replace(script, '        target.check_object(output.read_bytes(), source.name)\n',
                      '        target.check_object(output.read_bytes(), source.name)\n'
-                     f"        if source.parent == yoga:\n            __import__('runpy').run_path({str(DEVICE / 'scripts/build-a14-wifi.py')!r})"
+                     f"        if source.parent in (yoga, nvme):\n            __import__('runpy').run_path({str(DEVICE / 'scripts/build-a14-wifi.py')!r})"
                      "['constants_to_data'](output)\n")
     script = replace(script, "    (out / 'root-policies.bin').write_bytes(bundle)",
                      f"    if len(bundle) > {POLICY_LIMIT}:\n"

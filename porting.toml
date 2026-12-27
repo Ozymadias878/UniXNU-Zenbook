@@ -4,7 +4,7 @@ schema_version = 1
 name = "zenbook-a14"
 soc = "X1P42100"
 os_profile = "macos-27.3-26C5035r"
-summary = "ASUS Zenbook A14 UX3407QA (Snapdragon X Plus X1P42100, Adreno X1-45, 16 GB). macOS 27.3 starts from an external USB drive through the stock UEFI and runs the desktop on the GPU with keyboard, touchpad, Wi-Fi, speakers, headphones, brightness and sleep. The USB-A port and the built-in microphones do not work yet. HDMI is not tested."
+summary = "ASUS Zenbook A14 UX3407QA (Snapdragon X Plus X1P42100, Adreno X1-45, 16 GB). macOS 27.3 starts from an external USB drive through the stock UEFI and runs the desktop on the GPU with keyboard, touchpad, Wi-Fi, speakers, headphones, microphones, HDMI, brightness and sleep. The USB-A port does not work yet."
 
 [[area]]
 id = "configuration"
@@ -44,7 +44,7 @@ configuration = [
 procedure = [
   "Run ./unixnu defconfig zenbook_a14_macos_defconfig -D ../UniXNU-zenbook-a14 from the UniXNU checkout.",
   "Run ./unixnu fetch and ./unixnu status --json. Expected: the commits of unixnu.lock.",
-  "Run scripts/package.sh --check --no-deps in this repository. Expected: \"check done: 177 patches\".",
+  "Run scripts/package.sh --check --no-deps in this repository. Expected: \"check done: 179 patches\".",
   "Read https://unixnu.com/porting/device-repository before changing board.toml or feeds.toml.",
 ]
 findings = [
@@ -63,6 +63,13 @@ limits = [
   "Touch ID and other functions that need the Secure Enclave are not available.",
 ]
 next_action = ["Move to the current UniXNU main branch and compare unixnu status --json before and after."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "macOS starts with this configuration, runs for 8.5 minutes and shuts down."
 
 [[area.evidence]]
 kind = "device"
@@ -132,6 +139,7 @@ components = [
   "ArmDTPlatform",
 ]
 paths = [
+  "patches/xnu/a14-slow-registers.patch",
   "package/yoga-usb/YogaTelemetry.h",
   "patches/xnu/yoga-launch-progress.patch",
   "board.toml",
@@ -158,6 +166,7 @@ procedure = [
   "Decode kernel-boot-log.bin with tools/read-yoga-boot-log.py and search for \"Yoga SMP\". Expected: up=0xff timer=0xff ipi=0xff.",
 ]
 findings = [
+  "The development kernel panics when a device register takes more than 500 us to answer. A release kernel does not. a14-slow-registers.patch removes this panic.",
   "Purwa has two of the three CPU clusters of Hamoa. purwa.dtsi deletes cluster 2.",
   "XNU keeps the UniXNU limits of 8 CPUs and 2 clusters, so no larger CPU mask is needed.",
   "All 8 cores report timer interrupts and IPIs 11.7 s after the kernel starts. PSCI starts them at 0.35 s.",
@@ -166,6 +175,13 @@ findings = [
 completion = ["All 8 cores are online with working timers and IPIs, also after a sleep."]
 limits = ["CPU frequency is the one the firmware selects. The port does not change it."]
 next_action = ["Read the CPU performance domains and record which frequency each cluster runs at under load."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "up=0xff timer=0xff ipi=0xff; no core failure after two sleeps."
 
 [[area.evidence]]
 kind = "device"
@@ -217,6 +233,13 @@ completion = [
 ]
 limits = ["The size and the ranges are those of the 16 GB model."]
 next_action = ["Record the Yoga memory lines of a run of several hours."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "306960 pages adopted, 0 refused, 64 MiB reserved for Wi-Fi and 64 MiB for HDMI."
 
 [[area.evidence]]
 kind = "device"
@@ -292,6 +315,13 @@ next_action = ["Measure the save time on a USB SSD."]
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "2194 saves in 8.5 minutes, 0 failed, 24 ms on average, 2.7 s at most."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-38.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "0041640cdb18e06785ea2707d2a65e83270d0c91"
@@ -337,6 +367,7 @@ procedure = [
   "Decode kernel-boot-log.bin with tools/read-yoga-boot-log.py and search for \"Yoga FB rate\".",
 ]
 findings = [
+  "The built-in panel and the HDMI screen are two separate displays for WindowServer. YogaDisplay.cpp starts the HDMI driver after the panel (see the hdmi area).",
   "Scanout uses the framebuffer that UEFI set up. YogaPresenter.h copies each WindowServer picture to it with four threads after the GPU has finished. A copy takes 3 ms.",
   "Copies start in step with the panel refresh, so moving windows show no tearing.",
   "WindowServer renders in Metal format 550. The Metal bundle stores it as BGRA8, because BGR10A2 has 2 bits of alpha and shows steps in shadows.",
@@ -538,6 +569,13 @@ next_action = ["Measure the throughput with iperf3 at a fixed distance."]
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "Wi-Fi associates and transfers packets with the HDMI screen connected."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-38.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "0041640cdb18e06785ea2707d2a65e83270d0c91"
@@ -621,18 +659,24 @@ findings = [
   "Without a sound output Safari plays no video, because CMAudioDeviceClockCreate fails with -101.",
   "The plug-in amplifies by up to 9 dB for the speakers and limits the peaks to the level that Linux allows.",
   "The driver switches between speakers and headphones when the jack reports a change.",
-  "The microphones recorded digital silence in a14-usb-38. The device tree feeds them from MIC BIAS1 of the headphone codec, which that image left off. The current source switches it on. This has not run on the laptop.",
+  "The microphones recorded digital silence in a14-usb-38. The device tree feeds them from MIC BIAS1 of the headphone codec, which that image left off. With MIC BIAS1 on, a14-usb-39 records.",
 ]
 completion = [
   "Speakers and headphones play, also after a sleep.",
   "Built-in and headset microphones record.",
 ]
 limits = [
-  "The built-in microphones do not record in the tested image.",
   "The headset microphone is detected. Its recording is not tested.",
   "Sound over HDMI and Bluetooth is not implemented.",
 ]
-next_action = ["Start an image with the MIC BIAS1 change and read \"microphones rest\". Expected: loudest above 0."]
+next_action = ["Record with a headset microphone and compare it with the built-in ones."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "The built-in microphones record, loudest 7209 of 32768 without a gap. Headphones and speakers play, also after two sleeps."
 
 [[area.evidence]]
 kind = "device"
@@ -670,7 +714,8 @@ procedure = [
 findings = [
   "AppleUSB20XHCI runs on both controllers. It expects three interrupts and the device tree has one, so a timer serves the other two.",
   "This compiler returns one code address for every class when the address of a virtual function is taken. XNU's comparisons for an overridden function therefore never detect one. IOServicePM then does not call the driver at a power change, and Apple's driver creates no ports. a14-power-interest.patch corrects this place. The same comparison for systemWillShutdown in IOPMrootDomain is not corrected.",
-  "On the laptop both controllers start (status 0x18). A Logitech G703 wireless receiver in USB-A was detected 89 s after a sleep, but createDevice failed with 0xe00002bc, so the mouse did not work. The cause is not established. Two candidates are the controller state after a sleep and the repeater of the second USB 2 port (GPIO 184).",
+  "On the laptop both controllers start (status 0x18). In a14-usb-38 and a14-usb-39 a wired and a wireless mouse in USB-A were detected and reset, but every Address Device command ended with a transaction error (completion code 4), so neither worked.",
+  "The cause found for that: the divider of the USB 2 PHY was set for a reference of 19.2 MHz. RPMH_CXO_CLK of the X1 is 38.4 MHz (clk-rpmh.c, hamoa.dtsi). A connection and its speed are seen without the PHY's PLL, packets are not. The corrected divider has not run on the laptop.",
   "A byte in the header of a14-adsp.bin counts starts that did not complete with the ports on. After two such starts the ports stay off.",
 ]
 completion = ["A storage device, a mouse and a keyboard work in both ports."]
@@ -679,7 +724,14 @@ limits = [
   "The second USB-C port has USB 2 only and has not been tested with a device.",
   "Hubs are not tested.",
 ]
-next_action = ["Connect the receiver before any sleep and record PORTSC at each change. This separates the two candidate causes."]
+next_action = ["Connect a mouse to USB-A with the corrected divider and record the \"A14 ports\" lines."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "A mouse in USB-A is detected and reset, but Address Device ends with completion code 4."
 
 [[area.evidence]]
 kind = "source"
@@ -695,7 +747,7 @@ result = "Both controllers start and Apple's driver attaches. Address assignment
 
 [[area]]
 id = "hdmi"
-status = "implemented"
+status = "device-verified"
 components = []
 paths = [
   "package/a14-hdmi/**",
@@ -703,6 +755,7 @@ paths = [
   "package/yoga-usb/YogaDisplay.cpp",
   "package/yoga-usb/YogaSwapTest.h",
   "scripts/build-yoga-display.py",
+  "patches/xnu/a14-hdmi-memory.patch",
 ]
 inputs = [
   "DisplayPort controller 2 (0x0ae9a000), PHY 0x00fdf000 and a PS185 converter. GPIO 126 reports a connected cable.",
@@ -717,21 +770,75 @@ procedure = [
   "Connect a screen, then decode the log and search for \"A14 HDMI\".",
 ]
 findings = [
-  "The display controller reads physical addresses below 4 GiB, because its SMMU bank is off. WindowServer's pictures are copied into two buffers there.",
+  "The display controller reads physical addresses below 4 GiB, because its SMMU bank is off. WindowServer's pictures are copied into two buffers there. The VM has no contiguous low memory after the start, so patches/xnu/a14-hdmi-memory.patch keeps 64 MB back.",
+  "WindowServer offers other sizes only for a screen whose IOMFBScalingLimits allow scaling. The copy scales the picture.",
   "A byte in the header of a14-adsp.bin counts starts that did not complete with HDMI on. After two such starts the next one leaves the port off.",
 ]
 completion = ["A screen shows the desktop, can be disconnected and connected again, and changes its resolution in Settings."]
 limits = [
-  "Not run on the laptop.",
+  "Tested with one screen, 2560x1440 at 60 Hz. The tested image offers no other sizes. The source has a change for this that has not run on the laptop.",
   "The pixel clock is limited to 300 MHz: 1920x1080 at 120 Hz, 2560x1440 at 60 Hz or 3840x2160 at 30 Hz.",
   "No sound and no HDR.",
 ]
-next_action = ["Start an image with this driver and a connected screen, and record the \"A14 HDMI\" lines."]
+next_action = ["Change the size of a connected screen in Settings and record the \"A14 HDMI\" and \"Display:Mode\" lines."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "A 2560x1440 screen at 60 Hz shows a second desktop: 13534 pictures, 0 underruns, 0 lost links, also after two sleeps."
 
 [[area.evidence]]
 kind = "source"
 reference = "package/a14-hdmi/A14Hdmi.cpp"
 result = "Display controller, PHY, link and the second display for WindowServer."
+
+[[area]]
+id = "internal-drive"
+status = "implemented"
+components = []
+paths = [
+  "package/a14-nvme/**",
+  "tests/a14-nvme.cpp",
+  "tests/emulator/nvme-image.py",
+  "scripts/build-yoga-usb-storage.py",
+  "package/yoga-usb/YogaDisplay.cpp",
+  "package/yoga-usb/YogaBootLog.cpp",
+]
+inputs = [
+  "Linux 7.0 pcie-qcom.c, pcie-designware*.c, phy-qcom-qmp-pcie.c, gcc-x1e80100.c, tcsrcc-x1e80100.c, hamoa.dtsi, purwa.dtsi, x1-asus-zenbook-a14.dtsi and drivers/nvme/host/pci.c.",
+  "NVM Express base specification 1.4.",
+  "Apple's DiskArbitration sources, for what macOS does with a disk it cannot read.",
+]
+configuration = [
+  "The driver starts 45 s after the display. a14-nvme=0 disables it, 2 runs the QEMU test.",
+]
+procedure = [
+  "Build as in docs/linux-build.md, run the internal drive test there, then boot from external USB, wait two minutes and read the lines with A14 NVMe in kernel-boot-log.bin.",
+]
+findings = [
+  "The driver cannot write: the read is the only command its data queue takes, the admin queue takes Identify and the two that make the data queues, and one function in NvmeReadOnly.h checks every command. macOS sees write-protected media.",
+  "The drive is on PCIe6a, four lanes. Linux keeps the PHY settings of the firmware for this chip, and this driver does the same. Without them it stops with link step=3.",
+  "The disk carries autodiskmount=false. DiskArbitration then mounts nothing by itself and never offers to initialise the disk.",
+  "A byte (26) in the header of a14-adsp.bin counts starts that did not complete with this driver on. After two such starts the next one skips the driver.",
+]
+completion = [
+  "The drive and its partitions show in Disk Utility on the A14, a long read gives the same data as Windows, and Windows starts as before.",
+]
+limits = [
+  "Not run on the laptop.",
+  "This kernel collection has no NTFS driver, so Windows' files may not open even when the disk shows. BitLocker volumes cannot be opened.",
+  "2.5 or 8 GT/s and no power saving on the link.",
+]
+next_action = [
+  "Read the 'A14 NVMe:' lines of the first start that has them.",
+]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/a14-nvme/A14Nvme.cpp"
+result = "PCIe link, controller start and a write-protected disk for macOS. Not run on the laptop."
 
 [[area]]
 id = "power"
@@ -767,7 +874,7 @@ findings = [
   "In sleep 7 cores are off and core 0 waits in WFI. It reads the lid, keyboard and touchpad pins ten times per second. All devices keep their power, so the USB drive stays connected. Changed data is saved before.",
   "WindowServer turns the display off with an empty picture. The driver fills the framebuffer with black, which is dark on an OLED panel.",
   "XNU does not finish the power notifications at shutdown in this port. a14-power-down.patch calls PSCI SYSTEM_OFF or SYSTEM_RESET after the file systems are unmounted.",
-  "The touch that selects Sleep in the menu can wake the laptop again. The tested image did so after 2.9 s. The current source requires 5 s without a touch first. This has not run on the laptop.",
+  "The touch that selects Sleep in the menu can wake the laptop again. a14-usb-38 did so after 2.9 s. A touch now counts only after the touchpad was quiet for one second.",
 ]
 completion = [
   "Sleep from the menu, by the lid and by the idle timer, and wake by the lid, a key and a touch.",
@@ -780,6 +887,13 @@ limits = [
   "Battery level and charging state are not implemented.",
 ]
 next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\"."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "Two sleeps from the menu, 9.8 s and 31.9 s, each ended by a key with 0 core failures."
 
 [[area.evidence]]
 kind = "device"
@@ -847,6 +961,13 @@ next_action = ["Record the last console lines of a start that fails before USB s
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "The decoded log covers the run from the first kernel line to power off."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-38.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "0041640cdb18e06785ea2707d2a65e83270d0c91"
@@ -896,6 +1017,13 @@ limits = [
   "The workflow stage1-kernel.yml uploads images in private repositories only.",
 ]
 next_action = ["Run tools/pack-mac-seeds.py and tools/mac-seeds/make-seeds.sh from the current source on a Mac."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-39.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "fce2243ec9361acbb9e87b2ba94b2683f38e849d"
+result = "The image a14-usb-39, manifest 496a8d0394a3, was written with make-usb.ps1 and starts."
 
 [[area.evidence]]
 kind = "device"

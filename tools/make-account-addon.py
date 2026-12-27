@@ -121,7 +121,9 @@ for wait in 30 60 120; do
     [ "$wait" = 30 ] && { sound; fit; modes; check; }
     refused "${wait}s"
 done
-for turn in 1 2 3 4 5 6 7 8; do /bin/sleep 90; refused 90s; done
+# The sizes that macOS works out for a screen on the HDMI port, or why it has none.
+sizes() { messages 95s 'process == "WindowServer" AND eventMessage CONTAINS "Display:Mode"'; }
+for turn in 1 2 3 4 5 6 7 8; do /bin/sleep 90; refused 90s; [ "$turn" -lt 4 ] && sizes; done
 '''
 
 

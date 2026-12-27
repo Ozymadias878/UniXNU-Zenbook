@@ -166,13 +166,15 @@ int main()
         // A new start of the USB 2 parts leaves the same settings and touches nothing of the fast ones.
         const auto before = l.reg;
         l.written.clear();
-        usb.again();
+        usb.again(true);
+        CHECK(l.reg[core.phy[0].high + 0x54] == 0x0b && l.reg[core.phy[0].high + 0x5c] == 0x90 && l.reg[core.phy[0].high + 0x60] == 1);
+        usb.again(false);
         CHECK(l.wrong.empty() && l.reg == before);
         for (uint32_t at : l.written) for (const UsbPhy &p : core.phy) CHECK(!p.super || at < p.super || at >= p.super + 0x2000);
         for (unsigned i = 0; i < core.phys; ++i) {
             // What qcom_snps_eusb2_hsphy_init leaves behind.
             const uint32_t p = core.phy[i].high;
-            CHECK(l.reg[p + 0x54] == 0x0b && l.reg[p + 0x50] == 0 && l.reg[p + 0x5c] == 0x90 && l.reg[p + 0x60] == 1 && l.reg[p + 0x94] == 0);
+            CHECK(l.reg[p + 0x54] == 0x4b && l.reg[p + 0x50] == 0 && l.reg[p + 0x5c] == 0xc8 && l.reg[p + 0x60] == 0 && l.reg[p + 0x94] == 0);
             CHECK(l.reg[p + 0x68] == 0x21 && l.reg[p + 0x6c] == 0x50 && l.reg[p + 0x64] == 0x14 && l.reg[p + 0x7c] == 0x48 && l.reg[p + 0x78] == 0x18);
             if (const uint32_t pin = core.phy[i].releasePin) CHECK(l.reg[kTlmm + 0x1000 * pin] & 0x200 && l.reg[kTlmm + 0x1000 * pin + 4] == 2);
         }

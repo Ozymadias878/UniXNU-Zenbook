@@ -36,7 +36,8 @@ Read [README.md](README.md) and the affected areas of [porting.toml](porting.tom
 
 - Report host, QEMU, CI and laptop results separately. A result of another device is not a result of this board. Write "Not run on
   the laptop" until a log of an A14 exists.
-- Never write to the internal NVMe, its partitions or the Windows boot entries. Erasing a USB drive needs the owner's approval.
+- Never write to the internal NVMe, its partitions or the Windows boot entries. `package/a14-nvme` only reads it. Do not add a command to
+  `nvmeMayGo()` without the owner's approval. Erasing a USB drive needs the owner's approval.
 - Keep the signature, volume identity and integrity checks.
 - Do not commit Apple files, firmware, signing keys, built images, full logs or device identifiers.
 - Never log key reports.
