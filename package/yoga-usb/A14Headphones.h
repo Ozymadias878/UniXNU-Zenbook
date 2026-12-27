@@ -67,6 +67,9 @@ constexpr EarSetting kEarPath[] = {
 // A headset's microphone. First its supply at 1.8 V, then the chip's own voltmeter on its contact, then its amplifier (15 dB, as in
 // alsa-ucm-conf) and converter.
 constexpr ChipSetting kMicPower[] = {{0x3409, 0xf0, 0xf0, 0}, {0x3408, 0x10, 0x10, 0}, {0x3417, 0x01, 0x01, 0}, {0x3023, 0xc0, 0x40, 1}};
+// The built-in microphones hang on this chip too, though only with their supply, its first one (x1-asus-zenbook-a14.dtsi: MIC BIAS1).
+constexpr ChipSetting kBuiltInOn[] = {{0x3409, 0xf0, 0xf0, 0}, {0x3408, 0x10, 0x10, 0}, {0x3417, 0x01, 0x01, 0}, {0x3022, 0xc0, 0x40, 1}};
+constexpr ChipSetting kBuiltInOff[] = {{0x3022, 0xc0, 0x00, 0}, {0x3408, 0x10, 0x00, 0}, {0x3409, 0xf0, 0x00, 0}};
 constexpr ChipSetting kMeasure[] = {
     {0x3120, 0x1c, 0x00, 0}, {0x3015, 0x80, 0x00, 0}, {0x3121, 0x70, 0x10, 0}, {0x3015, 0x80, 0x80, 0}, {0x3120, 0x08, 0x08, 0},
 };
@@ -86,6 +89,7 @@ class Headphones {
     Io &io;
     uint32_t checks = 0, checkMs = 0;  // how often to look for a microphone yet, and when
     uint32_t chip = 0;       // its place on the sending bus, or 0
+    bool builtIn = false;    // the built-in microphones have their supply
 
     // The clocks inside one of the two codec parts, and its bus out of reset. from: where these registers start.
     void part(SoundBlock block, uint32_t from, uint32_t both) {
@@ -146,6 +150,7 @@ class Headphones {
             if ((get(0x3125) & 0xc0) == 0x40) mv = get(0x3126) * 25 / 2;
         }
         all(kMeasured);
+        if (builtIn) all(kBuiltInOn);  // the clocks went off
         return mv;
     }
     // The chip's place on a bus. side: 3 sends, 4 receives.
@@ -256,6 +261,12 @@ public:
         io.sleepUs(6000);
         heard(0x40c, 0xff, kMicGain);
         return runs && !lost;
+    }
+    // The supply of the built-in microphones.
+    void supply(bool on) {
+        builtIn = on;
+        if (on) all(kBuiltInOn);
+        else all(kBuiltInOff);
     }
     void unmute() { heard(0x400, 0x10, 0); }
     void unlisten() {

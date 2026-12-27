@@ -73,15 +73,21 @@ static void wake()
     for (int i = 0; i < 1000; ++i) assert(w.step(false, false, true) == WakeWatch::Nothing);
     assert(w.step(false, true, true) == WakeWatch::Key);
 
-    // A touch counts after a second of quiet, in which every touch starts it again, and never while the lid is closed.
+    // A touch counts after five seconds of quiet, in which every touch starts it again, and never while the lid is closed.
     w.begin(true, false);
-    for (int i = 0; i < 9; ++i) assert(w.step(false, false, false) == WakeWatch::Nothing);
+    for (int i = 0; i < WakeWatch::kQuiet - 1; ++i) assert(w.step(false, false, false) == WakeWatch::Nothing);
     assert(w.step(false, false, true) == WakeWatch::Nothing);
-    for (int i = 0; i < 10; ++i) assert(w.step(false, false, false) == WakeWatch::Nothing);
+    for (int i = 0; i < WakeWatch::kQuiet; ++i) assert(w.step(false, false, false) == WakeWatch::Nothing);
     assert(w.step(true, false, true) == WakeWatch::Nothing);
     w.begin(true, false);
-    for (int i = 0; i < 10; ++i) assert(w.step(false, false, false) == WakeWatch::Nothing);
+    for (int i = 0; i < WakeWatch::kQuiet; ++i) assert(w.step(false, false, false) == WakeWatch::Nothing);
     assert(w.step(false, false, true) == WakeWatch::Touch);
+
+    // A brush 2.9 seconds after choosing Sleep (a14-usb-38).
+    w.begin(true, false);
+    for (int i = 0; i < 28; ++i) assert(w.step(false, false, false) == WakeWatch::Nothing);
+    for (int i = 0; i < 1000; ++i) assert(w.step(false, false, true) == WakeWatch::Nothing);
+    assert(w.step(false, true, true) == WakeWatch::Key);
 
     // The emulator's timer.
     WakeWatch t;

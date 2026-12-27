@@ -26,10 +26,12 @@ struct LidWatch {
 };
 
 // What ends a sleep. An open lid does when it was closed before; a key or a touch does while the lid is open, because a closed lid can press
-// both. The touch that chose Sleep may still wait to be read, so the touchpad counts only after it has been quiet for a second.
+// both. The touch that chose Sleep may still wait to be read, and the hand may brush the touchpad on its
+// way off, so the touchpad counts only after it has been quiet for five seconds. Nobody reads it in a sleep: once touched before that, it
+// stays busy, and only a key or the lid wakes from that sleep.
 struct WakeWatch {
     enum Cause : uint8_t { Nothing, Lid, Key, Touch, Timer };
-    static constexpr uint8_t kQuiet = 10;
+    static constexpr uint8_t kQuiet = 50;     // looks, ten a second
     bool lidTrusted = false, wasClosed = false;
     uint8_t open = 0, quiet = 0;
     uint32_t ticks = 0, limit = 0;     // limit: wake after so many ticks, for the emulator; 0 is never

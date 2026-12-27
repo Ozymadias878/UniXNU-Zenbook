@@ -1,0 +1,70 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Volume UUIDs are replaced. Everything else in the
+log is left out, because a full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-38, manifest.json SHA-256 starts with b72aad034160, macOS 27.3 (26C5035r)
+Source:    commit 0041640cdb18e06785ea2707d2a65e83270d0c91. The image was built from the development tree. Its compiled sources
+           differ from this commit in one comment of package/yoga-usb/A14TopRow.h.
+Run:       2026-12-26, 20.5 minutes, one sleep, shut down from the Apple menu, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[318251us] memory outside the span: 323328 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi
+[351276us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[1543446us] A14 audio: full image ready=1 state=2 after 97 ms, 2 answers
+[7598146us] Yoga SMP: up=0xff timer=0x1b ipi=0xff sched=1
+[9684396us] Yoga Data: saved=1 (ready), save 38775, 8202337 of 10223616 blocks free
+[9691094us] A14 sleep: ready, pins=1 registration=0 screen=1
+[9794360us] NativeUfs: SystemOS volume <uuid> ready
+[9894635us] NativeUfs: App volume <uuid> ready
+[9899338us] BSD root: disk8s1, major 1, minor 15
+[11593662us] A14 audio: headphone chip good=1 marked=1, buses=2000000 2000000 links=2081 2081 devices=4 4, receives at 1, lost=0
+[11643719us] A14 audio: speakers offered to macOS=1
+[11716636us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[13057614us] A14 audio: microphones rest, headset=0, run 1, step 10 status=0, 65760 frames in 1397 ms, loudest left=0 right=0 of 32768, gaps=0 dropped=49376
+[17449164us] A14 sleep: on
+[21692415us] A14 backlight: panel open=1  caps=05 9b 86 54 mode=02 bits=11 (11 to 11) level=1024 of 2047 clock=1 aux=11 events=8 retries=0 faults=0
+[21796067us] A14 backlight: level 1574 of 2047 ok=1 after 1 requests, events=8 retries=0 faults=0
+[25756523us] A14 ports: USB-A start=0 fast=0 0 id=33313130 version=3139302a cap=1100020 params=4000340 control=101000 general=4
+[25768030us] A14 ports: USB-A starts, power management=1
+[25768030us] A14 ports: USB-A driver=1
+[25771547us] A14 ports: USB-C 2 start=0 fast=6 0 id=33313130 version=3139312a cap=1100020 params=2000340 control=101000 general=d
+[25772876us] A14 ports: USB-C 2 driver=1
+[27719208us] A14 GPU clock: 59% low, 32% at 825 MHz, 7% at 1107 MHz, changes=10 temperature=548 failed=0 acd=0
+[27778114us] A14 ports: USB-A devices=0 limits=4000340 cmd=40d status=18 e0002a0 e0002a0 e0002a0 e0002a0
+[27979178us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 e0002a0 e0002a0
+[35805739us] A14 ports: USB-C 2 devices=0 limits=2000340 cmd=40d status=18 e0002a0 e0002a0
+[36567636us] A14 wifi: root port 011117cb link up after 25 ms, try 1: state=11 08000010 speed=gen3 width=x1
+[37841701us] A14 wifi: 6 firmware ath11k/WCN6855/hw2.1/amss.bin: 4988928 bytes, sum of the first 512 KiB dea90014, first word 464c457f
+[38526675us] A14 wifi: 7 Received EE event: MISSION MODE
+[47721916us] Yoga FB rate: pictures/s=10 presenter=410 gpu_wait_us=1856 longest=100149 unfinished=2
+[47721941us] A14 GPU clock: 12% low, 51% at 825 MHz, 35% at 1107 MHz, changes=26 temperature=584 failed=0 acd=0
+[66851382us] A14 wifi: 6 wlan0: associated
+[68541951us] A14 wifi: stage=4 scans=3 networks=18 beacons=0 frames=+492 interrupts=+1182 vectors=01ec407f cpu-ms=27 memory=47794048/47794048 failures=0 helper=2/1
+[87730502us] Yoga FB rate: pictures/s=25 presenter=1002 gpu_wait_us=2151 longest=100209 unfinished=3
+[87730526us] A14 GPU clock: 11% low, 38% at 825 MHz, 49% at 1107 MHz, changes=45 temperature=596 failed=0 acd=0
+[127740862us] Yoga FB rate: pictures/s=14 presenter=595 gpu_wait_us=3778 longest=100209 unfinished=3
+[257169765us] A14 GPU check: compression=default hint=default BGRA8 gradient wrong=0 worst=0.5/255 enlarged wrong=0 worst=0.6/255 shadow wrong=0 worst=1.4/255 layer wrong=0 worst=1.4/255
+[257868118us] A14 GPU check: compression=default hint=default RGBA16F gradient wrong=0 worst=0.1/255 enlarged wrong=0 worst=0.2/255 shadow wrong=0 worst=0.2/255 layer wrong=0 worst=0.2/255
+[258357833us] A14 GPU check: compression=default hint=default BGR10A2 gradient wrong=0 worst=0.2/255 enlarged wrong=0 worst=0.4/255 shadow wrong=0 worst=0.5/255
+[259081960us] A14 GPU check: compression=default hint=default RGB10A8_2P gradient wrong=0 worst=0.5/255 enlarged wrong=0 worst=0.6/255 shadow wrong=0 worst=1.4/255 layer wrong=0 worst=1.4/255
+[259158339us] A14 GPU check: compression=default hint=default Core Image bitmap 255/255 0/127 0/0 wrong=0 surface 255/255 0/127 0/0 wrong=0
+[267078928us] A14 audio: sound runs, headphones=0, run 1, step 10 status=0, left=2f 0 right=2f 0 bus=20406, pieces=0 of 0 gaps=0 dropped=0 level=-60 bus starts=1
+[287760304us] Yoga FB rate: pictures/s=55 presenter=1114 gpu_wait_us=1886 longest=100227 unfinished=6
+[318964587us] A14 audio: headphones plugged in=1 at 317420 ms
+[319063291us] A14 audio: sound runs, headphones=1, run 2, step 10 status=0, left=cf 3 right=f4 3 bus=20406, pieces=0 of 0 gaps=0 dropped=0 level=-3 bus starts=1
+[334874310us] A14 audio: headphones plugged in=0 at 333330 ms
+[334958815us] A14 audio: sound runs, headphones=0, run 3, step 10 status=0, left=2f 0 right=2f 0 bus=20406, pieces=5174 of 5174 gaps=0 dropped=0 level=-19 bus starts=1
+[1097247778us] A14 sleep: asked to sleep, lid open
+[1097690353us] Yoga Data: everything is on the drive, save 42030
+[1097690355us] A14 sleep: saved, going to sleep
+[1102420018us] A14 sleep: awake by A14 touchpad after 2901 ms, sleeps=1 looks=29 reason=1 spurious=0 unarmed=0 core failures=0
+[1174845034us] A14 input: touchpad as=trackpad wanted=1 touch=42830 motion=0 frames=22738 skipped=21506 refused=0 strokes=115/0 switches=0 presses=24
+[1191764433us] AppleUSB20XHCIPort@01200000: AppleUSBHostPort::createDevice: failed to create device (0xe00002bc)
+[1200945136us] AppleUSB20XHCIPort@01200000: AppleUSBHostPort::disconnect: persistent enumeration failures
+[1227809158us] Yoga memory: MB free=5551 active=2685 inactive=4686 speculative=860 files=7977 wired=1629 compressor=175 for 318 zones=345
+[1227809181us] Yoga Data: save 42271, 9131 MB used, 30804 MB free, 0 MB waiting, 3496 saves (average 43 ms, longest 2791 ms), 4281 MB and 33585 maps written, failed 0, read errors 0
+[1229827950us] vfs_unmountall(system) end
+[1229828302us] CPU halted
+[1229828305us] Yoga power: off

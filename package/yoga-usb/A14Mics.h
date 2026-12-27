@@ -3,7 +3,8 @@
 #include "A14Speakers.h"
 
 // The two built-in microphones. They are digital, share one clock and one data pin, and hang on the voice part of the codec, which turns
-// their bits into samples. The same clocks and power as for the speakers have to be on. The numbers are from Linux's lpass-va-macro.c,
+// their bits into samples. The same clocks and power as for the speakers have to be on,
+// and their supply comes from the headphone chip (Headphones::supply). The numbers are from Linux's lpass-va-macro.c,
 // hamoa.dtsi (dmic01_default) and x1-asus-zenbook-a14.dtsi, and from alsa-ucm-conf (DMIC0EnableSeq.conf, DMIC1EnableSeq.conf).
 //
 // Io: as in A14Speakers.h.
@@ -46,6 +47,12 @@ public:
         io.sleepUs(6000);
         both(0x40c, 0xff, kGain);
         both(0x400, 0x10, 0);
+    }
+    // How often their data pin is high in 64 looks: 0 and 64 mean that nothing comes from them.
+    uint32_t high() const {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < 64; ++i) n += io.read(kPins, 0x7004) & 1;
+        return n;
     }
     void stop() {
         both(0x400, 0x10, 0x10);

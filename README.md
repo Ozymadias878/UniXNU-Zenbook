@@ -1,56 +1,100 @@
 # UniXNU for the ASUS Zenbook A14 (UX3407QA)
 
-Bare-metal **macOS 27.3 (`26C5035r`)** bring-up for the Snapdragon X Plus Zenbook A14, built on
-[UniXNU](https://github.com/UniXNU/UniXNU) and derived from
+This device repository starts **macOS 27.3 (`26C5035r`)** on the Snapdragon X Plus model of the Zenbook A14, from an external USB
+drive and without a hypervisor. It uses [UniXNU](https://github.com/UniXNU/UniXNU) and is derived from
 [ccmd16/UniXNU-yoga-slim7x](https://github.com/ccmd16/UniXNU-yoga-slim7x).
 
-**Status (2026-12-26): macOS 27.3 starts from a USB drive to its desktop on the one A14 it has been tried on, and can be used
-for browsing, video and music.** It is experimental, and the drive should not hold the only copy of anything.
+The port is experimental. One laptop has run it. Do not keep the only copy of a file on the USB drive.
 
-| Works | Does not work yet, or has not been tried |
+## Scope
+
+| Item | Value |
 | --- | --- |
-| Desktop on the GPU, 1080p60 video | Headphone jack and microphones: silent in the last version tried, a fix is written |
-| Keyboard, top row, touchpad | USB-A and the second USB-C port: written, not tried on the laptop |
-| Wi-Fi, Safari, App Store | HDMI: in development |
-| Speakers, volume, screen brightness | Volume and brightness display goes away after a while; a fix is written |
-| Files and settings are kept between starts | Chess has no icon in the Dock |
-| Sleep from the menu and with the lid | Touch ID and anything else that needs Apple's Secure Enclave |
+| Model | UX3407QA, UEFI version 315 |
+| SoC | X1P42100 (Purwa), 8 cores in 2 clusters |
+| Memory | 16 GB |
+| GPU | Adreno X1-45 |
+| Panel | 14.0 inch OLED, 1920x1200 |
+| Wi-Fi | WCN6855 |
+| Boot medium | External USB drive on a USB-C port, 32 GB or more |
+| OS profile | `macos-27.3-26C5035r`, 4 KiB pages |
 
-[docs/results.md](docs/results.md) lists what each version did on the laptop. [porting.toml](porting.toml) has the details per area.
+Other Zenbook A14 models have a different SoC, touchpad or Wi-Fi chip and are not tested.
 
-| | Zenbook A14 UX3407QA | Yoga Slim 7x (baseline) |
-| --- | --- | --- |
-| SoC | X1P42100 "Purwa", 8 cores in 2 clusters | X1E-78-100 "Hamoa", 12 cores in 3 clusters |
-| Memory | 16 GB, high bank ends at `0xC00000000` | 32 GB |
-| GPU | Adreno X1-45, `gen71500` (runs WindowServer) | Adreno X1-85, `gen70500` |
-| Panel | 1920x1200 OLED through UEFI GOP | 2944x1840 OLED through UEFI GOP |
-| Boot port | either USB-C port (`a14-usb-port=0` or `1`) | right USB-C port |
-| Wi-Fi | WCN6855 (ath11k) | WCN7850 (ath12k) |
+## Status
 
-## Stages
+Results of the image `a14-usb-38` from 2026-12-26:
 
-1. Kernel text on the panel, 8 cores, macOS volumes mounted from USB, launchd running. Reached on 2026-12-24.
-2. Adreno X1-45 bring-up and a visible desktop. Reached on 2026-12-25.
-3. Keyboard and touchpad (HID over I2C, working since 2026-12-25), Wi-Fi, sound and sleep (working since 2026-12-26), then the remaining ports.
+| Function | State |
+| --- | --- |
+| Desktop on the GPU, all text sizes, brightness | Works |
+| Keyboard, volume and brightness keys, touchpad | Works |
+| Wi-Fi, Safari, App Store, 1080p60 video | Works |
+| Speakers, headphones | Works |
+| Files and settings after a restart | Works |
+| Sleep from the menu and by the lid, Shut Down | Works |
+| Built-in microphones | Record silence. A change is in the source and has not run on the laptop |
+| USB-A | A wireless mouse receiver is detected but does not work |
+| Second USB-C port | The controller starts. No device has been tested |
+| HDMI | In the source. Not run on the laptop |
+| Bluetooth, camera, battery level, hardware video decoding | Not implemented |
+| Touch ID and other functions of the Secure Enclave | Not available |
 
-## What is not in this repository
+[porting.toml](porting.toml) is the device record, with inputs, procedures, findings, limits and evidence for each area.
+[docs/results.md](docs/results.md) lists the result of each build, and
+[docs/logs/a14-usb-38.txt](docs/logs/a14-usb-38.txt) has the log lines behind the table above.
 
-No macOS, no firmware and no ready-made boot files. The tools download macOS from Apple. A finished boot bundle contains Apple's
-kernel extensions, so build your own and do not pass it on.
+## Prerequisites
 
-## Rules
+- A Zenbook A14 UX3407QA with Windows and an administrator account. Windows supplies two firmware packages (see
+  [proprietary-files.txt](proprietary-files.txt)).
+- An external USB drive that can be erased.
+- For the build: an Apple silicon Mac with macOS 26.2 or later and Xcode 26.6, or x86-64 Ubuntu.
+- For a build on Ubuntu: one run of a script on any Mac, for two small disk images.
 
-- Boot only from an external USB drive. Nothing here may write to the internal NVMe or to Windows boot entries.
-- Do not commit Apple images, Qualcomm firmware, or raw logs with device identifiers.
+## Build and start
 
-## Build
+1. Check the configuration. Clone [UniXNU](https://github.com/ccmd16/UniXNU) at `6f346bb4616a5e04e97f7d8fbc5d6a301fb2e7f4` next to
+   this repository, as `../UniXNU`, and run in this repository:
 
-Build with Xcode (`tools/build-on-mac.sh check` on an Apple silicon Mac) or [on Linux](docs/linux-build.md), then follow
-[docs/first-boot.md](docs/first-boot.md) to the first boot. [docs/results.md](docs/results.md) lists what has run on the laptop. The `stage1-kernel.yml` workflow runs the same build on a `macos-26` runner.
+   ```sh
+   scripts/package.sh --check
+   ```
+
+   Expected: `check done: 177 patches`.
+2. Build the image. On a Mac:
+
+   ```sh
+   tools/build-on-mac.sh check
+   tools/build-on-mac.sh esp
+   ```
+
+   On Ubuntu, follow [docs/linux-build.md](docs/linux-build.md). Expected: `zenbook-a14-usb-root-esp.zip`.
+3. Write the USB drive and start from it with [docs/first-boot.md](docs/first-boot.md). Expected: the macOS desktop.
+
+The workflow `package.yml` runs the Mac build on a `macos-26` runner.
+
+## Restrictions
+
+- This repository contains no macOS files, no firmware and no built images. The tools download macOS from Apple.
+- A built image contains Apple's kernel extensions next to GPL-2.0 code. Build it for your own laptop and do not distribute it.
+- Do not commit full logs. They can contain network names, addresses and account names.
+- Nothing in this repository writes to the internal NVMe or to the Windows boot entries. Keep it that way.
+
+## Documentation
+
+| Page | Subject |
+| --- | --- |
+| [Port a device](https://unixnu.com/porting/) | Common porting procedure |
+| [Device repository](https://unixnu.com/porting/device-repository) | Layout and configuration of this repository |
+| [Porting records](https://unixnu.com/porting/records) | Format of `porting.toml` |
+| [docs/linux-build.md](docs/linux-build.md) | Build on Linux, tests in QEMU, runtime addon |
+| [docs/first-boot.md](docs/first-boot.md) | USB drive, first start, log, removal |
+| [AGENTS.md](AGENTS.md) | Rules for changes |
 
 ## Credits and license
 
-The port stands on [UniXNU](https://github.com/UniXNU/UniXNU), [ccmd16's Yoga Slim 7x port](https://github.com/ccmd16/UniXNU-yoga-slim7x),
-the Linux kernel's work on these chips, and others. [NOTICE.md](NOTICE.md) names them and says which license covers what.
+[NOTICE.md](NOTICE.md) lists the projects this port uses and the license of each part. Files written for this port are under
+[BSD-2-Clause-Patent](LICENSE).
 
-Not affiliated with or endorsed by Apple, ASUS or Qualcomm. macOS is a trademark of Apple Inc.
+This project is not affiliated with or endorsed by Apple, ASUS or Qualcomm. macOS is a trademark of Apple Inc.

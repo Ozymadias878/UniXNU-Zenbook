@@ -17,7 +17,9 @@ struct Bus : Chip {
     void flush(const void *, uint32_t bytes) { flushed += bytes; }
     template<class... T> void say(const char *, T...) {}
     // The microphones' clock runs, and both paths are open.
+    bool needsSupply = false;  // the built-in ones' comes from the headphone chip
     bool hears() {
+        if (needsSupply && ((chip[0x3022] & 0xff) != 0x50 || !(chip[0x3408] & 0x10) || (chip[0x3409] & 0xf0) != 0xf0)) return false;
         const auto v = [&](uint32_t r) { return reg(a14::kVoice, r); };
         return (v(0x84) & 0xf) == 1 && !(v(0x94) & 0x80) && (v(0x100) & 0xf0) == 0x10 && (v(0x108) & 0xf0) == 0x20 && !(v(0x104) & 1) && !(v(0x10c) & 1) &&
                (v(0x400) & 0x3f) == 0x24 && (v(0x480) & 0x3f) == 0x24 && (v(0x404) & 0xe6) == 0xc0 && (v(0x484) & 0xe6) == 0xc0 &&
@@ -151,6 +153,7 @@ int main()
     static a14::Headphones<Bus> jack(h.bus);
     CHECK(jack.open());
     h.recorder.jack = &jack;
+    h.bus.needsSupply = true;
     h.recorder.wanted = 1;
     h.run(500);
     CHECK(h.recorder.recording && h.bus.hears());
@@ -176,7 +179,9 @@ int main()
     h.recorder.wanted = 0;
     h.run(1500);
     CHECK(!h.recorder.recording && jack.mic);
+    CHECK(!(h.bus.chip[0x3022] & 0xc0));
     h.bus.deafChip = true;
+    h.bus.needsSupply = false;
     h.recorder.wanted = 1;
     h.run(100);
     CHECK(h.recorder.recording && h.bus.hears() && !h.recorder.broken);

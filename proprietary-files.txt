@@ -1,2 +1,19 @@
-# Required firmware inputs: relative path | source | SHA-256 | consumer
-# Fill each entry from this board's firmware package.
+# Firmware that this board needs and this repository does not contain. Do not commit these files.
+# relative path | source | SHA-256 | consumer
+# "differs" means that the file belongs to the installed Windows driver version, so no fixed hash applies.
+
+# Wi-Fi. tools/make-account-addon.py --wifi-firmware DIR reads these four files.
+# Source: https://gitlab.com/kernel-firmware/linux-firmware
+ath11k/WCN6855/hw2.0/amss.bin    | linux-firmware c362cc882ea797f059eb3471c83d82f58569543f | e12b23ddc4b8d2d2a10a651a5d6fdcd00f60fcae884d2cf5dad17627211fcdfd | package/a14-wifi (WCN6855 main firmware, 3.6510.41)
+ath11k/WCN6855/hw2.0/m3.bin      | linux-firmware c362cc882ea797f059eb3471c83d82f58569543f | 0c590881870d0e6e98fc7d393ce05690e09287933b1b535e935bf5d98b77713f | package/a14-wifi
+ath11k/WCN6855/hw2.0/board-2.bin | linux-firmware d2f64dafe28f275d763e086463968ca9ee4b05c7 | 3a92de58509ee13d417241a6b17be446fa3b0fa938c4cbd8492b1be25ae0f4a7 | package/a14-wifi (variant UX3407Q)
+ath11k/WCN6855/hw2.0/regdb.bin   | linux-firmware d2f64dafe28f275d763e086463968ca9ee4b05c7 | e1b774b1feda4cab01f5a26089124059539fc31544ac34129dce45c8ff26d645 | package/a14-wifi
+
+# GPU. tools/fetch-yoga-gpu-fw.py downloads both files at a pinned commit and checks these hashes.
+qcom/gen71500_gmu.bin | github.com/endlessm/linux-firmware 15fadb6da305801f74233d07602d174e58c4a611 | 5e655569c21bf964e0af1cb8a06e710b360fadba238d7d9d0dd1167a8395022c | package/yoga-usb/YogaAdrenoRuntime.cpp
+qcom/gen71500_sqe.fw  | github.com/endlessm/linux-firmware 15fadb6da305801f74233d07602d174e58c4a611 | eee95622aa1e487e96de55469a65c5642ce9b8c724f9da768c79fe54df760eff | package/yoga-usb/YogaAdrenoRuntime.cpp
+
+# Signed for this laptop. tools/deploy-usb-root.ps1 copies them from C:\Windows\System32\DriverStore\FileRepository to the USB drive.
+qcdxkmsucpurwa.mbn | Windows graphics driver of the UX3407QA | differs | GPU ZAP shader, package/yoga-usb/YogaAdrenoRuntime.cpp
+qcadsp8380.mbn     | Windows audio driver of the UX3407QA    | differs | Audio processor, package/yoga-usb/A14Audio.cpp
+adsp_dtbs.elf      | Windows audio driver of the UX3407QA    | differs | Audio processor, package/yoga-usb/A14Audio.cpp

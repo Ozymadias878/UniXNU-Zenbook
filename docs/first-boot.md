@@ -1,88 +1,104 @@
-# From build to first boot on the Zenbook A14
+# Start macOS on the Zenbook A14
 
-This has been run on one A14 (UX3407QA, BIOS 315): macOS 27.3 starts from the USB drive on all 8 cores and reaches its desktop,
-and the keyboard and touchpad work. Wi-Fi is built in but does not work yet. There is no sound. Files and settings are kept in a file on the USB drive.
-That part has only been tested in an emulator so far, so do not keep the only copy of anything there.
+This procedure writes an image to a USB drive, starts it on a UX3407QA and reads its log. The [device record](../porting.toml) has the
+current status of each function.
 
-## Before you start
+## Prerequisites
 
-- **Save the BitLocker recovery key.** Changing Secure Boot can make Windows ask for it at the next start. In an
-  administrator terminal, `manage-bde -status C:` shows whether the drive is encrypted, and
-  `manage-bde -protectors -get C:` prints the recovery password. Keep it somewhere other than this laptop.
-- **Use an external USB drive you can erase**, preferably a USB SSD. 32 GB is the least that works. Step 2 wipes it.
-- Never select the internal NVMe in any step. The scripts refuse disks that are not USB, or that Windows boots from.
+- `zenbook-a14-usb-root-esp.zip` from [linux-build.md](linux-build.md) or `tools/build-on-mac.sh esp`.
+- A USB drive of at least 32 GB. A USB SSD is preferable. Step 2 erases it.
+- The BitLocker recovery key, stored outside this laptop. A change of Secure Boot can make Windows ask for it. In an administrator
+  terminal, `manage-bde -status C:` shows whether the drive is encrypted and `manage-bde -protectors -get C:` prints the key.
+- About 14 GB of downloads. macOS takes 17.5 GB on the drive.
 
-## 1. Get the boot bundle
+Do not select the internal NVMe in any step. The scripts refuse disks that are not USB and disks that Windows starts from.
 
-`zenbook-a14-usb-root-esp.zip` holds the boot files and the scripts that write the drive. [linux-build.md](linux-build.md)
-describes how it is made. `tools/build-on-mac.sh` makes one on a Mac with macOS 26.2 or later and Xcode 26.6.
-Unpack it on the A14.
+## Write the USB drive
 
-## 2. Write the USB drive
+1. Unpack the archive in Windows on the laptop.
+2. Open PowerShell as administrator in the unpacked folder and list the USB disks:
 
-This erases the drive. In an administrator PowerShell, from the unpacked folder:
+   ```powershell
+   Set-ExecutionPolicy -Scope Process Bypass
+   Get-ChildItem -Recurse | Unblock-File
+   .\make-usb.ps1
+   ```
 
-    Set-ExecutionPolicy -Scope Process Bypass
-    Get-ChildItem -Recurse | Unblock-File
-    .\make-usb.ps1
+   Expected: a list of USB disks with their numbers. Nothing is changed.
+3. Write the drive. Replace `N` with its number:
 
-That lists the USB disks and changes nothing. Find your drive's number, then:
+   ```powershell
+   .\make-usb.ps1 -DiskNumber N
+   ```
 
-    .\make-usb.ps1 -DiskNumber N
+   The script shows the contents of the drive and waits for `ERASE N`. It creates an EFI partition and an exFAT partition, downloads
+   macOS from Apple to the drive, checks it and installs the image. Expected: the first 12 digits of the manifest hash.
 
-The script refuses disks that are not USB or that Windows runs from, shows what is on the drive, and waits for you to
-type `ERASE N`. It then makes a small boot partition and an exFAT data partition, downloads macOS from Apple straight
-onto the drive (about 14 GB of downloads, 17.5 GB on the drive), checks it, and installs the boot files. Nothing large is
-stored on the internal drive.
+Options:
 
-- If the download stops, run `.\make-usb.ps1 -DiskNumber N -Update` to resume it.
-- For a newer bundle, run the same `-Update` command from the new folder. macOS is not downloaded again.
-- What macOS saves is in `UniXNU\macos-27.3-26C5035r\mac-data.bin` on the drive, which takes the drive's free space. `-Update`
-  keeps it. Add `-EraseMacData` to start over with a fresh macOS. Do not copy, move or defragment the file: the kernel finds it by
-  its place on the drive, and Windows shows only its first blocks.
-- `a14-reads.bin` in the same folder is the driver's list of what macOS read at the last starts. It reads that ahead at the next one, so
-  the first start with a new drive is slower than the second. Delete it before `-Update` to begin a new list.
-- With `mac-data.bin`, macOS hears that its storage is permanent, as on a Mac. If signing in fails or takes longer since then, add
-  `a14-ephemeral=1` to `args` in the drive's `unixnu.toml`.
-- `check-mac-data.ps1` (from an administrator PowerShell) checks that file and copies what is in it to `a14-parts` next to the
-  bundle. It only reads the drive.
-- Add `-UsbPort 1` to boot from the USB-C port nearest you. The default, 0, is the one nearest the hinge.
-
-## 3. Boot
-
-1. In Windows, use Settings > System > Recovery > Advanced startup to reach the UEFI settings. Turn Secure Boot off.
-2. Unplug other USB devices. Plug the drive straight into the USB-C port chosen in step 2. The USB-A port cannot work:
-   it is on a controller this port does not drive.
-3. Choose the USB drive from the one-time boot menu. Leave the Windows boot entry and the boot order alone.
-4. Film the screen from the moment the loader appears. The last line on the panel is the most useful evidence.
-5. To stop, choose Shut Down from the Apple menu. If that does nothing, hold the power button until the laptop turns off.
-   That loses the last seconds of changes, not more. Unplug the drive and start Windows as usual.
-
-The touchpad acts as a MacBook's trackpad. If the pointer does not follow, or clicks do not register, press Ctrl+Alt+T: the
-touchpad then acts as a plain mouse (one finger moves, two scroll, a press with two fingers is a right click). The same keys
-switch back.
-
-A kernel panic stays on the screen and is written to the USB drive. Photograph it, hold the power button, and read the log.
-
-## 4. Read the log
-
-Back in Windows, with the drive attached:
-
-    python tools\read-yoga-boot-log.py <letter>:\UniXNU\macos-27.3-26C5035r\kernel-boot-log.bin > boot.txt
-
-If it reports no committed logs, the kernel stopped before USB storage started, and the screen is the only evidence. macOS starts
-with a black screen and a progress bar, because drawing each line of text held up the whole start by about 10 ms. To see the
-kernel's text, add `vc-text=1` to `kernel_args` in `board.toml`, or to `args` in the drive's `unixnu.toml`.
-
-| What you see | Where to look |
+| Option | Effect |
 | --- | --- |
-| Drive missing from the boot menu | Secure Boot, or the EFI partition's type |
-| Loader text, then a reset or black screen | Loader memory map and `dts/zenbook_a14.dts` |
-| Fewer than 8 cores in `up=` | `patches/armcpu/purwa-8-cpu.patch` |
-| Stops at `A14 USB: root on USB-C port` | Wrong port, or `a14-usb-port` in `unixnu.toml` |
+| `-Update` | Resumes a download, or installs a newer image. Keeps macOS and the saved data |
+| `-UsbPort 1` | Starts from the USB-C port nearest the user. The default 0 is the port nearest the hinge |
+| `-EraseMacData` | With `-Update`: deletes the saved data and starts with a new Data volume |
 
-Logs can contain device identifiers. Do not commit them.
+## Start
 
-## Undo
+1. In Windows, open Settings > System > Recovery > Advanced startup, go to the UEFI settings and turn Secure Boot off.
+2. Disconnect other USB devices. Connect the drive directly to the USB-C port selected above. The USB-A port cannot start macOS.
+3. Select the USB drive in the one-time boot menu. Do not change the Windows boot entry or the boot order.
+4. Expected: loader text, a progress bar, then the desktop. The first start with a new drive takes longer than the next ones, because
+   `a14-reads.bin` does not have the list of files to read ahead yet.
+5. To stop, choose Shut Down in the Apple menu. When that has no effect, hold the power button until the laptop turns off. The last
+   seconds of changes are then lost.
+6. Disconnect the drive and start Windows.
 
-Turn Secure Boot back on and unplug the drive. No step above changes the internal drive.
+When the pointer does not follow the touchpad, press Ctrl+Alt+T. The touchpad then works as a mouse: one finger moves, two fingers
+scroll, and a press with two fingers is a right click. The same keys return to trackpad mode.
+
+## Read the log
+
+1. In Windows, connect the drive.
+2. In the folder of this repository, replace `E` with the letter of the drive and run:
+
+   ```powershell
+   python tools\read-yoga-boot-log.py E:\UniXNU\macos-27.3-26C5035r\kernel-boot-log.bin > boot.txt
+   ```
+
+   Expected: the kernel log of the last run. When the tool reports no committed logs, the kernel stopped before USB storage started.
+3. Compare the log with this table:
+
+| Observation | Next check |
+| --- | --- |
+| The drive is missing in the boot menu | Secure Boot, and the type of the EFI partition |
+| Loader text, then a reset or a black screen | The loader's memory map and `dts/zenbook_a14.dts` |
+| `up=` is not `0xff` | `patches/armcpu/purwa-8-cpu.patch` |
+| The log stops at `A14 USB: root on USB-C port` | The port in use, and `a14-usb-port` in `unixnu.toml` |
+| A kernel panic on the screen | Photograph it, hold the power button, then read the log |
+
+To show kernel text on the panel, add `vc-text=1` to `args` in `unixnu.toml` on the EFI partition. Each line takes about 10 ms.
+
+A full log can contain network names, addresses and account names. Do not publish it.
+
+## Saved data
+
+| File in `UniXNU\macos-27.3-26C5035r` | Content |
+| --- | --- |
+| `mac-data.bin` | Files and settings of macOS. Do not copy, move or defragment it. The kernel uses its position on the drive |
+| `a14-reads.bin` | Files that macOS read at the last starts. Delete it before `-Update` to create a new list |
+| `kernel-boot-log.bin` | The kernel log. Its date does not change |
+
+To check the saved data, run `check-mac-data.ps1` in an administrator PowerShell. It only reads the drive and copies the data to
+`a14-parts` next to the image.
+
+macOS sees `mac-data.bin` as permanent storage. When login fails, add `a14-ephemeral=1` to `args` in `unixnu.toml`.
+
+## Remove
+
+Turn Secure Boot on and disconnect the drive. The internal drive has not been changed.
+
+## Next steps
+
+- Record the result in [results.md](results.md) and [porting.toml](../porting.toml).
+- [Bring-up order](https://unixnu.com/porting/bring-up)
+- [Log capture](https://unixnu.com/porting/log-capture)

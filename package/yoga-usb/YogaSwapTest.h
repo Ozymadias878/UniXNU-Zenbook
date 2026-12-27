@@ -296,3 +296,35 @@ void yoga_swap_test(void *, wait_result_t) {
     yoga_store_test();
 }
 }
+
+// The same for the second screen (package/a14-hdmi, a14-hdmi=2), whose pixels are in ordinary memory.
+extern "C" __attribute__((noinline, cold, minsize)) void a14_hdmi_test(IOService *display, uint32_t w, uint32_t h, const uint8_t *(*front)(void)) {
+    IOUserClient *any = nullptr;
+    const IOReturn rc = display->newUserClient(kernel_task, kernel_task, 0, &any);
+    auto *client = OSDynamicCast(IOUserClient2022, any);
+    OSDictionary *match = IOService::serviceMatching("IOSurfaceRoot");
+    IOService *root = match ? IOService::waitForMatchingService(match, 1000000000ULL) : nullptr;
+    if (match) match->release();
+    auto *record = static_cast<YogaSwapRecord *>(IOMallocZeroData(sizeof(YogaSwapRecord)));
+    if (!client || !root || !record) { IOLog("A14 HDMI test: client=%x FAIL\n", (unsigned)rc); return; }
+    unsigned failures = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        OSObject *surface = yoga_test_surface(root, w, h, i & 1);
+        const bool painted = surface && yoga_test_paint(surface, w, h, i);
+        const bool shown = painted && yoga_test_present(client, record, surface, {0, 0, w, h}, {0, 0, w, h});
+        const uint8_t *pixels = front();
+        const uint32_t stride = (w * 4 + 255) & ~255u;
+        uint32_t wrong = pixels ? 0 : w * h;
+        for (uint32_t y = 0; pixels && y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) {
+                const YogaColor c = yoga_test_color(x, y, w, h, i);
+                const uint8_t *p = pixels + uint64_t(y) * stride + 4 * x;
+                wrong += p[0] != c.b / 4 || p[1] != c.g / 4 || p[2] != c.r / 4;
+            }
+        failures += !shown || wrong;
+        IOLog("A14 HDMI test: %u painted=%u shown=%u wrong pixels=%u of %u\n", i, painted, shown, wrong, w * h);
+        if (surface) surface->release();
+    }
+    IOLog("A14 HDMI test: %s\n", failures ? "FAIL" : "PASS");
+    IOFreeData(record, sizeof(*record));
+}

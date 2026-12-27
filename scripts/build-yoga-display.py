@@ -506,6 +506,39 @@ for i, (name, _) in enumerate(object_vtable(usb_raw, object_symbols(usb_raw), '_
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](usb_objects[0])
 extra_objects += usb_objects
 extra_sources += [usb_abi_path, usb_src, usb_src.with_name('A14UsbPower.h')]
+# The HDMI socket, a second subclass of the display family's class. Names that NativeLegacyDisplay does not use get a stub of their own.
+hdmi_src = device / 'package/a14-hdmi/A14Hdmi.cpp'
+hdmi_out = out / 'hdmi'
+hdmi_out.mkdir(parents=True, exist_ok=True)
+compile_cpp(hdmi_src, hdmi_out / 'A14Hdmi.o', ('-Oz', '-I', str(out), '-I', str(gop.parent), '-Wno-missing-designated-field-initializers', '-Wno-unused-function'))
+hdmi_raw = (hdmi_out / 'A14Hdmi.o').read_bytes()
+hdmi_found = object_symbols(hdmi_raw)
+hdmi_slots, hdmi_known, hdmi_new = ctx['slots'], ctx['bindings'], {}
+hdmi_entries = object_vtable(hdmi_raw, hdmi_found, '__ZTV13A14HdmiScreen', len(hdmi_slots) + 1)
+require(all(hdmi_entries[:len(hdmi_slots)]) and not hdmi_entries[len(hdmi_slots)], f'A14HdmiScreen: exactly the {len(hdmi_slots)} entries')
+hdmi_owned = 0
+for i, (name, word) in enumerate(hdmi_entries[:len(hdmi_slots)]):
+    require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and (word >> 32) & 0xffff == hdmi_slots[i][1],
+            f'A14HdmiScreen slot {i} ({name}) signed with the original diversity')
+    if name.startswith(('__ZN13A14HdmiScreen', '__ZNK13A14HdmiScreen')):
+        hdmi_owned += 1
+    elif '25IOMobileFramebufferLegacy' in name:
+        require(i not in ctx['pure'], f'A14HdmiScreen slot {i}: the abstract original slot is implemented')
+        if name not in hdmi_known:
+            require(hdmi_new.setdefault(name, hdmi_slots[i][0] + slide) == hdmi_slots[i][0] + slide, f'{name}: one original address')
+        else:
+            require(hdmi_known[name] == hdmi_slots[i][0] + slide, f'A14HdmiScreen slot {i} ({name}) is the original entry')
+    else:
+        require(i < BASE, f'A14HdmiScreen slot {i} ({name}) is a kernel method within the IOService slots')
+hdmi_missing = {n for n, _, k in hdmi_found if k == 1 and 'IOMobileFramebufferLegacy' in n} - set(hdmi_known) - set(hdmi_new)
+require(not hdmi_missing, f'A14HdmiScreen: imports bound to the collection: {sorted(hdmi_missing)}')
+hdmi_late = hdmi_out / 'A14Hdmi.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_A14Hdmi.cpp', hdmi_out / 'A14Hdmi.o', hdmi_late])
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](hdmi_late)
+extra_objects += [hdmi_late, *(emit_collection_bindings(hdmi_out, 'hdmi', set(hdmi_new), hdmi_new) if hdmi_new else [])]
+extra_sources += [hdmi_src, hdmi_src.with_name('A14HdmiLink.h'), hdmi_src.with_name('ShengDpCore.h')]
+print(f'A14HdmiScreen: {hdmi_owned} own entries, {len(hdmi_new)} more original bindings, {len(hdmi_slots)} diversities match')
 
 archive = out / 'libNativeLegacyDisplay.late.a'
 archive.unlink(missing_ok=True)

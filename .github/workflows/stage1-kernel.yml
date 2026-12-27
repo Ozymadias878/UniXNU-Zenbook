@@ -2,6 +2,7 @@ name: Zenbook A14 (macOS 27.3 USB root ESP)
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

@@ -47,6 +47,7 @@ extern void a14_backlight_probe(void);
 extern void a14_sleep_probe(void);
 extern void a14_audio_probe(void);
 extern void a14_ports_probe(void);
+extern void a14_hdmi_probe(void);
 extern int yoga_read_file(const char *path, off_t offset, char *out, int bytes);
 extern int yoga_window_server_pid(void);
 extern uint64_t xhci_now_us(void);
@@ -223,6 +224,7 @@ void native_legacy_display_late_probe(void) {
     a14_sleep_probe();
     a14_audio_probe();
     a14_ports_probe();
+    a14_hdmi_probe();
     a14_wifi_probe();
 }
 

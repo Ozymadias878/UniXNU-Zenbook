@@ -15,7 +15,7 @@ namespace a14 {
 template<class Io>
 class SoundRecorder {
     using G = SoundGraph;
-    static constexpr uint32_t kStuckMs = 2000;
+    static constexpr uint32_t kStuckMs = 2000, kSettle = 14400;  // frames before it counts how loud it is: the first ones are noise
     Io &io;
     Mics<Io> mics;
     uint32_t *const pieces[2];
@@ -27,11 +27,17 @@ class SoundRecorder {
     __attribute__((noinline, cold)) void show(const char *what, uint32_t ms) {
         if (runs <= 20) io.say("A14 audio: %s, headset=%u, run %u, step %u status=%x, %u frames in %u ms, loudest left=%d right=%d of 32768, gaps=%u dropped=%u\n",
                                what, unsigned(ear), runs, graph().step, graph().failed, frames, ms - sinceMs, peak[0], peak[1], ring.gaps, ring.dropped);
+        if (on && !ear && !peak[0] && !peak[1] && runs <= 20)
+            io.say("A14 audio: microphones silent, supply=%x clock=%x data high %u of 64, path=%x %x pins=%x %x\n", jack ? jack->get(0x3022) : -1,
+                   io.read(kVoice, 0x84), mics.high(), io.read(kVoice, 0x400), io.read(kVoice, 0x404), io.read(kPins, 0x6000), io.read(kPins, 0x7000));
     }
     void quiet() {
         __atomic_store_n(&recording, 0u, __ATOMIC_RELEASE);
         if (on && ear) jack->unlisten();
-        else if (on) mics.stop();
+        else if (on) {
+            mics.stop();
+            if (jack) jack->supply(false);
+        }
         on = false;
     }
     __attribute__((noinline, cold)) void fail(uint32_t ms) {
@@ -76,8 +82,10 @@ public:
             sinceMs = ms;
             on = true;
             muted = ear;
-            if (!ear) mics.start();
-            else if (!jack->listen()) {
+            if (!ear) {
+                if (jack) jack->supply(true);
+                mics.start();
+            } else if (!jack->listen()) {
                 fail(ms);
                 return 0;
             }
@@ -108,7 +116,7 @@ public:
         io.flush(piece, G::kPieceBytes);
         for (uint32_t i = 0; i < 2 * n; ++i) {
             const int v = int16_t(piece[i / 2] >> 16 * (i % 2)), size = v < 0 ? -v : v;
-            if (size > peak[i % 2]) peak[i % 2] = size;
+            if (frames >= kSettle && size > peak[i % 2]) peak[i % 2] = size;
         }
         ring.write(piece, n, __atomic_load_n(&cycle, __ATOMIC_RELAXED));
         frames += n;
