@@ -1,0 +1,26 @@
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -554,6 +554,23 @@
+ void
+ IOPlatformExpert::PMRegisterDevice(IOService * theNub, IOService * theDevice)
+ {
++	/*
++	 * A Mac's platform expert puts a USB device below its port in the power tree,
++	 * and the USB family relies on it: a port lets its power level float once
++	 * its device is on, and the device's need for power is what keeps the port
++	 * out of suspend. Below the root domain the device held nothing, and the
++	 * port was suspended (U3) before the first descriptor was read. An emulated
++	 * controller transfers through a suspended port, a real one does not.
++	 *
++	 * a14-usb-power-tree=0 puts the device below the root domain again.
++	 */
++	uint32_t enabled = 1;
++	if (theNub && theDevice && theNub != theDevice &&
++	    theNub->metaCast("AppleUSBHostPort") && theDevice->metaCast("IOUSBHostDevice") &&
++	    (!PE_parse_boot_argn("a14-usb-power-tree", &enabled, sizeof(enabled)) || enabled != 0) &&
++	    theNub->addPowerChild(theDevice) == IOPMNoErr) {
++		return;
++	}
+ 	root->addPowerChild( theDevice );
+ }
+ 

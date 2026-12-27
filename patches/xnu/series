@@ -34,3 +34,4 @@ a14-signed-blocks.patch
 a14-power-interest.patch
 a14-hdmi-memory.patch
 a14-slow-registers.patch
+a14-usb-power-tree.patch

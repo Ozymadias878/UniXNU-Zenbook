@@ -65,6 +65,14 @@ public:
         IOLog("%s: supply %s %u mV address=%x\n", who, name, millivolts, address);
         return found;
     }
+    // Off again, for a supply that feeds one thing only.
+    bool railOff(const char *name) const {
+        uint32_t address = 0, aux[2] = {};
+        const bool found = find(name, address, aux);
+        if (found) send(address + 4, 0);
+        IOLog("%s: supply %s off address=%x\n", who, name, address);
+        return found;
+    }
     // The voltage of the logic that PCIe4 is in: the first level from "turbo" (384) on, which is above what the link needs (256).
     void level(const char *name) const {
         uint32_t address = 0, aux[2] = {}, list = 0, bytes = 0, index = 0, value = 0;

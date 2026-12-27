@@ -124,10 +124,10 @@ public:
     bool used;              // something is plugged in
     bool restart;           // asks the timer for a new start of the controller
     // What macOS's driver writes to the log: bit 0 (its default) faults, 1 errors, 2 the result of each command, 3 the steps of adding a device.
-    void explain(bool on) {
-        const auto set = [on](void *object, uint32_t offset, uint32_t bits) {
-            auto *flags = reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(object) + offset);
-            *flags = on ? *flags | bits : *flags & ~bits;
+    // On for good: these are lines per device and per failure, not per transfer, and the first transfer that fails is what has to be read.
+    void explain() {
+        const auto set = [](void *object, uint32_t offset, uint32_t bits) {
+            *reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(object) + offset) |= bits;
         };
         set(this, 0x534, 1u << 1 | 1u << 3);
         if (void *commands = *reinterpret_cast<void **>(reinterpret_cast<uint8_t *>(this) + 0xf48)) set(commands, 0x1860, 1u << 1 | 1u << 2);
@@ -224,7 +224,7 @@ struct Hardware {
 struct Host {
     A14Xhci *driver;
     const char *name;
-    uint32_t now, told, same, reports;
+    uint32_t now, told, same, reports, asleep;
     uint32_t ports[8], changes;         // PORTSC as last written to the log
     a14::Stuck stuck;
     const a14::UsbCore *core;
@@ -342,7 +342,15 @@ A14_RARE void power(IOService *service, unsigned long state, IOService *from)
     if (!from) service->powerStateDidChangeTo(kIOPMPowerOn, state, service);
 }
 
-struct Seen { uint32_t devices, sum, others; };
+struct Seen { uint32_t devices, sum, others, asleep; };
+
+// The class a service hangs below in the power tree: its port for a USB device (a14-usb-power-tree.patch), not the root domain.
+A14_RARE const char *powerParent(IOService *service)
+{
+    IORegistryEntry *link = service->getParentEntry(gIOPowerPlane);
+    IORegistryEntry *parent = link ? link->getParentEntry(gIOPowerPlane) : nullptr;
+    return parent ? parent->getMetaClass()->getClassName() : "nothing";
+}
 
 A14_RARE void visit(IOService *parent, unsigned depth, Seen &seen, bool tell)
 {
@@ -355,11 +363,22 @@ A14_RARE void visit(IOService *parent, unsigned depth, Seen &seen, bool tell)
             OSNumber *value = OSDynamicCast(OSNumber, service->getProperty(key));
             return value ? value->unsigned32BitValue() : 0;
         };
+        // Bit 4 of their log settings: a line for each change of power state ("kPowerStateOn -> kPowerStateSuspended"), and why.
+        if (port || device) *reinterpret_cast<volatile uint32_t *>(reinterpret_cast<uint8_t *>(service) + (port ? 0xb0 : 0x140)) |= 1u << 4;
         if (device) {
             ++seen.devices;
             seen.sum += uint32_t(service->getRegistryEntryID()) * 31 + 1;
+            // A port (on is 3) must not be suspended while its device is on (2): a real controller transfers nothing then, and does not even
+            // answer the command that stops the transfer. The power tree prevents it. Should it happen all the same, ask for the port here.
+            if (service->getPowerState() == 2 && parent->metaCast("AppleUSBHostPort") && parent->getPowerState() < 3) {
+                ++seen.asleep;
+                parent->changePowerStateTo(3);
+            }
         } else ++seen.others;
-        if (tell && !port) IOLog("A14 ports: %*s%s %x:%x speed=%u\n", int(depth), "", service->getMetaClass()->getClassName(), number("idVendor"),
+        if (tell && device) IOLog("A14 ports: %*s%s %x:%x speed=%u power=%u of port's %u below %s\n", int(depth), "", service->getMetaClass()->getClassName(),
+                        number("idVendor"), number("idProduct"), number("Device Speed"), unsigned(service->getPowerState()),
+                        unsigned(parent->getPowerState()), powerParent(service));
+        else if (tell && !port) IOLog("A14 ports: %*s%s %x:%x speed=%u\n", int(depth), "", service->getMetaClass()->getClassName(), number("idVendor"),
                         number("idProduct"), number("Device Speed"));
         // With power management the ports only have to be asked, and what hangs on them follows.
         if ((port || !managed) && service->getProperty("IOPowerManagement")) {
@@ -402,7 +421,7 @@ A14_RARE void care(Host &host, bool test)
         if (host.changes++ < 200) IOLog("A14 ports: %s port %u is %x, status=%x\n", host.name, i + 1, now, op[1]);
         news = true;
     }
-    host.driver->explain(!host.driver->used);
+    host.driver->explain();
     const bool again = host.stuck.look(connected, host.driver->used) || test;
     if ((news && connected && !host.driver->used && host.changes < 40) || again) details(host);
     if (!again) return;
@@ -418,6 +437,12 @@ A14_RARE void look(Host &host, bool force)
     power(host.driver, 3, nullptr);
     visit(host.driver, 0, seen, false);
     host.driver->used = seen.devices != 0;
+    if (seen.asleep && host.asleep < 20) {
+        const volatile uint32_t *op = host.driver->registers + (host.driver->registers[0] & 0xff) / 4;
+        IOLog("A14 ports: %s has %u suspended port(s) below a device that is on, asked for them (%u):", host.name, seen.asleep, ++host.asleep);
+        for (uint32_t i = 0; i < host.driver->registers[1] >> 24 && i < 8; ++i) IOLog(" %x", op[0x100 + 4 * i]);
+        IOLog("\n");
+    }
     // Said once it has been the same for two seconds, and not forever if a device keeps coming and going.
     const uint32_t now = seen.sum + seen.others;
     host.same = now == host.now ? host.same + 1 : 0;
@@ -427,7 +452,8 @@ A14_RARE void look(Host &host, bool force)
     ++host.reports;
     const volatile uint32_t *op = host.driver->registers + (host.driver->registers[0] & 0xff) / 4;
     const uint32_t ports = host.driver->registers[1] >> 24;
-    IOLog("A14 ports: %s devices=%u limits=%x cmd=%x status=%x", host.name, seen.devices, host.driver->registers[1], op[0], op[1]);
+    IOLog("A14 ports: %s devices=%u limits=%x cmd=%x status=%x power=%u", host.name, seen.devices, host.driver->registers[1], op[0], op[1],
+          unsigned(host.driver->getPowerState()));
     for (uint32_t i = 0; i < ports && i < 8; ++i) IOLog(" %x", op[0x100 + 4 * i]);
     IOLog("\n");
     if (seen.devices) visit(host.driver, 1, seen, true);

@@ -77,7 +77,9 @@ int main()
         assert(run(5, 250) == 8 && run(5, 100) == 5);
         assert(run(100, 5000) == 8);
         assert(run(100, 8, 905) == 5 && run(100, 1000, 870) == 5 && run(100, 8, 840) == 8);   // too hot, until it has cooled down
-        assert(run(100, 8, 9999) == 5);                    // no sensor
+        assert(run(100, 8, a14::GpuPace::kHot) == 5);      // no sensor
+        assert(run(100, 8, 985) == 2 && run(100, 1000, 930) == 2 && run(100, 8, 915) == 5);      // much too hot
+        run(100, 8, 500);
         assert(run(0, 1100) == 2 && run(80, 32) == 8);
         // Nothing above the usual level.
         pace = {1, 3, 3, 3};

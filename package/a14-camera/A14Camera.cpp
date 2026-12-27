@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// The laptop's colour camera, an OmniVision OV02C10 on the chip's own camera inputs (not USB). Stage 1 of 4: once after each start this
+// gives the sensor power for about three seconds, with the white light next to the lens on, asks it over the control bus who it is, and
+// switches everything off again. The sensor is never told to make pictures, and no picture data exists anywhere in this stage.
+// The wiring is that of Linux x1-asus-zenbook-a14.dtsi in github.com/sppidy/linux (a14/jg-qcom-7.1-rc-6): control bus CCI 1, bus 1, address
+// 0x36; clock CAM_CC_MCLK4 on GPIO 100; reset GPIO 237, active low; supplies L3M (1.8 V) and L7B (2.8 V); light GPIO 110, active high.
+// A14CamPower.h is the only place that gives the sensor power, and it keeps the light on for as long as the sensor has any.
+// Never log picture data. Stage 1 has none; later stages log sizes and counts only.
+// A byte on the USB drive counts starts that did not survive this: after two, the next start leaves the camera alone.
+// Boot argument a14-camera: 0 off, 2 the emulator's test (plain memory in place of the registers).
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include <kern/thread.h>
+#include <pexpert/pexpert.h>
+#include "../yoga-usb/A14Rpmh.h"
+#include "A14CamClock.h"
+#include "A14CamPower.h"
+#include "A14Cci.h"
+
+extern "C" {
+bool yoga_safe_mmio_rd32(const volatile uint32_t *, uint32_t *, uint64_t *);
+bool yoga_safe_mmio_wr32(volatile uint32_t *, uint32_t, uint64_t *);
+int a14_drive_mark(uint32_t at, int value);     // YogaUsbTransport.cpp
+void a14_camera_probe(void);
+}
+
+// The kernel's __TEXT is nearly full, and this runs once.
+#define A14_RARE __attribute__((noinline, cold, minsize))
+
+namespace {
+
+constexpr uint32_t kGcc = 0x00100000, kTlmm = 0x0f100000, kCamCc = 0x0ade0000, kCci = 0x0ac16000;
+constexpr unsigned kBus = 1, kAddress = 0x36;
+constexpr unsigned kLight = 110, kClockPin = 100, kReset = 237, kSda = 235, kScl = 236;
+constexpr uint16_t kIdRegister = 0x300a, kId = 0x5602;
+constexpr uint32_t kMarkAt = 29;        // in the header of a14-adsp.bin (A14Adsp.h)
+constexpr int kTry = 1;                 // the mark is kTry << 2 | starts that did not come back
+constexpr unsigned kStartAfterMs = 60000, kLightMs = 3000;
+
+struct Window {
+    volatile uint32_t *base = nullptr;
+    bool plain = false;     // the emulator's: memory, where nothing ever changes by itself
+    A14_RARE bool open(uint64_t address, uint32_t bytes) {
+        if (plain) {
+            base = static_cast<volatile uint32_t *>(IOMallocZeroData(bytes));
+            return base != nullptr;
+        }
+        IODeviceMemory *memory = IODeviceMemory::withRange(address, bytes);
+        IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;     // for the life of the kernel
+        OSSafeReleaseNULL(memory);
+        base = map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
+        return base != nullptr;
+    }
+    // An access that faults gives all ones.
+    uint32_t read(uint32_t reg) const {
+        uint32_t value = ~0u;
+        if (plain) return base[reg / 4];
+        return yoga_safe_mmio_rd32(base + reg / 4, &value, nullptr) ? value : ~0u;
+    }
+    void write(uint32_t reg, uint32_t value) const {
+        if (plain) base[reg / 4] = value;
+        else (void)yoga_safe_mmio_wr32(base + reg / 4, value, nullptr);
+    }
+    void delay(unsigned us) const { IODelay(us); }
+    void sleep(unsigned ms) const { IOSleep(ms); }
+};
+
+using Clock = a14::CamClock<Window, Window>;
+
+struct Camera {
+    Window gcc, tlmm, cc, cci;
+    const A14Rpmh<Window> *rails;       // null: the supplies cannot be switched, so the sensor stays off
+    unsigned mode;
+};
+Camera cam;
+
+A14_RARE void next(const char *what)
+{
+    // The log gets time to reach the USB drive, so that a step that hangs the machine is its last line.
+    IOLog("A14 camera: next: %s\n", what);
+    IOSleep(300);
+}
+
+// TLMM: bits 1:0 pull (1 down, 3 up), 5:2 function, 8:6 strength (2 mA steps), 9 output. An egpio pin (bit 11) obeys this processor only
+// while bit 12 is set. level: -1 leaves the output alone.
+A14_RARE void pin(unsigned number, uint32_t config, int level)
+{
+    if (cam.tlmm.read(number * 0x1000) & 1u << 11) config |= 1u << 12;
+    if (level >= 0) cam.tlmm.write(number * 0x1000 + 4, level ? 2 : 0);
+    cam.tlmm.write(number * 0x1000, config);
+}
+
+// What A14CamPower.h switches.
+struct Board {
+    void light(bool on) const { pin(kLight, 1u << 9, on); }
+    // The level at the pin itself, not the one that was asked for.
+    bool lightIsOn() const {
+        const uint32_t v = cam.tlmm.read(kLight * 0x1000 + 4);
+        return v != ~0u && (v & 1);
+    }
+    bool supply(unsigned which, bool on) const {
+        const char *name = which ? "ldob7" : "ldom3";
+        if (!cam.rails) return !on;
+        return on ? cam.rails->rail(name, which ? 2800 : 1800) : cam.rails->railOff(name);
+    }
+    bool clock(bool on) const {
+        pin(kClockPin, 7u << 6 | (on ? 1u << 2 : 1u), -1);     // 16 mA; without the clock a plain input, pulled down
+        return Clock{cam.gcc, cam.cc}.sensorClock(on);
+    }
+    void reset(bool held) const { pin(kReset, 1u << 9, held ? 0 : 1); }
+    void sleep(unsigned ms) const { IOSleep(ms); }
+};
+
+A14_RARE void busPins(bool on)
+{
+    const uint32_t config = 1u << 2 | (on ? 3u : 1u);      // the bus's function; pulled up in use, down otherwise, as Linux does
+    pin(kSda, config, -1);
+    pin(kScl, config, -1);
+}
+
+A14_RARE void logState(const char *when)
+{
+    // The clock controller's registers are read only after its bus clock was asked for.
+    IOLog("A14 camera: %s: light=%x/%x reset=%x/%x clock pin=%x domain=%08x/%08x ahb=%08x axi=%08x cci=%08x mclk=%08x sources=%x/%x/%x/%x\n", when,
+          cam.tlmm.read(kLight * 0x1000), cam.tlmm.read(kLight * 0x1000 + 4), cam.tlmm.read(kReset * 0x1000), cam.tlmm.read(kReset * 0x1000 + 4),
+          cam.tlmm.read(kClockPin * 0x1000), cam.cc.read(Clock::TitanTop), cam.cc.read(Clock::TitanTop + 4), cam.cc.read(Clock::CpasAhb),
+          cam.cc.read(Clock::Axi), cam.cc.read(Clock::Cci1), cam.cc.read(Clock::Mclk4), cam.cc.read(Clock::SlowAhbSource + 4),
+          cam.cc.read(Clock::AxiSource + 4), cam.cc.read(Clock::Cci1Source + 4), cam.cc.read(Clock::Mclk4Source + 4));
+}
+
+// The whole of stage 1. Answers whether the sensor said who it is.
+A14_RARE bool selfTest()
+{
+    cam.gcc.plain = cam.tlmm.plain = cam.cc.plain = cam.cci.plain = cam.mode == 2;
+    if (!cam.gcc.open(kGcc, 0x60000) || !cam.tlmm.open(kTlmm, 0x100000) || !cam.cc.open(kCamCc, 0x20000) || !cam.cci.open(kCci, 0x1000) ||
+        cam.tlmm.read(kLight * 0x1000) == ~0u || cam.gcc.read(Clock::GccCameraAhb) == ~0u) {
+        IOLog("A14 camera: this machine has no such hardware\n");
+        return false;
+    }
+    A14Rpmh<Window> rails{"A14 camera"};
+    cam.rails = cam.mode != 2 && rails.open() ? &rails : nullptr;
+    IOLog("A14 camera: found, light=%x/%x reset=%x/%x gcc=%08x/%08x supplies=%u\n", cam.tlmm.read(kLight * 0x1000), cam.tlmm.read(kLight * 0x1000 + 4),
+          cam.tlmm.read(kReset * 0x1000), cam.tlmm.read(kReset * 0x1000 + 4), cam.gcc.read(Clock::GccCameraAhb), cam.gcc.read(Clock::GccCameraXo),
+          unsigned(cam.rails != nullptr));
+    const Clock clock{cam.gcc, cam.cc};
+    a14::Cci<Window> bus{cam.cci};
+    Board board;
+    a14::CamPower<Board> power{board};
+
+    next("the camera's clocks and power domain");
+    const int clockStep = clock.on();
+    logState("clocks");
+    IOLog("A14 camera: clocks failed at=%d\n", clockStep);
+    bool answered = false;
+    if (!clockStep) {
+        next("the control bus");
+        busPins(true);
+        const bool started = bus.start(kBus);
+        IOLog("A14 camera: bus version=%x started=%u\n", cam.cci.read(0), unsigned(started));
+        if (started) {
+            next("the sensor's power, with the light");
+            const int powerStep = power.on();
+            logState("sensor on");
+            IOLog("A14 camera: sensor power failed at=%d\n", powerStep);
+            if (!powerStep) {
+                uint8_t id[2] = {};
+                int error = 0;
+                for (unsigned i = 0; i < 3 && !answered; ++i) {
+                    if (i) IOSleep(20);
+                    error = bus.readRegister(kBus, kAddress, kIdRegister, id, 2);
+                    answered = !error && (id[0] << 8 | id[1]) == kId;
+                }
+                IOLog("A14 camera: sensor id=%02x%02x error=%d events=%08x answered=%u (an OV02C10 says 5602)\n", id[0], id[1], error,
+                      bus.lastStatus, unsigned(answered));
+                IOSleep(kLightMs);      // long enough to see the light
+                power.off();
+            }
+        }
+        busPins(false);
+    }
+    clock.off();
+    logState("off");
+    cam.rails = nullptr;
+    return answered;
+}
+
+[[noreturn]] A14_RARE void end()
+{
+    thread_terminate(current_thread());
+    __builtin_unreachable();
+}
+
+A14_RARE void begin(void *, wait_result_t)
+{
+    thread_set_thread_name(current_thread(), "a14-camera");
+    if (cam.mode == 2) {
+        IOSleep(3000);
+        const bool answered = selfTest();
+        IOLog("A14 camera: self-test ended, answered=%u\n", unsigned(answered));
+        end();
+    }
+    IOSleep(kStartAfterMs);
+    int mark = -1;
+    for (unsigned i = 0; i < 150 && mark < 0; ++i) {
+        if (i) IOSleep(200);
+        mark = a14_drive_mark(kMarkAt, -1);
+    }
+    const int tries = mark >> 2 == kTry ? mark & 3 : 0;
+    const bool go = mark >= 0 && a14_drive_mark(kMarkAt, tries < 2 ? kTry << 2 | (tries + 1) : 0) >= 0 && tries < 2;
+    IOLog("A14 camera: mark=%d go=%u\n", mark, unsigned(go));
+    if (go) {
+        const bool answered = selfTest();
+        IOLog("A14 camera: self-test ended, answered=%u, mark cleared=%d\n", unsigned(answered), a14_drive_mark(kMarkAt, 0));
+    } else IOLog("A14 camera: left alone at this start\n");
+    end();
+}
+
+}  // namespace
+
+extern "C" A14_RARE void a14_camera_probe(void)
+{
+    cam.mode = 1;
+    PE_parse_boot_argn("a14-camera", &cam.mode, sizeof cam.mode);
+    if (!cam.mode) return;
+    thread_t thread = nullptr;
+    if (kernel_thread_start(begin, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}

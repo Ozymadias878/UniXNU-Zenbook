@@ -11,13 +11,15 @@ struct GpuPace {
     static constexpr uint32_t kMuch = 30, kLittle = 12;            // percent
     static constexpr uint32_t kCalmUs = 300000, kIdleUs = 1000000;
     static constexpr int kHot = 900, kCool = 850;                  // tenths of a degree; Linux slows down at 95 degrees
+    static constexpr int kVeryHot = 980, kLessHot = 920;
     uint32_t low, usual, top;   // levels
     uint32_t now;
     uint32_t calmUs = 0, idleUs = 0;
-    bool hot = false;
+    bool hot = false, veryHot = false;
 
     uint32_t next(uint32_t busyUs, uint32_t us, int temperature) {
         hot = temperature >= (hot ? kCool : kHot);
+        veryHot = temperature >= (veryHot ? kLessHot : kVeryHot);
         const uint32_t percent = us ? uint32_t(uint64_t(busyUs) * 100 / us) : 0;
         idleUs = busyUs ? 0 : idleUs + us;
         calmUs = percent < kLittle ? calmUs + us : 0;
@@ -25,6 +27,7 @@ struct GpuPace {
         else if (idleUs >= kIdleUs) now = low;
         else if ((busyUs && now == low) || (now == top && calmUs >= kCalmUs)) now = usual;
         if (hot && now == top) now = usual;
+        if (veryHot) now = low;
         return now;
     }
     // How long until the next look.

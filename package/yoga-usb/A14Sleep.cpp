@@ -49,6 +49,7 @@ int sync_internal(void);
 void yoga_data_commit(void) __attribute__((weak));
 void yoga_bootlog_critical(void);
 int PE_current_console(PE_Video *info);
+void a14_heat_asleep(bool first);              // A14Heat.cpp: goes on telling the fan's controller the temperature
 extern volatile uint64_t a14_asleep_ticks;     // YogaUsbTransport.cpp: its clock stands still in a sleep
 }
 
@@ -95,8 +96,10 @@ void prepare() {
     for (uint64_t i = 0; screen && i < screenBytes / 4; ++i) screen[i] = 0;
     __asm__ volatile("dsb sy" ::: "memory");
     sleptAt = counter();
+    a14_heat_asleep(true);
 }
 int tick() {
+    a14_heat_asleep(false);
     cause = wake.step(low(lidPin), low(keyPin), low(touchPin));
     return cause != a14::WakeWatch::Nothing;
 }

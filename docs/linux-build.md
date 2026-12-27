@@ -61,10 +61,10 @@ on a Mac.
 
 ## Host tests
 
-Run from this repository. Expected: a line with PASS for each of the 25 tests.
+Run from this repository. Expected: a line with PASS for each of the 27 tests.
 
     for t in tests/a14-*.cpp tests/yoga-data-*.cpp; do
-      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I tests "$t" -o /tmp/host-test &&
+      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I package/a14-camera -I tests "$t" -o /tmp/host-test &&
         /tmp/host-test | tail -n 1
     done
 
@@ -118,10 +118,14 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   `unarmed=0 core failures=0`, and the test's core works again afterwards: run the display test after it. QEMU has no lid and no
   keyboard. Their part has a host test: `g++ -std=c++20 tests/a14-sleep.cpp -o /tmp/a14-sleep && /tmp/a14-sleep`.
 
+- **Temperature test:** in the same copy, add `a14-heat=2`. Expected: `A14 heat test: least=50 gpu=-9999 PASS`. QEMU has neither the sensors nor the
+  fan's controller. Their part has a host test: `tests/a14-heat.cpp`.
 - **Ports test:** in the same copy, add `a14-ports=2` and give QEMU a second controller: `-machine highmem-ecam=off -device qemu-xhci,id=x2
   -device usb-kbd,bus=x2.0,port=1 -device usb-mouse,bus=x2.0,port=2 -drive if=none,id=s,format=raw,file=stick.img
   -device usb-storage,bus=x2.0,port=3,drive=s`. A pass lists an `IOHIDEventDriver` for each input device and an `IOMedia` for the stick
-  under `A14 ports: emulator devices=3`. The start-up of the A14's own controllers has a host test:
+  under `A14 ports: emulator devices=3`. Each device must have `power=2 of port's 3 below AppleUSB20XHCIPort` (`AppleUSB30XHCIPort` for the stick),
+  the ports 3, 5 and 6 must read `e001203`, `e000e03` and `e000e03` (not `..63`, which is suspended), and no line may have `suspended port`:
+  QEMU transfers through a suspended port, the laptop does not. The start-up of the A14's own controllers has a host test:
   `g++ -std=c++20 -I package/a14-ports tests/a14-ports.cpp -o /tmp/a14-ports && /tmp/a14-ports`.
 - **Battery test:** in the same copy, add `a14-battery=2`. The kernel then has a simulated battery, looks for it as powerd does and listens to
   its changes. Expected: two `A14 battery:` lines and `A14 battery test: found=1 told=1 PASS`. The messages have a host test:

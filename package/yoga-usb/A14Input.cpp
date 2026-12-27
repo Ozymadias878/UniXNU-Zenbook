@@ -46,6 +46,7 @@ extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out
 extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 extern "C" volatile uint32_t native_legacy_swapstat[16];   // 11: pictures shown
 extern "C" uint32_t yoga_gui_starts[2];   // starts of hidd and of WindowServer, counted at each exec
+extern "C" void a14_heat_bus(volatile uint32_t *engine);   // A14Heat.cpp
 extern "C" { uint32_t a14_pad_presses; }  // of the touchpad's button
 
 class A14InputDevice : public IOHIDDevice {
@@ -169,7 +170,7 @@ struct Mmio {
     void sleep(unsigned ms) { IOSleep(ms); }
 };
 
-constexpr uint32_t kGcc = 0x00100000, kTlmm = 0x0f100000, kClockOff = 1u << 31;
+constexpr uint32_t kGcc = 0x00100000, kTlmm = 0x0f100000, kClockOff = 1u << 31, kNoPin = ~0u;
 
 struct Port {
     const char *name, *product, *bcm;
@@ -186,6 +187,9 @@ const Port kPorts[2] = {
     {"touchpad", "Zenbook Touchpad", "QUP0", 0x00b80000, 0x15, 3, 0, 0, 0x52020, 0x1fu << 6,
      {0x23000, 0x23004, 0x23008, 0x23018}, 0x42004, 0x42010, true},
 };
+// The bus of the controller that runs the fan (Linux i2c5; I2C6 in the ACPI tables). No interrupt pin: A14Heat.cpp does the talking.
+const Port kFanPort = {"fan", nullptr, "QUP0", 0x00b94000, 0x5b, kNoPin, 0, 20, 0x52020, 0xfu << 6 | 1u << 15,
+                       {0x23000, 0x23004, 0x23008, 0x23018}, 0x4262c, 0x42638, false};
 
 Mmio pageAt(uint32_t physical)
 {
@@ -277,15 +281,15 @@ bool powerPort(const Port &port)
 // TLMM pin control: bits 1:0 pull, 5:2 function (0 GPIO, 1 the engine's), 9 output enable, 13 the strong I2C pull-up.
 void setupPins(const Port &port, Mmio &interruptPin)
 {
-    interruptPin = pageAt(kTlmm + 0x1000 * port.interruptPin);
+    if (port.interruptPin != kNoPin) interruptPin = pageAt(kTlmm + 0x1000 * port.interruptPin);
     Mmio data = pageAt(kTlmm + 0x1000 * port.dataPin), clock = pageAt(kTlmm + 0x1000 * (port.dataPin + 1));
-    if (!interruptPin.base || !data.base || !clock.base) return;
-    const uint32_t irq = interruptPin.read(0), sda = data.read(0), scl = clock.read(0);
-    interruptPin.write(0, (irq & ~0x23fu) | port.pull);
+    if (!data.base || !clock.base) return;
+    const uint32_t irq = interruptPin.base ? interruptPin.read(0) : 0, sda = data.read(0), scl = clock.read(0);
+    if (interruptPin.base) interruptPin.write(0, (irq & ~0x23fu) | port.pull);
     if ((sda >> 2 & 0xf) != 1) data.write(0, (sda & ~0x23fu) | 1u << 13 | 1u << 2 | 3);
     if ((scl >> 2 & 0xf) != 1) clock.write(0, (scl & ~0x23fu) | 1u << 13 | 1u << 2 | 3);
-    IOLog("A14 input: %s pins irq=%08x->%08x level=%u sda=%08x scl=%08x levels=%u%u\n", port.name, irq, interruptPin.read(0),
-          interruptPin.read(4) & 1, sda, scl, data.read(4) & 1, clock.read(4) & 1);
+    IOLog("A14 input: %s pins irq=%08x->%08x level=%u sda=%08x scl=%08x levels=%u%u\n", port.name, irq,
+          interruptPin.base ? interruptPin.read(0) : 0, interruptPin.base ? interruptPin.read(4) & 1 : 9, sda, scl, data.read(4) & 1, clock.read(4) & 1);
 }
 
 void logBytes(const char *name, const char *what, const uint8_t *bytes, uint32_t length)
@@ -880,6 +884,11 @@ void setup(void *mode, wait_result_t)
                 thread_t thread = nullptr;
                 if (w->io.base && w->pin.base && kernel_thread_start(worker, w, &thread) == KERN_SUCCESS) thread_deallocate(thread);
                 else IOFreeType(w, Worker);
+            }
+            if (powerPort(kFanPort)) {
+                Mmio none;
+                setupPins(kFanPort, none);
+                a14_heat_bus(mapPage(kFanPort.engine, 0x4000));
             }
         }
     }

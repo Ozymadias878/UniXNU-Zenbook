@@ -41,7 +41,9 @@ Results of the images `a14-usb-38` to `a14-usb-41` from 2026-12-26 and 2026-12-2
 | Bluetooth | Finds devices. A keyboard did not connect. Sound is not tested |
 | Battery level | Works |
 | Charging state | Not shown. The firmware reports no charger |
-| Camera, hardware video decoding | Not implemented |
+| Fan by the real temperature | In the source. Not run on the laptop |
+| Camera | Stage 1 of 4 in the source: the sensor's power with its light, and its control bus. No pictures. Not run on the laptop |
+| Hardware video decoding | Not implemented |
 | Touch ID and other functions of the Secure Enclave | Not available |
 
 [porting.toml](porting.toml) is the device record, with inputs, procedures, findings, limits and evidence for each area.

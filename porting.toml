@@ -707,6 +707,7 @@ paths = [
   "package/a14-ports/**",
   "tests/a14-ports.cpp",
   "patches/xnu/a14-power-interest.patch",
+  "patches/xnu/a14-usb-power-tree.patch",
   "patches/xnu/a14-signed-blocks.patch",
   "package/yoga-usb/A14Rpmh.h",
   "package/yoga-usb/YogaUsbTransport.cpp",
@@ -718,10 +719,13 @@ inputs = [
   "Linux dwc3-qcom.c, phy-snps-eusb2.c, phy-qcom-qmp-usb.c and gcc-x1e80100.c.",
   "package/a14-ports/usb-xhci-26C5035r.json from UniXNU-sheng, the class layout of Apple's driver.",
 ]
-configuration = ["a14-ports=0 disables both ports, 2 runs the QEMU test. They start about 20 s after the boot drive."]
+configuration = [
+  "a14-ports=0 disables both ports, 2 runs the QEMU test. They start about 20 s after the boot drive.",
+  "a14-usb-power-tree=0 puts USB devices below the root power domain again, as before a14-usb-42.",
+]
 procedure = [
   "g++ -std=c++20 -I package/a14-ports tests/a14-ports.cpp -o /tmp/a14-ports && /tmp/a14-ports. Expected: \"a14-ports: PASS\".",
-  "Run the ports test of docs/linux-build.md in QEMU. Expected: \"emulator devices=3\".",
+  "Run the ports test of docs/linux-build.md in QEMU. Expected: \"emulator devices=3\", each device with \"power=2 of port's 3 below AppleUSB20XHCIPort\" (AppleUSB30XHCIPort for the stick), ports 3, 5 and 6 at e001203, e000e03 and e000e03, and no line with \"suspended port\".",
   "Write the drive with tools/make-usb.ps1 and start from it as in docs/first-boot.md. Expected: the desktop.",
   "Connect a device, then decode kernel-boot-log.bin with tools/read-yoga-boot-log.py and search for \"A14 ports\". Search for \"createDevice\" as well.",
 ]
@@ -730,7 +734,10 @@ findings = [
   "This compiler returns one code address for every class when the address of a virtual function is taken. XNU's comparisons for an overridden function therefore never detect one. IOServicePM then does not call the driver at a power change, and Apple's driver creates no ports. a14-power-interest.patch corrects this place. The same comparison for systemWillShutdown in IOPMrootDomain is not corrected.",
   "On the laptop both controllers start (status 0x18). In a14-usb-38 and a14-usb-39 a wired and a wireless mouse in USB-A were detected and reset, but every Address Device command ended with a transaction error (completion code 4), so neither worked.",
   "The cause found for that: the divider of the USB 2 PHY was set for a reference of 19.2 MHz. RPMH_CXO_CLK of the X1 is 38.4 MHz (clk-rpmh.c, hamoa.dtsi). A connection and its speed are seen without the PHY's PLL, packets are not. With the corrected divider, which equals the firmware's values 4b, c8 and 0, Address Device succeeds (a14-usb-40).",
-  "After that, reading the device descriptor fails: it is invalid on USB-A and times out after 5 s on the second USB-C port. The cause is not established.",
+  "After that, reading the device descriptor fails: it is invalid on USB-A and times out after 5 s on the second USB-C port (a14-usb-40). In that log each port is in U3 (PORTSC e000663, e000e63) within 200 ms of the address and stays there.",
+  "The cause found for that: IOPlatformExpert::PMRegisterDevice makes every driver a child of the root power domain. AppleUSBHostPort lets its power level float once its device is on and relies on the device, as its power child, to hold it on. Without that child the port goes from kPowerStateOn to kPowerStateSuspended while the descriptors are read. QEMU's controller transfers through a suspended port, so the emulator test passed all the same; the DWC3 controller transfers nothing and does not complete the Stop Endpoint command either. a14-usb-power-tree.patch makes the port the power parent of its IOUSBHostDevice. In QEMU the ports with a device then stay on (PORTSC e000e03). Not confirmed on the laptop.",
+  "If a port is suspended below a device that is on all the same, A14Ports.cpp asks for the port within 200 ms and writes a line with \"suspended port\".",
+  "Bit 4 of the log settings of ports (offset 0xb0) and devices (0x140) gives a line for each change of power state. The controller's bit 4 gives two lines for each control transfer and stays off.",
   "A byte in the header of a14-adsp.bin counts starts that did not complete with the ports on. After two such starts the ports stay off.",
   "The Bluetooth driver uses none of the USB controllers, PHYs or clocks of the ports.",
 ]
@@ -740,7 +747,7 @@ limits = [
   "The second USB-C port has USB 2 only.",
   "Hubs are not tested.",
 ]
-next_action = ["Find out why data after Address Device is lost: log the transfer events and the buffer contents of the first GET_DESCRIPTOR on both controllers."]
+next_action = ["Test a mouse in both ports with a14-usb-42. If a transfer still fails, read the PORTSC lines and the power state lines around it: a port in U0 (e000603, e000e03) at that time means that the suspend was not the whole cause."]
 
 [[area.evidence]]
 kind = "device"
@@ -953,6 +960,58 @@ reference = "package/a14-bluetooth/A14Bluetooth.cpp"
 result = "Power, UART, firmware and the serial device for macOS's bluetoothd."
 
 [[area]]
+id = "camera"
+status = "planned"
+components = []
+paths = [
+  "package/a14-camera/**",
+  "package/yoga-usb/A14Rpmh.h",
+  "tests/a14-camera.cpp",
+]
+inputs = [
+  "The colour camera, an OmniVision OV02C10: control bus CCI 1 (0xac16000), bus 1, address 0x36; two CSI-2 lanes on CSIPHY 4; clock CAM_CC_MCLK4 at 19.2 MHz on GPIO 100; reset GPIO 237, active low; supplies L3M (1.8 V) and L7B (2.8 V).",
+  "The white light next to the lens: GPIO 110, active high, moved by software only.",
+  "x1-asus-zenbook-a14.dtsi, hamoa.dtsi and purwa.dtsi of github.com/sppidy/linux, branch a14/jg-qcom-7.1-rc-6, whose README reports both cameras working. Mainline Linux 7.0 has only the light for this board.",
+  "Linux camcc-x1e80100.c, gcc-x1e80100.c, gdsc.c, clk-rcg2.c, pinctrl-x1e80100.c, i2c-qcom-cci.c and ov02c10.c.",
+]
+configuration = [
+  "Stage 1 runs by itself once, 60 s after the display driver starts. a14-camera=0 turns it off, 2 is the emulator's test.",
+]
+procedure = [
+  "Run the host test: g++ -std=c++20 -fsanitize=address,undefined -I package/a14-camera tests/a14-camera.cpp -o /tmp/a14-camera && /tmp/a14-camera. Expected: a14-camera PASS.",
+  "Start QEMU with a14-camera=2. Expected: \"A14 camera: self-test ended, answered=0\" and a running system.",
+  "Boot from external USB and watch the light next to the lens about a minute after the desktop appears. Read the lines with A14 camera in kernel-boot-log.bin.",
+]
+findings = [
+  "The camera is not a USB device. The sensor delivers raw Bayer pictures to the chip's CSI-2 receiver. Linux uses no hardware image processor for it.",
+  "Nothing in the hardware ties the light to the sensor. package/a14-camera/A14CamPower.h is the only place that gives the sensor its clock, supplies or reset line. It switches the light on first, reads the pin back, and switches the light off last.",
+  "The control bus and the sensor's clock run from the crystal (19.2 MHz). No PLL of the camera clock controller is started. PLL 8 does not lock on this chip (Linux purwa.dtsi).",
+  "The control bus is asked for its results. Its interrupt (SPI 271) is not used.",
+  "A byte (29) in the header of a14-adsp.bin counts starts that did not survive this. After two, the next start leaves the camera alone.",
+  "macOS 27.3 serves USB cameras from UVCAssistant.systemextension, a CoreMediaIO camera extension that launchd starts through com.apple.cmio.registerassistantservice. The system volume has no DAL plug-in folder.",
+]
+completion = [
+  "Stage 1: the log has \"sensor id=5602\" and \"answered=1\", and the light is on for about three seconds.",
+  "Stage 2: raw pictures of the sensor arrive in memory (CSIPHY 4, CSID, the RDI path of the VFE).",
+  "Stage 3: colour pictures with white balance and exposure control.",
+  "Stage 4: FaceTime and Photo Booth show the camera's picture, and the light is on for exactly as long as an app uses the camera.",
+]
+limits = [
+  "Not run on the laptop. The host test has models of the clock controller, the control bus and the sensor, written from Linux's sources.",
+  "No pictures. The sensor is never told to make any.",
+  "The infrared camera (Himax HM1092, for Windows Hello) is not used.",
+  "Whether macOS accepts a camera extension that Apple did not sign is not known.",
+]
+next_action = [
+  "Read the 'A14 camera:' lines of the first start that has them.",
+]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/a14-camera/A14Camera.cpp"
+result = "Stage 1: clocks, power domain, control bus, the sensor's power with its light, and a read of the sensor's identity. Not run on the laptop."
+
+[[area]]
 id = "power"
 status = "device-verified"
 components = []
@@ -963,6 +1022,9 @@ paths = [
   "package/yoga-usb/A14Battery.h",
   "package/yoga-usb/A14BatteryService.cpp",
   "tests/a14-battery.cpp",
+  "package/yoga-usb/A14Heat.h",
+  "package/yoga-usb/A14Heat.cpp",
+  "tests/a14-heat.cpp",
   "patches/xnu/a14-sleep.patch",
   "patches/xnu/a14-active-event-sources.patch",
   "patches/armcpu/a14-platform-sleep.patch",
@@ -974,12 +1036,14 @@ inputs = [
   "PSCI CPU_OFF, SYSTEM_OFF and SYSTEM_RESET of the firmware.",
   "GPIO 92 (lid), 67 (keyboard) and 3 (touchpad).",
   "Temperature sensors TM0 and TM1 for the CPU, tsens2 for the GPU.",
+  "The laptop's controller (EC) at I2C address 0x5b on 0x00b94000, GPIO 20 and 21. Its registers are in the ACPI tables, DSDT of BIOS UX3407QA.305 in aarch64-laptops/build, and were measured under Linux on a UX3407QA by brittosaji19/asus-zenbook-a14-linux (fixes/ec).",
   "The battery manager in the audio processor's full image, GLINK channel PMIC_RTR_ADSP_APPS.",
 ]
 configuration = [
   "IOKit power management is on. active-event-sources=0 disables it and sleep with it.",
   "The addon sets the display to 10 minutes and the system to 1 minute more, once.",
   "a14-battery=0 leaves the battery out, 2 runs the QEMU test. Without the argument it is on. It needs a14-audio=1.",
+  "a14-heat=0 leaves the temperature control out, 2 is the emulator's test. Without the argument it is on. It needs a14-input=1 for the fan.",
 ]
 procedure = [
   "g++ -std=c++20 tests/a14-sleep.cpp -o /tmp/a14-sleep && /tmp/a14-sleep. Expected: \"a14-sleep: PASS\".",
@@ -992,6 +1056,9 @@ findings = [
   "WindowServer turns the display off with an empty picture. The driver fills the framebuffer with black, which is dark on an OLED panel.",
   "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep, which is not tested.",
   "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep.",
+  "The EC runs the fan, from a CPU temperature that the system has to write to its register c6:00. Windows does so through ACPI. Without that the EC keeps the value of the start, 75 C on the Linux user's laptop, so the fan runs all the time and does not follow the real heat. A14Heat.cpp writes the hottest CPU or GPU sensor every two seconds, also in sleep, and nothing else. When the sensors say nothing it writes 90 C, also after a panic. This has not run on the laptop.",
+  "The CPU clock limit comes down in steps of 10 percent to 50 from 98 C, or when the EC's board sensor has 62 C as in Windows, and from 85 C while the fan is not known to follow. It needs a CPU clock driver with a14_cpu_limit_khz, which does not exist yet. The GPU goes to 825 MHz at 90 C and to its low clock at 98 C.",
+  "The hottest CPU sensor in the logs of a14-usb-25 to 40 is 74.2 C, and no busy core was below its usual clock.",
   "XNU does not finish the power notifications at shutdown in this port. a14-power-down.patch calls PSCI SYSTEM_OFF or SYSTEM_RESET after the file systems are unmounted.",
   "The touch that selects Sleep in the menu can wake the laptop again. a14-usb-38 did so after 2.9 s. A touch now counts only after the touchpad was quiet for one second.",
 ]
@@ -1004,8 +1071,9 @@ limits = [
   "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows.",
   "The power button does not wake the laptop.",
   "Charging has not been shown. In a14-usb-41 the firmware reported no charger during the whole run.",
+  "The fan's controller has only been simulated. The fan's speed cannot be chosen, the EC decides it.",
 ]
-next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Connect and disconnect the charger while macOS runs and compare the \"external\" and \"charging\" values in the \"A14 battery:\" lines."]
+next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Connect and disconnect the charger while macOS runs and compare the \"external\" and \"charging\" values in the \"A14 battery:\" lines.", "Read the \"A14 heat:\" lines: what the EC had before the first word, and whether the fan follows."]
 
 [[area.evidence]]
 kind = "device"

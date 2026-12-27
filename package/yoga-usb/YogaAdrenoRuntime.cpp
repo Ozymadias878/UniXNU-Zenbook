@@ -40,6 +40,8 @@
 #include "A14GpuClock.h"
 #include "YogaGpuBringup.h"
 
+extern "C" bool a14_heat_sensors(void);   // A14Heat.cpp
+extern "C" int a14_heat_gpu(void);
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -847,10 +849,7 @@ struct {
 void clockThread(void *, wait_result_t) {
     const ClockBus bus = {gGmuMisc.va + 0x8000u};
     a14::GmuMail<const ClockBus> mail{bus};
-    // Four sensors in the GPU (purwa.dtsi: tsens2, 5 to 8; the larger chip has them on tsens3, which is off here).
-    IODeviceMemory *memory = IODeviceMemory::withRange(0x0c273000, 0x1000);
-    IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
-    const auto *sensors = map ? reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
+    const bool sensors = a14_heat_sensors();
     uint32_t top = gClock.usual, low = 1;
     for (uint32_t i = 1; i < gClock.count; ++i) if (gClock.khz[i] <= 550000u) low = i;
     // Without a temperature the clock does not go above what it always was.
@@ -864,16 +863,11 @@ void clockThread(void *, wait_result_t) {
         const uint32_t us = uint32_t(now - lastUs), busyUs = uint32_t((busy - last) * 10u / 192u);
         lastUs = now;
         last = busy;
-        int hottest = sensors ? -9999 : 0;
-        for (uint32_t s = 5; sensors && s < 9; ++s) {
-            const uint32_t raw = sensors[(0xa0 + 4 * s) / 4];
-            const int value = int(raw << 20) >> 20;
-            if (raw >> 21 & 1 && value > hottest) hottest = value;
-        }
+        const int hottest = sensors ? a14_heat_gpu() : 0;
         // Sensors that say nothing count as hot.
         gClock.temperature = hottest;
         __atomic_fetch_add(&gClock.us[at], us, __ATOMIC_RELAXED);
-        const uint32_t next = pace.next(busyUs, us, hottest == -9999 ? 9999 : hottest);
+        const uint32_t next = pace.next(busyUs, us, hottest == -9999 ? a14::GpuPace::kHot : hottest);
         if (next == at) continue;
         gClock.failed = mail.vote(next);
         at = next;

@@ -396,6 +396,14 @@ compile_cpp(bt_src / 'A14Bluetooth.cpp', bt_out / 'A14Bluetooth.o', ('-Oz', '-I'
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](bt_out / 'A14Bluetooth.o')
 extra_objects += [bt_out / 'A14Bluetooth.o', *bt_objects]
 extra_sources += [*sorted(p for p in bt_src.iterdir()), device / 'scripts/build-a14-bluetooth.py']
+# The camera: stage 1, the sensor's power with its light, and the control bus.
+cam_src = device / 'package/a14-camera'
+cam_out = out / 'camera'
+cam_out.mkdir(parents=True, exist_ok=True)
+compile_cpp(cam_src / 'A14Camera.cpp', cam_out / 'A14Camera.o', ('-Oz',))
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](cam_out / 'A14Camera.o')
+extra_objects += [cam_out / 'A14Camera.o']
+extra_sources += sorted(p for p in cam_src.iterdir())
 
 # The A14's keyboard and touchpad as IOHIDDevices of the original IOHIDFamily.
 hid_out = out / 'input'
@@ -468,6 +476,13 @@ compile_cpp(sleep_src, sleep_out, ('-Oz', '-Wno-missing-designated-field-initial
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](sleep_out)
 extra_objects.append(sleep_out)
 extra_sources += [sleep_src, sleep_src.with_name('A14Sleep.h')]
+# Temperatures and the fan. No classes either.
+heat_src = device / 'package/yoga-usb/A14Heat.cpp'
+heat_out = light_out / 'A14Heat.late.o'
+compile_cpp(heat_src, heat_out, ('-Oz', '-Wno-missing-designated-field-initializers'))
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](heat_out)
+extra_objects.append(heat_out)
+extra_sources += [heat_src, heat_src.with_name('A14Heat.h')]
 # USB-A and the second USB-C port, on AppleUSBXHCI of the original collection. The fixture and the header made from it follow UniXNU-sheng.
 usb_src = device / 'package/a14-ports/A14Ports.cpp'
 usb_abi_path = usb_src.with_name('usb-xhci-26C5035r.json')
