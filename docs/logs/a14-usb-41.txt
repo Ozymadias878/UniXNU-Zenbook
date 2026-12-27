@@ -1,0 +1,93 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Everything else in the log is left out, because a
+full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-41, manifest.json SHA-256 starts with ab4fa7adb3ca, macOS 27.3 (26C5035r)
+Source:    commit cdf3ec143052988ecfeb82ae4ee5450ffe2a63f3. The image was built from the development tree, whose
+           compiled sources equal this commit.
+Run:       2026-12-27, 8 minutes, shut down from macOS, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[314312us] memory outside the span: 306960 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi, 64 MB at 0x95800000 for HDMI
+[347378us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[1677249us] A14 battery: link up=1 at 142 ms
+[2312795us] A14 battery: at 778 ms left=62576 mWh rate=4294963464 mW external=0 charging=0
+[2312870us] A14 battery: 99% external=0 charging=0 full=0, 12948 mV -295 mA -1 min, 0 of 0 mAh (new 0), 60 cycles, 3050/100 C, raw 1 2 0
+[9834554us] A14 bluetooth: address=1 device tree entry=1
+[10004887us] BSD root: disk8s1, major 1, minor 15
+[11721124us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[17928633us] A14 sleep: on
+[27725571us] A14 GPU clock: 52% low, 36% at 825 MHz, 10% at 1107 MHz, changes=15 temperature=556 failed=0 acd=0
+[28542680us] A14 ports: USB-A devices=1 limits=4000340 cmd=40d status=18 e0002a0 e000663 e0002a0 e0002a0
+[38669080us] A14 wifi: 7 Received EE event: MISSION MODE
+[39170973us] A14 bluetooth: Wi-Fi state=1 after 29250 ms, firmware files: error 0
+[39174501us] A14 bluetooth: mark=0 go=1
+[39174586us] A14 bluetooth: pins found cts=1/0 rts=1/0 tx=1/0 rx=1/0 enable=1/0 supply=1a00/3
+[39875095us] A14 bluetooth: UART ready=1 firmware=00000205 disabled=0 fifo=48/48
+[40237261us] A14 bluetooth: pins with the chip on cts=6/0 rts=4/1 tx=4/1 rx=7/1 enable=2c0/3 supply=1a00/3
+[40240075us] A14 bluetooth: QCA Product ID   :0x00000013
+[40240077us] A14 bluetooth: QCA SOC Version  :0x400c1211
+[40240078us] A14 bluetooth: QCA ROM Version  :0x00000201
+[40240079us] A14 bluetooth: QCA Patch Version:0x000038e6
+[40248885us] A14 bluetooth: QCA controller version 0x12110201
+[40248888us] A14 bluetooth: QCA Downloading qca/wcnhpbtfw21.tlv
+[40923659us] A14 bluetooth: QCA Downloading qca/wcnhpnv21g.b111
+[41094848us] A14 bluetooth: QCA FW build version: BTFW.HSP.2.1.0-00660-USB_UART_PATCHZ-6
+[41095140us] A14 bluetooth: QCA setup on UART is completed
+[41096443us] A14 bluetooth: start 0, chip product=13 soc=400c1211 rom=201 patch=38e6 firmware "BTFW.HSP.2.1.0-00660-USB_UART_PATCHZ-6" baud=3000000 sent=163223 received=346 commands=664 timeouts=0
+[41096445us] A14 bluetooth: uart events=2017 line errors=0 pauses=0 last=88000000/8000100 broken=0 polling=0 strays=0
+[47729327us] A14 GPU clock: 29% low, 31% at 825 MHz, 39% at 1107 MHz, changes=19 temperature=592 failed=0 acd=0
+[54838798us] A14 NVMe: mark=0 go=1, read-only
+[56954893us] A14 NVMe: link step=0 stopped clock=0 state=11 speed=3 lanes=4
+[57267869us] A14 NVMe: controller step=0 refusal=0 version=10400 status=1
+[57267871us] A14 NVMe: MTFDKBA512QGN-1BN1AABGA, 1000215216 blocks of 512 bytes, 128 KB at a time, locked=0
+[57267957us] A14 NVMe: ready=1 disk=1 polling=0
+[61097495us] A14 bluetooth: on=1 serving=1 sent=164406 received=2785 to-mac=2383 from-mac=1152 wakes=2/28 retries=0 malformed=0 refused=0 backpressure=0 timeouts=0 hardware=0/0
+[61097499us] A14 bluetooth: searches=0/0/17 found=0/0/31 events=2339 line errors=0 pauses=0 polling=0 tty=2/0/1/1
+[62506172us] A14 battery: at 60971 ms left=62287 mWh rate=4294942943 mW external=0 charging=0
+[66357504us] A14 battery: 98% external=0 charging=0 full=0, 12812 mV -1825 mA 249 min, 0 of 0 mAh (new 0), 60 cycles, 3052/100 C, raw 1 2 0
+[71098768us] A14 bluetooth: mark cleared=0
+[78463584us] A14 battery: macOS says Now drawing from 'Battery Power' -InternalBattery-0 98%; discharging; (no estimate) present: true
+[87270585us] A14 NVMe: mark cleared=0, reads=28 MB=0 failures=0 interrupts=32 polling=0
+[87270606us] A14 NVMe: disk10, 488386 MB, type=GUID_partition_scheme holds=partitions writable=0
+[87281690us] A14 NVMe: disk10s1, 1 MB, type=97745ABA-135A-44C3-9ADC-05616173C24C holds=something else writable=0
+[87292030us] A14 NVMe: disk10s2, 16 MB, type=BC0330EB-3410-4951-A617-03898DBE3372 holds=something else writable=0
+[87302421us] A14 NVMe: disk10s3, 1 MB, type=B7524B2D-0A91-49A2-AA5E-BDA266699D49 holds=something else writable=0
+[87313470us] A14 NVMe: disk10s4, 1 MB, type=A3381699-350C-465E-BD5D-FA3AB901A39A holds=something else writable=0
+[87324493us] A14 NVMe: disk10s5, 70 MB, type=C80325BA-7EC2-4A30-B2F7-18F646086185 holds=something else writable=0
+[87335512us] A14 NVMe: disk10s6, 120 MB, type=FA4CBE53-31B5-4C23-9C1E-A01FEB966856 holds=something else writable=0
+[87346532us] A14 NVMe: disk10s7, 120 MB, type=6690B4CE-70E9-4817-B9F1-25D64D888357 holds=something else writable=0
+[87357551us] A14 NVMe: disk10s8, 1 MB, type=AA9A5C4C-4F1F-7D3A-014A-22BD33BF7191 holds=something else writable=0
+[87368571us] A14 NVMe: disk10s9, 1 MB, type=80C23C26-C3F9-4A19-BB38-1E457DACEB09 holds=something else writable=0
+[87379593us] A14 NVMe: disk10s10, 1 MB, type=E12D830B-7F62-4F0B-B48A-8178C5BF3AC1 holds=something else writable=0
+[87390613us] A14 NVMe: disk10s11, 512 MB, type=5AF80809-AABB-4943-9168-CDFC38742598 holds=something else writable=0
+[87401636us] A14 NVMe: disk10s12, 260 MB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B holds=FAT writable=0
+[87412662us] A14 NVMe: disk10s13, 16 MB, type=E3C9E316-0B5C-4DB8-817D-F92DF00215AE holds=something else writable=0
+[87422973us] A14 NVMe: disk10s14, 485747 MB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 holds=BitLocker writable=0
+[87433209us] A14 NVMe: disk10s15, 1257 MB, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC holds=NTFS writable=0
+[87443479us] A14 NVMe: disk10s16, 260 MB, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC holds=FAT writable=0
+[87737850us] A14 GPU clock: 19% low, 51% at 825 MHz, 29% at 1107 MHz, changes=19 temperature=607 failed=0 acd=0
+[126614614us] A14 battery: at 125079 ms left=61951 mWh rate=4294949844 mW external=0 charging=0
+[127747550us] A14 GPU clock: 63% low, 30% at 825 MHz, 5% at 1107 MHz, changes=7 temperature=556 failed=0 acd=0
+[131747975us] A14 GPU clock: 74% low, 25% at 825 MHz, 0% at 1107 MHz, changes=2 temperature=552 failed=0 acd=0
+[147751630us] A14 GPU clock: 100% low, 0% at 825 MHz, 0% at 1107 MHz, changes=0 temperature=548 failed=0 acd=0
+[167756523us] A14 GPU clock: 97% low, 2% at 825 MHz, 0% at 1107 MHz, changes=1 temperature=544 failed=0 acd=0
+[186786401us] A14 battery: at 185251 ms left=61686 mWh rate=4294949754 mW external=0 charging=0
+[187760087us] A14 GPU clock: 34% low, 38% at 825 MHz, 26% at 1107 MHz, changes=13 temperature=548 failed=0 acd=0
+[197973374us] A14 battery: 97% external=0 charging=0 full=0, 12771 mV -1405 mA 215 min, 0 of 0 mAh (new 0), 60 cycles, 3056/100 C, raw 1 2 0
+[258222583us] A14 battery: at 256687 ms left=61350 mWh rate=4294950921 mW external=0 charging=0
+[287764644us] A14 GPU clock: 29% low, 36% at 825 MHz, 34% at 1107 MHz, changes=59 temperature=544 failed=0 acd=0
+[318462253us] A14 battery: at 316927 ms left=61073 mWh rate=4294950255 mW external=0 charging=0
+[348585812us] A14 battery: 96% external=0 charging=0 full=0, 12758 mV -1185 mA 218 min, 0 of 0 mAh (new 0), 60 cycles, 3056/100 C, raw 1 2 0
+[378998907us] A14 battery: at 377464 ms left=60833 mWh rate=4294951373 mW external=0 charging=0
+[387769689us] A14 GPU clock: 0% low, 61% at 825 MHz, 38% at 1107 MHz, changes=35 temperature=509 failed=0 acd=0
+[439231891us] A14 battery: at 437697 ms left=60580 mWh rate=4294952776 mW external=0 charging=0
+[441104506us] A14 bluetooth: on=1 serving=1 sent=171473 received=87586 to-mac=85755 from-mac=7391 wakes=61/739 retries=0 malformed=0 refused=0 backpressure=0 timeouts=0 hardware=0/0
+[441104509us] A14 bluetooth: searches=7/0/145 found=13/0/1412 events=7841 line errors=0 pauses=0 polling=0 tty=2/0/1/1
+[467773763us] Yoga Data: save 47677, 9221 MB used, 30714 MB free, 1 MB waiting, 1133 saves (average 32 ms, longest 2046 ms), 427 MB and 11072 maps written, failed 0, read errors 0
+[471661023us] vfs_unmountall(system) end
+[471661105us] CPU halted
+[471683390us] A14 NVMe: ready for power off=1
+[471683391us] Yoga power: off

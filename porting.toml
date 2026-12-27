@@ -4,7 +4,7 @@ schema_version = 1
 name = "zenbook-a14"
 soc = "X1P42100"
 os_profile = "macos-27.3-26C5035r"
-summary = "ASUS Zenbook A14 UX3407QA (Snapdragon X Plus X1P42100, Adreno X1-45, 16 GB). macOS 27.3 starts from an external USB drive through the stock UEFI and runs the desktop on the GPU with keyboard, touchpad, Wi-Fi, speakers, headphones, microphones, HDMI, brightness and sleep. USB devices in the other ports do not work yet."
+summary = "ASUS Zenbook A14 UX3407QA (Snapdragon X Plus X1P42100, Adreno X1-45, 16 GB). macOS 27.3 starts from an external USB drive through the stock UEFI and runs the desktop on the GPU with keyboard, touchpad, Wi-Fi, speakers, headphones, microphones, HDMI, brightness, battery level and sleep. USB devices in the other ports do not work yet."
 
 [[area]]
 id = "configuration"
@@ -520,6 +520,13 @@ next_action = ["Enable UBWC and compare the pictures per second and tools/gpu-ch
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-41.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "cdf3ec143052988ecfeb82ae4ee5450ffe2a63f3"
+result = "WindowServer renders on the GPU at up to 1107 MHz with 0 failed clock changes in 8 minutes."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-38.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "0041640cdb18e06785ea2707d2a65e83270d0c91"
@@ -674,7 +681,7 @@ completion = [
 ]
 limits = [
   "The headset microphone is detected. Its recording is not tested.",
-  "Sound over HDMI is not implemented. Sound over Bluetooth has not run on the laptop.",
+  "Sound over HDMI is not implemented. Sound over Bluetooth is not tested.",
 ]
 next_action = ["Record with a headset microphone and compare it with the built-in ones."]
 
@@ -853,13 +860,20 @@ completion = [
   "The drive and its partitions show in Disk Utility on the A14, a long read gives the same data as Windows, and Windows starts as before.",
 ]
 limits = [
-  "The laptop has read the drive, but the disk has not been seen in Disk Utility yet. Reading of files is not tested.",
+  "Disk Utility lists the drive. Reading of files and a comparison with Windows are not tested.",
   "This kernel collection has no NTFS driver, so Windows' files may not open even when the disk shows. BitLocker volumes cannot be opened.",
   "2.5 or 8 GT/s and no power saving on the link.",
 ]
 next_action = [
-  "Open Disk Utility, choose View > Show All Devices and record which partitions it lists.",
+  "Read a large part of the drive in macOS and in Windows and compare the checksums.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-41.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "cdf3ec143052988ecfeb82ae4ee5450ffe2a63f3"
+result = "Disk Utility lists the drive. The log names its 512 GB disk and 16 partitions, all with writable=0. The largest one holds BitLocker."
 
 [[area.evidence]]
 kind = "device"
@@ -895,8 +909,8 @@ inputs = [
   "/usr/sbin/bluetoothd of macOS 27.3 (26C5035r), arm64e, SHA-256 82e244d5dcafbc150e820416ac7037debc9def106eae043ee51ed4e2c84e7721.",
 ]
 configuration = [
-  "On by itself, after Wi-Fi runs or has given up. a14-bluetooth=0 turns it off, 2 is the emulator's test, 3 logs more.",
-  "The addon installs the firmware, the changed bluetoothd, its library and the stand-in for BlueTool.",
+  "The driver starts after Wi-Fi runs or has given up. a14-bluetooth=0 disables it, 2 runs the QEMU test, 3 logs more.",
+  "The addon installs the firmware, the changed bluetoothd, its library and the replacement for BlueTool.",
 ]
 procedure = [
   "Build the module and the addon as in docs/linux-build.md#bluetooth and run the two host tests there.",
@@ -907,27 +921,36 @@ findings = [
   "The UART runs from the engine's FIFOs, with 48 MHz for 3 Mbaud. It needs no DMA, no SMMU stream and no contiguous memory.",
   "Received bytes lie one in each FIFO word, so that a burst never ends in a half-filled word.",
   "Wi-Fi's failed starts switch the supply off that both halves of the chip share, so Bluetooth waits until Wi-Fi runs or has given up. After that only GPIO 116 changes.",
-  "The four clocks of QUP 1 also feed the keyboard's engine. The driver only ever switches them on.",
-  "A byte (28) in the header of a14-adsp.bin counts starts that did not survive this. After two, the next start leaves Bluetooth off and the one after it tries again.",
+  "The four clocks of QUP 1 also feed the keyboard's engine. The driver enables them and never disables them.",
+  "A byte (28) in the header of a14-adsp.bin counts starts that did not complete with Bluetooth on. After two such starts the next one skips Bluetooth, and the one after it tries again.",
+  "On the laptop the chip starts at the first try with wcnhpbtfw21.tlv and wcnhpnv21g.b111 at 3 Mbaud, without line errors or timeouts. macOS lists nearby devices.",
+  "Connecting a keyboard failed in a14-usb-41. The cause is not established.",
 ]
 completion = [
   "A Bluetooth mouse and a keyboard pair, work, and come back after a restart and after a sleep.",
   "Bluetooth headphones play sound while Wi-Fi is in use.",
 ]
 limits = [
-  "Not run on the laptop. The host test has a model of the chip.",
+  "No device has connected yet. Bluetooth sound is not tested.",
   "The UART's clock stays on. No pin wakes a stopped UART on this board.",
   "Bluetooth does not wake the laptop from sleep.",
   "Handoff, AirDrop and other functions of Apple's own chips are not available.",
 ]
 next_action = [
-  "Read the 'A14 bluetooth:' lines of the first start that has them.",
+  "Find out why a keyboard does not connect: read the lines of bluetoothd in macOS's log for that attempt.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-41.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "cdf3ec143052988ecfeb82ae4ee5450ffe2a63f3"
+result = "The chip starts with firmware BTFW.HSP.2.1.0-00660 and macOS finds devices, with 0 line errors and 0 timeouts in 8 minutes. A keyboard did not connect."
 
 [[area.evidence]]
 kind = "source"
 reference = "package/a14-bluetooth/A14Bluetooth.cpp"
-result = "Power, UART, firmware and the serial device for macOS's bluetoothd. Not run on the laptop."
+result = "Power, UART, firmware and the serial device for macOS's bluetoothd."
 
 [[area]]
 id = "power"
@@ -956,7 +979,7 @@ inputs = [
 configuration = [
   "IOKit power management is on. active-event-sources=0 disables it and sleep with it.",
   "The addon sets the display to 10 minutes and the system to 1 minute more, once.",
-  "a14-battery=0 leaves the battery out, 2 is the emulator's test. Without the argument it is on. It needs a14-audio=1.",
+  "a14-battery=0 leaves the battery out, 2 runs the QEMU test. Without the argument it is on. It needs a14-audio=1.",
 ]
 procedure = [
   "g++ -std=c++20 tests/a14-sleep.cpp -o /tmp/a14-sleep && /tmp/a14-sleep. Expected: \"a14-sleep: PASS\".",
@@ -967,8 +990,8 @@ procedure = [
 findings = [
   "In sleep 7 cores are off and core 0 waits in WFI. It reads the lid, keyboard and touchpad pins ten times per second. All devices keep their power, so the USB drive stays connected. Changed data is saved before.",
   "WindowServer turns the display off with an empty picture. The driver fills the framebuffer with black, which is dark on an OLED panel.",
-  "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep. This has not run on the laptop.",
-  "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep. Not run on the laptop.",
+  "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep, which is not tested.",
+  "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep.",
   "XNU does not finish the power notifications at shutdown in this port. a14-power-down.patch calls PSCI SYSTEM_OFF or SYSTEM_RESET after the file systems are unmounted.",
   "The touch that selects Sleep in the menu can wake the laptop again. a14-usb-38 did so after 2.9 s. A touch now counts only after the touchpad was quiet for one second.",
 ]
@@ -980,9 +1003,16 @@ limits = [
   "Sleep by the idle timer is not confirmed on the laptop.",
   "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows.",
   "The power button does not wake the laptop.",
-  "The battery has only run in the emulator, with made-up values.",
+  "Charging has not been shown. In a14-usb-41 the firmware reported no charger during the whole run.",
 ]
-next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Read the \"A14 battery:\" lines of the first start that has them, with the charger in and out."]
+next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Connect and disconnect the charger while macOS runs and compare the \"external\" and \"charging\" values in the \"A14 battery:\" lines."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-41.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "cdf3ec143052988ecfeb82ae4ee5450ffe2a63f3"
+result = "macOS shows the battery level, which falls from 99 to 96 percent in 6 minutes. The log has external=0 and charging=0 throughout."
 
 [[area.evidence]]
 kind = "device"
@@ -1054,6 +1084,13 @@ limits = [
   "A full log can contain network names and addresses. Do not publish it.",
 ]
 next_action = ["Record the last console lines of a start that fails before USB storage, in a photo with vc-text=1."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-41.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "cdf3ec143052988ecfeb82ae4ee5450ffe2a63f3"
+result = "The decoded log covers the run from the first kernel line to power off."
 
 [[area.evidence]]
 kind = "device"

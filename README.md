@@ -23,7 +23,7 @@ Other Zenbook A14 models have a different SoC, touchpad or Wi-Fi chip and are no
 
 ## Status
 
-Results of the images `a14-usb-38` to `a14-usb-40` from 2026-12-26 and 2026-12-27:
+Results of the images `a14-usb-38` to `a14-usb-41` from 2026-12-26 and 2026-12-27:
 
 | Function | State |
 | --- | --- |
@@ -36,9 +36,10 @@ Results of the images `a14-usb-38` to `a14-usb-40` from 2026-12-26 and 2026-12-2
 | USB-A | Devices are detected but do not work |
 | Second USB-C port | A device is detected but does not work |
 | HDMI | Works with a 2560x1440 screen at 60 Hz. Smaller sizes are offered but not tested. No sound |
-| Internal NVMe, read-only | The driver reads the drive. Not yet confirmed in Disk Utility |
-| Bluetooth (mouse, keyboard, sound) | In the source. Not run on the laptop |
-| Battery level and charging state | In the source. Not run on the laptop |
+| Internal NVMe, read-only | Disk Utility lists the drive. Reading files is not tested |
+| Bluetooth | Finds devices. A keyboard did not connect. Sound is not tested |
+| Battery level | Works |
+| Charging state | Not shown. The firmware reports no charger |
 | Camera, hardware video decoding | Not implemented |
 | Touch ID and other functions of the Secure Enclave | Not available |
 

@@ -45,7 +45,7 @@ UniXNU's Linux build produces an arm64 kernel. This board needs arm64e, which th
    system images, which takes about 30 GB. The signing keys stay in the build tree and the kernel contains the public half, so
    generate the policies and the kernel together.
 8. Generate `YogaIscSeed.h` from the Mac's `yoga-isc` with `tools/pack-yoga-isc.py`. The kernel compiles it in.
-9. Set `YOGA_MACOS_SDK` to the unpacked macOS SDK `A14_WIFI_MODULE` to the checkout described in [Wi-Fi](#wi-fi) and
+9. Set `YOGA_MACOS_SDK` to the unpacked macOS SDK, `A14_WIFI_MODULE` to the checkout described in [Wi-Fi](#wi-fi) and
    `A14_BLUETOOTH_MODULE` to the one in [Bluetooth](#bluetooth).
 10. Build with `./unixnu build kernel`, then run `tools/pack-stage1-esp.py` with the options that
     `.github/workflows/stage1-kernel.yml` uses, and with `--usb-root-exe`. Expected: `zenbook-a14-usb-root-esp.zip`.
@@ -123,7 +123,7 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   -device usb-storage,bus=x2.0,port=3,drive=s`. A pass lists an `IOHIDEventDriver` for each input device and an `IOMedia` for the stick
   under `A14 ports: emulator devices=3`. The start-up of the A14's own controllers has a host test:
   `g++ -std=c++20 -I package/a14-ports tests/a14-ports.cpp -o /tmp/a14-ports && /tmp/a14-ports`.
-- **Battery test:** in the same copy, add `a14-battery=2`. The kernel then has a made-up battery, looks for it as powerd does and listens to
+- **Battery test:** in the same copy, add `a14-battery=2`. The kernel then has a simulated battery, looks for it as powerd does and listens to
   its changes. Expected: two `A14 battery:` lines and `A14 battery test: found=1 told=1 PASS`. The messages have a host test:
   `g++ -std=c++20 -I package/yoga-usb tests/a14-battery.cpp -o /tmp/a14-battery && /tmp/a14-battery`.
 - **HDMI test:** in the same copy, add `a14-hdmi=2`. The kernel then has a simulated screen on the second display and
@@ -234,7 +234,7 @@ The add-on contains two more parts:
 - The firmware: every `hpbtfw21.tlv`, `hpnv21*`, `wcnhpbtfw21.tlv` and `wcnhpnv21*` of `qca` in linux-firmware, at the commit in
   [proprietary-files.txt](../proprietary-files.txt). Do not commit them.
 - Three programs. `bluetoothd` of the same macOS (`/usr/sbin/bluetoothd` on the OS image) expects a chip by Apple. QcaBluetooth's tool changes the
-  places that do, builds the library that the changed program loads, and a small stand-in for `BlueTool`. The kernel shows them over
+  places that do, builds the library that the changed program loads, and a small replacement for `BlueTool`. The kernel shows them over
   `/usr/sbin` and `/usr/lib` (`macos-addon-sbin.patch`); the system volume stays as it is. With the tools and the variables of the Metal bundle:
 
       python3 QCABLUETOOTH/tools/build-userland.py OUT --bluetoothd bluetoothd --os macos27
