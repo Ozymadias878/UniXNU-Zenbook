@@ -484,6 +484,13 @@ compile_cpp(heat_src, heat_out, ('-Oz', '-Wno-missing-designated-field-initializ
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](heat_out)
 extra_objects.append(heat_out)
 extra_sources += [heat_src, heat_src.with_name('A14Heat.h')]
+# The speed and the rest of the cores. No classes either.
+power_src = device / 'package/yoga-usb/A14CpuPower.cpp'
+power_out = light_out / 'A14CpuPower.late.o'
+compile_cpp(power_src, power_out, ('-Oz', '-Wno-missing-designated-field-initializers'))
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](power_out)
+extra_objects.append(power_out)
+extra_sources += [power_src, power_src.with_name('A14CpuPower.h')]
 # USB-A and the second USB-C port, on AppleUSBXHCI of the original collection. The fixture and the header made from it follow UniXNU-sheng.
 usb_src = device / 'package/a14-ports/A14Ports.cpp'
 usb_abi_path = usb_src.with_name('usb-xhci-26C5035r.json')

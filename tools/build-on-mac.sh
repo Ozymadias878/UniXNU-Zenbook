@@ -102,9 +102,10 @@ build_esp() {
   python3 "$DEVICE/tools/prepare-usb-root-ci.py" "$out/tree" "$tmp"
 
   arm_cpu="$out/tree/drivers/ArmCpu"
-  # The second patch changes lines of the first, so only the last one says whether both are there.
-  if ! git -C "$arm_cpu" apply --reverse --check "$DEVICE/patches/armcpu/a14-platform-sleep.patch" 2>/dev/null; then
-    git -C "$arm_cpu" apply "$DEVICE/patches/armcpu/purwa-8-cpu.patch" "$DEVICE/patches/armcpu/a14-platform-sleep.patch"
+  # Each patch changes lines of the one before, so only the last one says whether all are there.
+  if ! git -C "$arm_cpu" apply --reverse --check "$DEVICE/patches/armcpu/a14-cpu-power.patch" 2>/dev/null; then
+    git -C "$arm_cpu" apply "$DEVICE/patches/armcpu/purwa-8-cpu.patch" "$DEVICE/patches/armcpu/a14-platform-sleep.patch" \
+      "$DEVICE/patches/armcpu/a14-cpu-power.patch"
   fi
   ./unixnu build kernel --skip-prelink
   ./unixnu build prelink

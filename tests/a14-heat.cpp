@@ -42,7 +42,52 @@ struct Ec {
     }
 };
 
+// The EC's commands: the register 0x30 starts one and is 0 again when it is done.
+struct Commands {
+    uint8_t regs[256] = {}, reg = 0, light = 7;
+    unsigned looks = 0, slow = 0, commands = 0;
+    bool dead = false;
+    bool write(uint8_t address, const uint8_t *bytes, uint32_t length) {
+        assert(address == 0x5b);
+        if (dead) return false;
+        if (length == 3) { assert(bytes[0] == 0x10 && bytes[1] == 0xc4 && bytes[2] >= 0x30 && bytes[2] <= 0x32); reg = bytes[2]; return true; }
+        assert(length == 2 && bytes[0] == 0x11 && !regs[0x30]);     // nothing is written while it works
+        regs[reg] = bytes[1];
+        if (reg != 0x30) return true;
+        // Nothing but the light may ever be set.
+        assert(bytes[1] == 0x02 && regs[0x31] == 0x82);
+        light = regs[0x32];
+        looks = slow;
+        ++commands;
+        return true;
+    }
+    bool writeRead(uint8_t address, const uint8_t *bytes, uint32_t length, uint8_t *out, uint32_t count) {
+        assert(address == 0x5b && length == 1 && bytes[0] == 0x11 && count == 1 && reg == 0x30);
+        if (dead) return false;
+        if (looks) --looks; else regs[0x30] = 0;
+        *out = regs[0x30];
+        return true;
+    }
+};
+
 int main() {
+    {
+        Commands ec;
+        LightPower<Commands> light{ec};
+        unsigned slept = 0;
+        const auto sleep = [&](unsigned ms) { slept += ms; };
+        assert(light.set(100, sleep) && ec.light == 100 && !slept);
+        ec.slow = 3;
+        assert(light.set(0, sleep) && ec.light == 0 && slept == 15);
+        ec.slow = 12;                                   // done, but later than anybody waits; the next one finds it busy
+        assert(!light.set(255, sleep) && !light.set(9, sleep) && ec.commands == 3 && light.failures == 2);
+        assert(light.set(8, sleep) == false || ec.light == 8);
+        ec = {};
+        assert(light.set(8, sleep) && ec.light == 8 && !light.failures);
+        ec.dead = true;
+        for (unsigned i = 0; i < 6; ++i) assert(!light.refused() && !light.set(1, sleep));
+        assert(light.refused() && ec.light == 8);
+    }
     assert(sensorTemperature(1u << 21 | 564) == 564 && sensorTemperature(564) == kNoTemperature);
     assert(sensorTemperature(1u << 21 | 0xfec) == -20 && sensorTemperature(1u << 21 | 0x7ff) == kNoTemperature);
     {

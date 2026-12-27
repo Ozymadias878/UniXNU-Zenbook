@@ -163,17 +163,22 @@ paths = [
   "configs/zenbook_a14_macos_defconfig",
   "patches/xnu/purwa*",
   "patches/armcpu/**",
+  "package/yoga-usb/A14CpuPower.h",
+  "package/yoga-usb/A14CpuPower.cpp",
+  "tests/a14-cpu-power.cpp",
   "tests/yoga-worker.cpp",
 ]
 inputs = [
   "Linux device trees hamoa.dtsi, purwa.dtsi and x1-asus-zenbook-a14.dtsi.",
   "MPIDR affinities 0x0 to 0x300 and 0x10000 to 0x10300.",
   "Generic timer at 24 MHz, GICv3, PSCI.",
+  "Linux hamoa.dtsi (CPUCP mailbox, SCMI shared memory, idle state cluster_c4), qcom-cpucp-mbox.c and the SCMI performance protocol.",
 ]
 configuration = [
   "dts/zenbook_a14.dts lists 8 CPUs in 2 clusters.",
   "patches/armcpu/purwa-8-cpu.patch sets 8 slots and the online mask 0xff.",
   "Boot arguments: smp=1, armcpu-self-ipi=1, timebase-hz=24000000.",
+  "a14-cpu-power is a sum: 1 changes the clock speeds, 2 is the deep rest, 4 uses both in sleep, 64 is the emulator's test. Without the argument it is 7. 0 turns all off.",
 ]
 procedure = [
   "From the UniXNU checkout, build and pack as in docs/linux-build.md (Linux) or run tools/build-on-mac.sh esp (Mac).",
@@ -186,11 +191,14 @@ findings = [
   "XNU keeps the UniXNU limits of 8 CPUs and 2 clusters, so no larger CPU mask is needed.",
   "All 8 cores report timer interrupts and IPIs 11.7 s after the kernel starts. PSCI starts them at 0.35 s.",
   "During a sleep 7 cores are off (PSCI CPU_OFF). All 8 run again after it.",
+  "Up to a14-usb-40 the log shows 2976 MHz on cluster 0 and 3245 MHz on cluster 1 at all times. A14CpuPower.cpp changes both through CPUCP, starting 75 s after the display. This has not run on the laptop.",
+  "A resting core uses PSCI CPU_SUSPEND state 4, as Linux does, when its timer is at least 600 us away and its last rests were not short. The state keeps the core's registers. This has not run on the laptop.",
+  "Bytes 30 (speeds) and 31 (deep rest) in the header of a14-adsp.bin mark a start that did not survive the first 40 s of either. After two of them that part stays off for one start.",
   "The Bluetooth driver runs on one thread that is bound to no core. Its UART interrupt is SPI 806.",
 ]
 completion = ["All 8 cores are online with working timers and IPIs, also after a sleep."]
-limits = ["CPU frequency is the one the firmware selects. The port does not change it."]
-next_action = ["Read the CPU performance domains and record which frequency each cluster runs at under load."]
+limits = ["Changing the clock speeds and the deep rest of the cores have only run in the emulator, which has neither CPUCP nor clocks.", "A whole cluster is never switched off."]
+next_action = ["Read the \"A14 CPU:\" lines of the first start that has them, then compare the battery's rate at rest with a start that has a14-cpu-power=0."]
 
 [[area.evidence]]
 kind = "device"
@@ -491,10 +499,11 @@ inputs = [
   "Touchpad: PixArt 093A:3011, HID over I2C on i2c0, address 0x15, GPIO 3.",
   "Lid switch: GPIO 92.",
   "Keyboard light: feature report 0x5a of the keyboard, d0 8f 01 to start and ba c5 c4 with a level of 0 to 3, always with all 64 bytes of the report, measured under Linux on a UX3407QA by brittosaji19/asus-zenbook-a14-linux (fixes/fnkeys).",
+  "Keyboard light, exact brightness: command 2, 0x82 of the laptop's controller (EC) with a value from 0 to 255. Source: WMNB, device 0x00050021, and \\_SB.I2C6.ECCW in the DSDT of BIOS UX3407QA.305 in aarch64-laptops/build.",
 ]
 configuration = [
   "a14-input=1 enables the driver, 2 runs the simulated devices for QEMU, 0 disables it.",
-  "a14-keyboard-light=0 leaves the keyboard's light alone, and F4 is F4. Without the argument it is on.",
+  "a14-keyboard-light=0 leaves the keyboard's light alone, and F4 is F4. a14-keyboard-light=2 has the keyboard's three levels only. Without the argument the light is on, with its exact brightness.",
   "Both buses run at 400 kHz in FIFO mode. A report is read while the interrupt pin is low.",
 ]
 procedure = [
@@ -514,7 +523,8 @@ findings = [
   "The top row sends report 0x5a on usage page 0xff31. A14TopRow.h translates it to volume and brightness keys.",
   "macOS 27.3 takes a HID device with Apple's vendor ID, Built-In and the usage ff00:0f for its keyboard light (corebrightnessd, CoreBrightness). A14KeyLight.h publishes one. macOS then has the slider and the dimming, without a change to macOS. a14-usb-44 on the laptop: the slider and its picture appear, and every level reaches the driver.",
   "In a14-usb-44 the keyboard took 28 light commands without an error and the light never changed. They had 16 bytes, while its map declares 64 for report 0x5a, and both Linux drivers for this model send 64. With all 64 bytes the light works, with F4 and with the slider (a14-usb-45).",
-  "CoreBrightness reports a new brightness to the slider and the keys only when the value for the device changes. With three values, 13 of the 16 steps changed nothing and each press started from the old step. The device now has 1025 values, and the driver makes three levels of them.",
+  "CoreBrightness reports a new brightness to the slider and the keys only when the value for the device changes. With three values, 13 of the 16 steps changed nothing and each press started from the old step. The device now has 1025 values.",
+  "The keyboard's report has only off and three levels. The laptop's controller takes a value from 0 to 255 for the same light, of which the firmware's tables use 0, 85, 170 and 255. The driver sends the keyboard the nearest level, and 40 ms later the controller the exact brightness. When the controller does not take six commands in a row, the three levels stay. That the values in between work is a guess from the tables, nobody has measured it. Off, one third, two thirds and full therefore come from the keyboard alone, as in a14-usb-45. The controller hears of them only after a value in between.",
   "macOS has a brighter and a dimmer key for that light, usages ff:08 and ff:09, and no key that goes from level to level. F4 therefore presses them until macOS has set the next level, and sets the level itself when macOS does not answer. fn and F4 is F4.",
   "The light would stay on in a sleep, because the keyboard keeps its power. A14Sleep.cpp has it turned off before and on again after a wake by the lid, a key or a touch.",
   "Key reports are never logged.",
@@ -523,9 +533,10 @@ findings = [
 completion = ["The keyboard, the top row, the pointer, clicks, dragging and two-finger scrolling work."]
 limits = [
   "Gestures with three and four fingers are not tested.",
+  "The exact brightness has not run on the laptop. a14-usb-45 has three levels.",
   "Other touchpad models of this laptop (Linux names an ELAN one) are not supported.",
 ]
-next_action = ["Test the keyboard light after a sleep.", "Test three-finger and four-finger gestures and record the result."]
+next_action = ["Check whether the slider changes the keyboard light smoothly, and test the light after a sleep.", "Test three-finger and four-finger gestures and record the result."]
 
 [[area.evidence]]
 kind = "device"
@@ -1322,6 +1333,7 @@ paths = [
   "patches/xnu/a14-sleep-names.patch",
   "patches/xnu/a14-active-event-sources.patch",
   "patches/armcpu/a14-platform-sleep.patch",
+  "patches/armcpu/a14-cpu-power.patch",
   "package/yoga-usb/YogaTelemetry.h",
   "package/yoga-usb/YogaUsbTransport.cpp",
   "package/*Power*",
@@ -1348,15 +1360,17 @@ procedure = [
 findings = [
   "In sleep 7 cores are off and core 0 waits in WFI. It reads the lid, keyboard and touchpad pins, and the state of the USB ports (area of the ports), ten times per second. All devices keep their power, so the USB drive stays connected. Changed data is saved before.",
   "In a14-usb-44 a sleep did not happen: exactly 30 s after the request the power manager stopped waiting for an answer, and by then the laptop was being shut down. No name was logged, so it was most likely a program that had ended by then, because a driver would have been named. Which one is not known. a14-sleep-names.patch names whoever has not answered after 6 s (\"A14 sleep: no answer after 6 s\", then \"PM notification timeout\" lines). In a14-usb-45 the sleep worked and no such line appeared.",
-  "The keyboard light is turned off before the files are saved for a sleep, see the area input.",
+  "The keyboard light is turned off before the files are saved for a sleep, see the area input. Its exact brightness goes to the same controller as the temperature, so the thread in A14Heat.cpp sends both.",
   "WindowServer turns the display off with an empty picture. The driver fills the framebuffer with black, which is dark on an OLED panel.",
   "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep, which is not tested. In a14-usb-41 the messages had Linux's layout and the level was right. The firmware does not say the design voltage, and the rate is below 0 while the battery is used.",
   "In a14-usb-41 the laptop did not charge: with a charger in the second USB-C port the firmware said \"discharging, no charger\" for the whole run, from 2.3 s on, before the USB ports' code started. A14PortTalk.h registers for the ports' messages and answers them, as Linux's pmic_glink_altmode.c and ucsi_glink.c do. In a14-usb-43 that did not make it charge.",
   "In a14-usb-43 the firmware said about once a second that the second USB-C port was in use again. Once, for 6 seconds, it named a charger with 3 A by the Type-C resistor and no power delivery contract. The status of the ports missed the boot drive and a hub that worked. A14ChargeLog.h reads the charging part's own log.",
-  "In a14-usb-44 the laptop charged for 51 seconds with the charger in from the start (external=1 from 1.65 s). Then the port was empty, and when something was connected again 2.7 s later, the firmware found it anew about once a second and never charged. At the start the link was looked at every 3 ms, later every 100 ms. So the firmware may miss the charger's 30 ms while it waits for the driver's answer. The link is now looked at every 3 ms for 4 s after each message of a port, for 30 s at most. In a14-usb-45 the laptop did not charge with this change: port 2 reported a partner twice, for 6 s and 3 s, and external=0 stayed. The cause is not established.",
+  "In a14-usb-44 the laptop charged for 51 seconds with the charger in from the start (external=1 from 1.65 s). Then the port was empty, and when something was connected again 2.7 s later, the firmware found it anew about once a second and never charged. At the start the link was looked at every 3 ms, later every 100 ms. So the firmware may miss the charger's 30 ms while it waits for our answer. The link is now looked at every 3 ms for 4 s after each message of a port, for 30 s at most.",
+  "In a14-usb-45 every message of the ports was answered within 4 ms and the laptop still did not charge, so slow answers were not the cause. The charging firmware's own log shows a power delivery hard reset every 1037 ms: the charger's offer comes twice with the same number, the second copy is dropped, the firmware's own message that is being sent is discarded, and 26 ms later the charger resets the port. 125 ms after the port's power is back, before the offer, the firmware asks for a lower power mode. That it is too slow then is a guess.",
+  "When a charger starts over on the second USB-C port, A14PortTalk.h now has the audio processor's doorbell rung every 3 ms for 12 rounds, so that it stays awake, reads the charging log 25 times a second in rounds 2 to 3 and 15 to 16, and sends one UCSI hard reset for that port in round 14. The port with the boot drive is never reset. Not run on the laptop.",
   "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep.",
   "The EC runs the fan, from a CPU temperature that the system has to write to its register c6:00. Windows does so through ACPI. Without that the EC keeps the value of the start, 75 C on the Linux user's laptop, so the fan runs all the time and does not follow the real heat. A14Heat.cpp writes the hottest CPU or GPU sensor every two seconds, also in sleep, and nothing else. When the sensors say nothing it writes 90 C, also after a panic. a14-usb-42 did so for 240 s without a failure: the EC had 75 C and 3286 rpm before, then 3836 rpm at 55 C and about 4400 rpm at 63 to 67 C, with 52 to 57 C on the board. So the speed does not depend on the told temperature alone. In a14-usb-43 its writes in a sleep of 5 s worked (told=3 missed=0), and the EC still had the last value of a14-usb-42 after the laptop had been off. So before turning off or restarting it writes back the first value it read, 75 C at least. In a14-usb-45 the EC had 75 C at the start. The writes in a sleep of 46.5 s worked (told=24 missed=0), and the owner reports that the fan was off during the sleep.",
-  "The CPU clock limit comes down in steps of 10 percent to 50 from 98 C, or when the EC's board sensor has 62 C as in Windows, and from 85 C while the fan is not known to follow. It needs a CPU clock driver with a14_cpu_limit_khz, which does not exist yet. The GPU goes to 825 MHz at 90 C and to its low clock at 98 C.",
+  "The CPU clock limit comes down in steps of 10 percent to 50 from 98 C, or when the EC's board sensor has 62 C as in Windows, and from 85 C while the fan is not known to follow. A14CpuPower.cpp carries out the CPU limit. The GPU goes to 825 MHz at 90 C and to its low clock at 98 C.",
   "The hottest CPU sensor in the logs of a14-usb-25 to 40 is 74.2 C, in a14-usb-42 74.6 C, and no busy core was below its usual clock.",
   "The firmware leaves the critical limits of the CPU and GPU sensors open (0x7ff, no interrupt on). When a sensor has 115 C for two seconds, as in Linux and Windows the limit for turning off, A14Heat.cpp shuts the system down, and cuts the power 30 s later if it is still as hot. This has only run in QEMU. The hottest sensor in a14-usb-44 is 76.1 C, and in a14-usb-45 78.5 C.",
   "XNU does not finish the power notifications at shutdown in this port. a14-power-down.patch calls PSCI SYSTEM_OFF or SYSTEM_RESET after the file systems are unmounted.",
@@ -1369,7 +1383,7 @@ completion = [
 limits = [
   "Sleep by the idle timer is not confirmed on the laptop.",
   "Sleep does not work each time. In a14-usb-44 the laptop stayed awake after a request from the menu. Something did not answer the request, and which program it was is not known.",
-  "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows.",
+  "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows. Slower and resting cores in sleep (a14-cpu-power) have only run in the emulator.",
   "The power button does not wake the laptop. Waking by a mouse is confirmed for the USB-A port only. A closed lid ignores it.",
   "The laptop does not charge reliably in macOS (a14-usb-41, a14-usb-43, a14-usb-44, a14-usb-45). A charger that is connected during sleep has not been tried.",
   "The fan's speed cannot be chosen, the EC decides it. The fan stopped only during sleep. The limits for a hot CPU or GPU have not been reached on the laptop.",

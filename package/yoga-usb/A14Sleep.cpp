@@ -54,6 +54,7 @@ void a14_heat_asleep(bool first);              // A14Heat.cpp: goes on telling t
 void a14_keyboard_light_asleep(bool asleep);   // A14Input.cpp
 bool a14_ports_waking(void);                   // A14Ports.cpp
 extern volatile uint64_t a14_asleep_ticks;     // YogaUsbTransport.cpp: its clock stands still in a sleep
+void a14_cpu_power_sleep(bool sleeping);        // A14CpuPower.cpp
 }
 
 namespace {
@@ -99,6 +100,7 @@ void prepare() {
     wake.begin(lid.trusted, closedBefore || low(lidPin));
     for (uint64_t i = 0; screen && i < screenBytes / 4; ++i) screen[i] = 0;
     __asm__ volatile("dsb sy" ::: "memory");
+    a14_cpu_power_sleep(true);                          // the lowest speed, once the screen is black
     sleptAt = counter();
     a14_heat_asleep(true);
 }
@@ -108,6 +110,7 @@ int tick() {
     return cause != a14::WakeWatch::Nothing;
 }
 void restore() {
+    a14_cpu_power_sleep(false);
     a14_asleep_ticks = a14_asleep_ticks + (counter() - sleptAt);
     for (uint32_t y = 0; screen && y < 8; ++y)
         for (uint32_t x = 0; x < 64; ++x) screen[y * screenRow / 4 + x] = 0x404040;

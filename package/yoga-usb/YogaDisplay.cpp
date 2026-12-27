@@ -48,6 +48,7 @@ extern void a14_input_probe(void);
 extern void a14_backlight_probe(void);
 extern void a14_sleep_probe(void);
 extern void a14_heat_probe(void);
+extern void a14_cpu_power_probe(void);
 extern void a14_audio_probe(void);
 extern void a14_battery_probe(void);
 extern void a14_ports_probe(void);
@@ -228,6 +229,7 @@ void native_legacy_display_late_probe(void) {
     a14_backlight_probe();
     a14_sleep_probe();
     a14_heat_probe();
+    a14_cpu_power_probe();
     a14_audio_probe();
     a14_battery_probe();
     a14_ports_probe();

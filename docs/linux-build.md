@@ -61,7 +61,7 @@ on a Mac.
 
 ## Host tests
 
-Run from this repository. Expected: a line with PASS for each of the 30 tests.
+Run from this repository. Expected: a line with PASS for each of the 31 tests.
 
     for t in tests/a14-*.cpp tests/yoga-data-*.cpp; do
       g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I package/a14-camera -I tests "$t" -o /tmp/host-test &&
@@ -113,7 +113,8 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   `a14-boot-reads` (reading ahead at the start; for these two add `-pthread -O1 -fsanitize=address,undefined`).
 - **Keyboard light test:** the input test also publishes the keyboard's light, sets it as macOS does, and presses F4 twice. Expected:
   `A14 input test: keyboard light PASS`. `up=` and `down=` are the presses of the brighter and the dimmer key that came out of Apple's event
-  driver. `alone=2` with 5 presses each way is right in QEMU, where no program answers them. The levels, F4 and sleep have host tests: `tests/a14-key-light.cpp` and
+  driver. `alone=2` with 5 presses each way is right in QEMU, where no program answers them. The exact brightness goes to a controller
+  that QEMU does not have. The levels, that brightness, F4 and sleep have host tests: `tests/a14-key-light.cpp`, `tests/a14-heat.cpp` and
   `tests/a14-top-row.cpp`.
 - IOKit power management is on (see `patches/xnu/a14-active-event-sources.patch`). `active-event-sources=0` turns it off,
   and with it sleep.
@@ -122,10 +123,15 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   `unarmed=0 core failures=0`, and the test's core works again afterwards: run the display test after it. QEMU has no lid and no
   keyboard. Their part has a host test: `g++ -std=c++20 tests/a14-sleep.cpp -o /tmp/a14-sleep && /tmp/a14-sleep`.
 
-- **Temperature test:** in the same copy, add `a14-heat=2`. Expected: `A14 heat test: least=50 gpu=-9999 PASS`. QEMU has neither the sensors nor the
-  fan's controller. Their part has a host test: `tests/a14-heat.cpp`. With `a14-heat=3` the
-  emergency shutdown for a chip that is too hot runs 60 s after the start: `A14 heat: TOO HOT`. Without a root volume there is no
+- **Temperature test:** in the same copy, add `a14-heat=2`. Expected: `A14 heat test: least=50 gpu=-9999 rested=2000 PASS`, with `rested`
+  a little above 2000. QEMU has neither the sensors nor the fan's controller. Their part has a host test: `tests/a14-heat.cpp`. With
+  `a14-heat=3` the emergency shutdown for a chip that is too hot runs 60 s after the start: `A14 heat: TOO HOT`. Without a root volume there is no
   launchd to shut down, so 30 s later `still TOO HOT, power off` and `Yoga power: off` have to follow. QEMU has no SMC and stops there.
+- **Processor speed and rest test:** in the same copy, add `a14-cpu-power=71 a14-sleep-test=5 cpus=1`. The speeds then go nowhere, but every decision
+  is made and counted. The deep rest is real when the `method` of `/psci` in the test copy's device tree is `hvc`: QEMU then answers
+  `CPU_SUSPEND`. Expected: `A14 CPU: PSCI rest features=0, deep rest on`, then lines with rising `changes`, `lowered` and `deep`, `refused=0`, and
+  the sleep and display tests pass as before. QEMU has no CPUCP. The messages to it and the decisions have a host test:
+  `g++ -std=c++20 -I package/yoga-usb tests/a14-cpu-power.cpp -o /tmp/a14-cpu-power && /tmp/a14-cpu-power` (add `-fsanitize=address,undefined`).
 - **Ports test:** in the same copy, add `a14-ports=2` and give QEMU a second controller: `-machine highmem-ecam=off -device qemu-xhci,id=x2
   -device usb-kbd,bus=x2.0,port=1 -device usb-mouse,bus=x2.0,port=2 -drive if=none,id=s,format=raw,file=stick.img
   -device usb-storage,bus=x2.0,port=3,drive=s`. A pass lists an `IOHIDEventDriver` for each input device and an `IOMedia` for the stick

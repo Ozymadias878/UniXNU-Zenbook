@@ -1,0 +1,104 @@
+Power of the Zenbook A14's cores: the board (package/yoga-usb/A14CpuPower.cpp) hears of every rest and every interrupt, and can use PSCI
+CPU_SUSPEND for a deeper rest than WFI. Goes on top of a14-platform-sleep.patch.
+
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -112,6 +112,14 @@ static bool gSleepEnabled = false;                         // platform-sleep=1
+ static bool gSleepHvc = false;                             // the PSCI conduit, from /psci
+ static uint32_t gSleepWakeAfterS = 0;                      // platform-sleep-wake-after=<seconds>; 0 none
+ static const struct armcpu_sleep_board *volatile gSleepBoard = nullptr;
++// What a board does around every rest of a core and after every interrupt, both with interrupts off (armcpu_power_register): it chooses the
++// speed of the cores and a deeper rest. rest replaces WFI while the system sleeps and answers 0 when it did nothing.
++struct armcpu_power_board {
++  void (*idle) (uint32_t cpu, int enter);
++  void (*work) (uint32_t cpu);
++  int (*rest) (void);
++};
++static const struct armcpu_power_board *volatile gPowerBoard = nullptr;
+ static const uint32_t kVirtualTimerPpi = 27;
+ static bool psciConduit (bool *hvc);
+ static void armcpuPlatformSleep (boolean_t bootCpu);
+@@ -643,7 +651,7 @@ bool ArmCpu::start (IOService *provider)
+   info.cluster_id = static_cast<uint32_t> (ml_get_cluster_number (physical));
+   info.cluster_type = clusterType (physical);
+   info.powergate_latency = gIdleLatencyNs;
+-  if (gStats) { info.processor_idle = &ArmCpu::idleNotify; }
++  info.processor_idle = &ArmCpu::idleNotify;
+   __atomic_fetch_or (&gCoreSeen, 1U << (logicalId), __ATOMIC_RELEASE);
+   setCPUNumber (info.log_id);
+   unsigned smp = 0;
+@@ -698,7 +706,7 @@ bool ArmCpu::finishSecondary (void)
+   info.cluster_id = static_cast<uint32_t> (ml_get_cluster_number (static_cast<uint32_t> (affinity)));
+   info.cluster_type = clusterType (static_cast<uint32_t> (affinity));
+   info.powergate_latency = gIdleLatencyNs;
+-  if (gStats) { info.processor_idle = &ArmCpu::idleNotify; }
++  info.processor_idle = &ArmCpu::idleNotify;
+   __atomic_fetch_or (&gCoreSeen, 1U << (logicalId), __ATOMIC_RELEASE);
+   perfmon_interrupt_handler_func pmi = nullptr;
+   kern_return_t status = ml_processor_register (&info, &machProcessor, &ipi_handler, &pmi);
+@@ -845,18 +853,22 @@ void ArmCpu::dispatch (void *target, void *, void *, int)
+   static_cast<ArmCpu *> (target)->interrupt ();
+ }
+ 
+-// The kernel's idle callback (registered with diag=1 only): called with interrupts masked right before a core's WFI and right after
++// The kernel's idle callback: called with interrupts masked right before a core's WFI and right after
+ // it. An idle period that follows one with no interrupt taken in between means the earlier WFI returned without an interrupt for
+ // this core. The idle timeout is left alone.
+ void ArmCpu::idleNotify (cpu_id_t cpu, boolean_t enter, uint64_t *)
+ {
+   ArmCpuCoreStats &core = gCore[static_cast<ArmCpu *> (cpu)->logicalId];
++  const struct armcpu_power_board *power = __atomic_load_n (&gPowerBoard, __ATOMIC_ACQUIRE);
+   const uint64_t now = counter ();
+   if (enter) {
+     if (core.wakeOpen != 0) { core.wakeOpen = 0; core.wokenBy[3] = core.wokenBy[3] + 1; }
+     core.idleSince = now;
++    // The kernel has set its timer. A deep rest happens in here, and the WFI after it finds the interrupt that ended it.
++    if (power != nullptr) { power->idle (static_cast<ArmCpu *> (cpu)->logicalId, 1); }
+     return;
+   }
++  if (power != nullptr) { power->idle (static_cast<ArmCpu *> (cpu)->logicalId, 0); }
+   if (core.idleSince == 0) { return; }
+   const uint64_t ticks = now - core.idleSince;
+   const unsigned slot = range (ticks, gCounterHz / 10000, gCounterHz / 1000, gCounterHz / 125);
+@@ -880,6 +892,8 @@ void ArmCpu::interrupt (void)
+       armcpu_irq_phase=0;
+       if (drained > 128) { armcpu_irq_long_drains = armcpu_irq_long_drains + 1; }
+       if (drained > armcpu_irq_drain_most) { armcpu_irq_drain_most = drained; }
++      const struct armcpu_power_board *power = __atomic_load_n (&gPowerBoard, __ATOMIC_ACQUIRE);
++      if (power != nullptr) { power->work (logicalId); }
+       break;
+     }
+     // Only an interrupt that never stops coming (a level line nobody clears) is a fault: a million in one drain.
+@@ -1098,6 +1112,21 @@ extern "C" int armcpu_sleep_register (const struct armcpu_sleep_board *board)
+   return 0;
+ }
+ 
++extern "C" void armcpu_power_register (const struct armcpu_power_board *board) { __atomic_store_n (&gPowerBoard, board, __ATOMIC_RELEASE); }
++
++// PSCI_FEATURES of CPU_SUSPEND, and CPU_SUSPEND to a state that keeps everything (bit 30 clear): it comes back here like WFI does, on an
++// interrupt that is pending, also with interrupts masked. Below 0 it did not rest.
++extern "C" int64_t armcpu_power_features (void)
++{
++  return gSleepEnabled ? static_cast<int32_t> (psciCall (gSleepHvc, 0x8400000aULL, 0xc4000001ULL, 0, 0)) : -1;
++}
++extern "C" int64_t armcpu_rest (uint32_t state)
++{
++  if (!gSleepEnabled || (state & 1U << 30) != 0) { return -1; }
++  __asm__ volatile ("dsb sy" ::: "memory");
++  return static_cast<int32_t> (psciCall (gSleepHvc, 0xc4000001ULL, state, 0, 0));
++}
++
+ static void sleepCoreOff (void)
+ {
+   uint64_t value = 2;   // timer masked
+@@ -1186,7 +1215,9 @@ static void sleepBootWait (void)
+   uint32_t intid = ARMCPU_SLEEP_SPURIOUS;
+   enum armcpu_wake_reason reason = ArmcpuWakeNone;
+   for (;;) {
+-    __asm__ volatile ("dsb sy\n\twfi\n\tisb" ::: "memory");
++    const struct armcpu_power_board *power = __atomic_load_n (&gPowerBoard, __ATOMIC_ACQUIRE);
++    if (power == nullptr || power->rest () == 0) { __asm__ volatile ("dsb sy\n\twfi" ::: "memory"); }
++    __asm__ volatile ("isb" ::: "memory");
+     uint64_t hppir;
+     __asm__ volatile ("mrs %0, icc_hppir1_el1" : "=r" (hppir));
+     intid = static_cast<uint32_t> (hppir & 0xffffff);

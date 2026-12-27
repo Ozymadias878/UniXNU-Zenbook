@@ -14,6 +14,8 @@ struct Rig {
     a14::LightKey key;
     uint64_t us = 1000000;
     std::string sent;
+    uint64_t keyboardUs = 0;
+    int power = -1, powers = 0;
     bool answers = true;       // the keyboard takes reports
     // macOS: its brightness from 0 to 16 sixteenths, and when a key press reaches it, and what CoreBrightness makes of it.
     bool macos = true;
@@ -55,19 +57,69 @@ struct Rig {
                 else if (n == 3 && b[0] == 0xd0 && b[1] == 0x8f && b[2] == 1) sent += "S";
                 else for (uint32_t i = 0; i < n; ++i) { char t[4]; std::snprintf(t, sizeof t, "%02x", b[i]); sent += t; }
                 if (n == 4 || !answers) sent += answers ? " " : "! ";
+                if (n == 4) keyboardUs = us;
                 return answers;
+            }, [&](uint8_t p) {
+                CHECK(us >= keyboardUs + 40000 || !p);      // or the level would replace it
+                power = p;
+                ++powers;
             });
         }
     }
     std::string took() { std::string s; s.swap(sent); return s; }
 };
 
+// The controller has the exact brightness, always after the keyboard's level.
+static void exact()
+{
+    Rig r;
+    for (uint8_t level = 0; level < 4; ++level) CHECK(a14::KeyLight::powerOf(a14::KeyLight::valueOf(level)) == 85 * level);
+    CHECK(a14::KeyLight::powerOf(0) == 0 && a14::KeyLight::powerOf(1) == 1 && a14::KeyLight::powerOf(a14::KeyLight::kMost) == 255);
+    int before = 0;
+    for (int step = 1; step <= 16; ++step) {
+        r.steps = step; r.apply(); r.run(100);
+        CHECK(r.took().size() == 0 || r.light.showing() == a14::KeyLight::levelOf(r.light.value()));
+        CHECK(r.power >= before + 13 && r.power <= before + 18);
+        if (step == 16) CHECK(r.power == 255);
+        before = r.power;
+    }
+    // A full keyboard level again, and nothing more for the controller, once it has its last value.
+    r.powers = 0; r.steps = 10; r.apply(); r.run(100); CHECK(r.took() == "GSbac5c402 " && !r.powers);
+    // From in between to a stop of the same level: the keyboard's level again, then Windows' value for it.
+    r.steps = 9; r.apply(); r.run(100); CHECK(r.took().empty() && r.powers == 1);
+    r.steps = 10; r.apply(); r.run(1000); CHECK(r.took() == "GSbac5c402 " && r.powers == 2 && r.power == 170);
+    r.steps = 9; r.apply(); r.run(100); r.took(); r.powers = 0;
+    r.steps = 0; r.apply(); r.run(1000); CHECK(r.took() == "GSbac5c400 " && r.powers == 1 && !r.power);
+    // F4 alone never needs the controller.
+    r.powers = 0;
+    for (int i = 0; i < 8; ++i) { r.light.force(uint8_t(i % 4)); r.run(300); CHECK(r.light.showing() == i % 4); }
+    CHECK(!r.powers);
+    // Within one level the keyboard hears nothing.
+    r.level(899); r.on(1); r.run(100);
+    r.took();
+    r.powers = 0;
+    for (uint32_t v = 900; v < 920; ++v) { r.level(v); r.run(2); }
+    CHECK(r.took().empty() && r.power == a14::KeyLight::powerOf(919) && r.powers <= 20);
+    // Asleep it is off before dark() says so, and afterwards it is back.
+    r.light.sleep(true);
+    for (int i = 0; i < 50 && !r.light.dark(); ++i) r.run(1);
+    CHECK(r.light.dark() && !r.power);
+    r.powers = 0; r.run(200); CHECK(!r.powers);
+    r.light.sleep(false); r.run(300);
+    CHECK(r.power == a14::KeyLight::powerOf(919));
+    // Without an answer of the keyboard the controller still hears it.
+    r.answers = false; r.level(100); r.run(2000); CHECK(r.power == a14::KeyLight::powerOf(100));
+    r.on(0); r.run(2000); CHECK(!r.power);
+}
+
 int main()
 {
+    exact();
     Rig r;
     // Nothing is sent before somebody chooses, and a sleep has nothing to wait for.
     r.run(100);
     r.light.sleep(true); r.run(5); CHECK(r.light.dark()); r.light.sleep(false); r.run(5);
+    CHECK(!r.powers);
     CHECK(r.took().empty());
     r.run(200);
     // The level alone does not switch it on. 

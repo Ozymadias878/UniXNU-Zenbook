@@ -38,13 +38,13 @@ static bool take(BatteryTalk &t, uint32_t now, const std::vector<uint8_t> &b) { 
 
 // The USB-C part of the audio processor: UCSI memory of version 2.1 or 1.2, two ports.
 struct Ports {
-    uint32_t cci = 0, commands[256] = {}, bad = 0, polls = 0, listens = 0, dones = 0;
+    uint32_t cci = 0, commands[256] = {}, bad = 0, polls = 0, listens = 0, dones = 0, resets = 0;
     bool old = false, enabled = false;
     Words status[2] = {{0, 0, 0}, {0, 0, 0}}, in = {0, 0, 0};
     std::vector<uint8_t> take(const uint32_t *q, uint32_t size) {
         const uint32_t room = old ? 48 : 528;
         if (q[0] == 32780) {
-            bad += size != 24 || q[1] != 1 || q[2] != 0x15 || q[5] || (q[3] == 0x10 ? q[4] != 0 : q[3] != 0x11 || q[4] != 1);
+            bad += size != 24 || q[1] != 1 || q[2] != 0x15 || q[5] || (q[3] == 0x10 ? q[4] != 0 : q[3] != 0x11 || q[4] > 1);
             ++(q[3] == 0x10 ? listens : dones);
             return bytes({32780, 1, 0x15, 0});
         }
@@ -65,6 +65,7 @@ struct Ports {
         cci = 1u << 31;
         if (what == 5) enabled = true;
         else if (what == 4) cci = 1u << 29;
+        else if (what == 3) ++resets, bad += command != 0x820003;       // a hard reset, only of the second port
         else if (what == 0x12 && enabled) {
             const uint32_t n = command >> 16;
             if (n >= 1 && n <= 2) in = status[n - 1];
@@ -277,6 +278,41 @@ int main()
         (void)ports.answer(lines.data(), 32);
         CHECK(ports.quick(970000));
     }
+    // A charger that starts over every 1040 ms: awake for 12 rounds, a close look at the log in rounds 2 and 15, one reset, of the second port.
+    // It ends when power comes in or the charger is taken out. A drive on the first port and a hub on the second don't count.
+    for (const uint32_t end : {0u, 1u, 2u}) {
+        a14::PortTalk ports;
+        Ports p;
+        std::vector<uint32_t> changes, close;
+        uint32_t now = 0, awake = 0;
+        const auto in = bytes({32780, 2, 0xff000016, 0x10001, 0xff000000, 0, 0, 0}), out = bytes({32780, 2, 0xff000016, 0x201, 0xff000000, 0, 0, 0}),
+                   drive = bytes({32780, 2, 0xff000016, 0x10100, 0xff000000, 0, 0, 0});
+        run(ports, p, now, 10000, changes);
+        for (uint32_t i = 0; i < 20; ++i) (void)ports.answer(drive.data(), 32);
+        CHECK(ports.quick(now) && !ports.loops && !ports.awake(now) && !ports.closely());
+        (void)ports.answer(in.data(), 32);
+        CHECK(ports.quick(now) && ports.loops == 1 && ports.awake(now) && !ports.awake(now + 2500) && !ports.closely());
+        run(ports, p, now, 20000, changes);
+        for (uint32_t round = 1; round <= 40; ++round) {
+            (void)ports.answer(in.data(), 32);
+            (void)ports.quick(now);
+            CHECK(ports.loops == round);
+            if (ports.closely()) close.push_back(round);
+            CHECK(!ports.closely());
+            awake += ports.awake(now + 1000);
+            if (round == 5 && end) {
+                if (end == 1) ports.fed();
+                else (void)ports.answer(out.data(), 32);
+                CHECK(!ports.loops && !ports.awake(now));
+                run(ports, p, now, now + 60000, changes);
+                break;
+            }
+            run(ports, p, now, now + 1040, changes);
+        }
+        run(ports, p, now, now + 10000, changes);
+        CHECK(p.resets == (end ? 0 : 1) && ports.resets == p.resets && p.commands[3] == p.resets && !p.bad && !ports.failed);
+        CHECK(awake == (end ? 5 : 12) && close == (end ? std::vector<uint32_t>{2} : std::vector<uint32_t>{2, 15}));
+    }
     {
         a14::PortTalk ports;
         uint32_t words[a14::PortTalk::kMostBytes / 4], asked = 0;
@@ -328,6 +364,30 @@ int main()
             for (uint32_t i = 0; i < 9; ++i) if (log.next(100000 + round * 10000 + i * 1000, w)) log.answer(full.data(), 8204, say);
         }
         CHECK(log.printed < a14::ChargeLog::kMostText + 8192 && !log.next(700000, w));
+    }
+
+    // The same log closely: 25 questions a second for two rounds of a charger, twice at most, and no line twice.
+    {
+        a14::ChargeLog log;
+        uint32_t w[4], asked = 0;
+        std::vector<std::string> lines;
+        const auto say = [&](const char *line) { lines.push_back(line); };
+        const auto give = [&](const std::string &s) {
+            auto b = bytes({32778, 1, 0x18});
+            b.insert(b.end(), s.begin(), s.end());
+            log.answer(b.data(), uint32_t(b.size()), say);
+        };
+        give("0x000000000000000A: a\n0x000000000000000B: b\n more\n");
+        give("0x000000000000000A: a\n over\n0x000000000000000B: c\n0x00000000000000fc: d\n0x00000000000000zz: e\n0x1");
+        CHECK((lines == std::vector<std::string>{"0x000000000000000A: a", "0x000000000000000B: b", " more", "0x000000000000000B: c",
+                                                 "0x00000000000000fc: d", "0x00000000000000zz: e", "0x1"}));
+        CHECK(!log.closely(100000) && log.close(100000) && log.closely(100000) && log.closely(102199) && !log.closely(102200));
+        for (uint32_t now = 100000; now < 120000; now += 5) asked += log.next(now, w) != 0;
+        CHECK(asked == 55);
+        CHECK(log.close(200000) && !log.close(300000));
+        const std::string much(8000, 'y');
+        for (uint32_t now = 200000; now < 202200; now += 40) if (log.next(now, w)) give(much);
+        CHECK(log.printed >= 176 * 1024 && log.printed < 185 * 1024 && !log.next(202300, w));
     }
 
     // The A14's own answers in a14-usb-41: no design voltage, and a rate below 0.
