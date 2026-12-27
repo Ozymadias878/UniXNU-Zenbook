@@ -7,6 +7,7 @@
 // Then talk opens the message link to its sound part and asks for its state, for power and for clocks (A14SoundLink.h). After
 // that, Player passes macOS's sound on to the speakers or headphones whenever there is some, and Recorder what the microphones hear to macOS while an
 // app records.
+// The same link has a second channel, to the part that looks after the battery (A14Battery.h, A14BatteryService.cpp).
 // The numbers are from Linux's hamoa.dtsi and qcom_q6v5_pas.c (x1e80100_adsp_resource).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -15,6 +16,7 @@
 #include <pexpert/pexpert.h>
 #include <libkern/crc.h>
 #include "A14Adsp.h"
+#include "A14Battery.h"
 #include "A14Headphones.h"
 #include "A14Rpmh.h"
 #include "A14Smem.h"
@@ -34,6 +36,9 @@ extern "C" void CleanPoC_DcacheRegion(vm_offset_t va, size_t length);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 extern "C" bool a14_sound_publish(void);  // A14SoundService.cpp
+extern "C" bool a14_battery_wanted(void);  // A14BatteryService.cpp
+extern "C" void a14_battery_took(const a14::BatteryReading *reading, const char *model);
+extern "C" volatile uint64_t a14_asleep_ticks;  // YogaUsbTransport.cpp: grows with every sleep
 extern "C" bool a14_sound_mark(bool on) __attribute__((weak));  // YogaUsbTransport.cpp: leaves sound out at the next start
 
 namespace {
@@ -258,7 +263,43 @@ struct SoundLink {
     a14::SoundTalk sound;
     uint32_t ms, shown;
     uint8_t room[kIntent * kIntents];
+    // The battery's channel. Its longest answer has 740 bytes.
+    static constexpr uint32_t kBatteryIntent = 1024, kBatteryIntents = 16;
+    a14::BatteryTalk battery;
+    uint32_t batteryShown, batteryBeat;
+    bool batteryWoke;
+    uint8_t batteryRoom[kBatteryIntent * kBatteryIntents];
 };
+
+A14_RARE void batteryIs(void *context, QcomGlinkChannel *, int up)
+{
+    auto *link = static_cast<SoundLink *>(context);
+    if (up) link->battery.restart();
+    IOLog("A14 battery: link up=%d at %u ms\n", up, link->ms);
+}
+
+A14_RARE void batteryGot(void *context, QcomGlinkChannel *, const uint8_t *data, uint32_t length)
+{
+    auto *link = static_cast<SoundLink *>(context);
+    a14::BatteryTalk &battery = link->battery;
+    const bool fresh = battery.answer(link->ms, data, length);
+    // The first messages as they come, without the texts behind them: one is the battery's serial number.
+    if (link->batteryShown++ < 12) {
+        uint32_t w[11] = {};
+        memcpy(w, data, length < sizeof w ? length : sizeof w);
+        IOLog("A14 battery: at %u ms %u bytes from %u: %x %x, %x %x %x %x %x %x %x %x\n", link->ms, length, w[0], w[1], w[2], w[3], w[4], w[5],
+              w[6], w[7], w[8], w[9], w[10]);
+    }
+    // Once a minute and right after a sleep, to work out how much power the laptop uses.
+    const a14::BatteryReading &r = battery.reading;
+    if (fresh && (link->batteryWoke || !link->batteryBeat || link->ms - link->batteryBeat >= 60000)) {
+        IOLog("A14 battery: %sat %u ms left=%u %s rate=%u %s external=%u charging=%u\n", link->batteryWoke ? "after the sleep, " : "", link->ms,
+              r.left, r.inMah ? "mAh" : "mWh", r.rate, r.inMah ? "mA" : "mW", unsigned(r.external), unsigned(r.charging));
+        link->batteryBeat = link->ms;
+        link->batteryWoke = false;
+    }
+    if (fresh) a14_battery_took(&battery.reading, battery.model);
+}
 
 A14_RARE void linkIs(void *context, QcomGlinkChannel *, int up)
 {
@@ -348,6 +389,13 @@ A14_RARE void talk(void *, wait_result_t)
             const QcomGlinkClient client = {linkIs, linkGot};
             QcomGlinkChannel *channel = qcom_glink_channel(&link->glink, "adsp_apps", SoundLink::kIntent, SoundLink::kIntents, link->room,
                                                            &client, link, 0);
+            new (&link->battery) a14::BatteryTalk();
+            const QcomGlinkClient batteryClient = {batteryIs, batteryGot};
+            QcomGlinkChannel *batteryChannel = !a14_battery_wanted() ? nullptr :
+                qcom_glink_channel(&link->glink, "PMIC_RTR_ADSP_APPS", SoundLink::kBatteryIntent, SoundLink::kBatteryIntents, link->batteryRoom,
+                                   &batteryClient, link, 0);
+            uint32_t batteryQuestion[a14::BatteryTalk::kMost], batteryWords = 0;
+            uint64_t slept = a14_asleep_ticks;
             const uint64_t start = mach_absolute_time();
             uint32_t question[a14::SoundGraph::kMost], words = 0, reported = 0, testing = 0, looked = 0;
             bool started = false;
@@ -357,6 +405,20 @@ A14_RARE void talk(void *, wait_result_t)
                 absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
                 link->ms = uint32_t(ns / 1000000);
                 (void)qcom_glink_poll(&link->glink);
+                if (batteryChannel && batteryChannel->up) {
+                    if (const uint64_t sum = a14_asleep_ticks; slept != sum) {
+                        uint64_t hz;
+                        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+                        IOLog("A14 battery: slept %llu ms, before it left=%u rate=%u, read %u ms earlier\n", (sum - slept) * 1000 / hz,
+                              link->battery.reading.left, link->battery.reading.rate, link->battery.age(link->ms));
+                        slept = sum;
+                        link->batteryWoke = true;
+                        link->battery.refresh();
+                    }
+                    if (!batteryWords) batteryWords = link->battery.next(link->ms, batteryQuestion);
+                    if (batteryWords && qcom_glink_send(&link->glink, batteryChannel, batteryQuestion, 4 * batteryWords) != QcomGlinkAgain)
+                        batteryWords = 0;
+                }
                 if (channel->up && !words) words = link->sound.next(link->ms, question);
                 if (!started && link->ms >= kPlayerMs && link->sound.powered()) {
                     started = true;
@@ -383,6 +445,9 @@ A14_RARE void talk(void *, wait_result_t)
                           link->ms, link->glink.version_agreed, channel->up, link->glink.broken, link->sound.step, link->sound.asks,
                           link->glink.rx_messages, link->glink.tx_messages, link->glink.dropped, link->glink.unknown_opens,
                           link->glink.unknown_names);
+                    if (batteryChannel)
+                        IOLog("A14 battery: link up=%u answers=%u news=%u lost=%u strange=%u\n", batteryChannel->up, link->battery.answers,
+                              link->battery.news, link->battery.lost, link->battery.strange);
                 }
                 if (sent) continue;
                 const bool busy = (player && player->busy()) || (recorder && recorder->busy()) || (!link->sound.done() && link->ms < 60000);

@@ -3,7 +3,6 @@
 // partition has in every 512 bytes a mark and the number of that place. This reads it in pieces of many sizes, many at a time, also after
 // the controller went off by itself, then tries to write by every way macOS has. Afterwards the image on the host must be the same to the byte.
 #pragma once
-#include <IOKit/storage/IOMedia.h>
 
 constexpr uint32_t kTestReads = 600, kTestAtOnce = 24, kTestMost = 1u << 20;
 constexpr uint64_t kTestMark = 0x454d564e34314120ull;
@@ -22,24 +21,6 @@ void testDone(void *target, void *, IOReturn status, UInt64 actual)
     __atomic_fetch_add(&testBad, bad, __ATOMIC_RELAXED);
     __atomic_fetch_add(&testLanded, 1u, __ATOMIC_RELAXED);
     __atomic_store_n(&t->done, 1u, __ATOMIC_RELEASE);
-}
-
-// Every media of the disk, and what macOS thinks of it. Answers how many there are, or 0 if one takes writes.
-A14_RARE uint32_t testMedia(IOMedia **whole)
-{
-    uint32_t count = 0;
-    OSIterator *all = IORegistryIterator::iterateOver(drive.disk, gIOServicePlane, kIORegistryIterateRecursively);
-    while (OSObject *entry = all ? all->getNextObject() : nullptr) {
-        if (!entry->metaCast("IOMedia")) continue;
-        auto *media = static_cast<IOMedia *>(entry);
-        OSString *content = OSDynamicCast(OSString, media->getProperty("Content"));
-        IOLog("A14 NVMe test: media \"%s\" from %llu bytes %llu content=%s writable=%u\n", media->getName(), media->getBase(), media->getSize(),
-              content ? content->getCStringNoCopy() : "-", unsigned(media->isWritable()));
-        if (media->isWritable()) { OSSafeReleaseNULL(all); return 0; }
-        if (!count++) *whole = media;
-    }
-    OSSafeReleaseNULL(all);
-    return count;
 }
 
 // Reads `count` pieces of the marked partition. True when all came, and right.
@@ -79,7 +60,7 @@ A14_RARE void nvmeTest(void *, wait_result_t)
 {
     IOSleep(5000);
     IOMedia *whole = nullptr;
-    const uint32_t media = testMedia(&whole);
+    const uint32_t media = tellMedia(&whole);
     const uint32_t size = drive.nvme->disk.blockBytes;
     const uint64_t from = drive.nvme->disk.blocks / 4;
     auto *reads = static_cast<TestRead *>(IOMallocZeroData(sizeof(TestRead) * kTestAtOnce));

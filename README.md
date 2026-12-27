@@ -37,7 +37,9 @@ Results of the images `a14-usb-38` to `a14-usb-40` from 2026-12-26 and 2026-12-2
 | Second USB-C port | A device is detected but does not work |
 | HDMI | Works with a 2560x1440 screen at 60 Hz. Smaller sizes are offered but not tested. No sound |
 | Internal NVMe, read-only | The driver reads the drive. Not yet confirmed in Disk Utility |
-| Bluetooth, camera, battery level, hardware video decoding | Not implemented |
+| Bluetooth (mouse, keyboard, sound) | In the source. Not run on the laptop |
+| Battery level and charging state | In the source. Not run on the laptop |
+| Camera, hardware video decoding | Not implemented |
 | Touch ID and other functions of the Secure Enclave | Not available |
 
 [porting.toml](porting.toml) is the device record, with inputs, procedures, findings, limits and evidence for each area.

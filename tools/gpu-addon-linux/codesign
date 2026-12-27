@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""codesign(1) for build-gpu-addon.py on Linux: ad-hoc signing through rcodesign, and its own check of the result.
+"""codesign(1) for build-gpu-addon.py and QcaBluetooth's build-userland.py on Linux: ad-hoc signing through rcodesign, and its own check of
+the result.
 
   codesign --force --sign - --pagesize 4096 --identifier ID PATH
+  codesign --force --sign - --pagesize 4096 --identifier ID --entitlements FILE PATH
+  codesign --force --sign - --pagesize 4096 --preserve-metadata=identifier,entitlements,flags PATH
   codesign --verify --strict PATH
-  codesign --display --verbose=4 PATH      prints Page size= and CDHash= on stderr
+  codesign --display --verbose=4 PATH      prints Identifier=, Page size= and CDHash= on stderr
+  codesign --display --entitlements :- PATH      prints the entitlements
 """
 import hashlib
 from pathlib import Path
@@ -22,7 +26,7 @@ def main_executable(path):
 
 
 def inspect(path):
-    """Check every page hash of the SHA-256 code directory; return (page size, CDHash)."""
+    """Check every page hash of the SHA-256 code directory; return (page size, CDHash, identifier, entitlements)."""
     data = path.read_bytes()
     if data[:4] != b'\xcf\xfa\xed\xfe':
         sys.exit(f'{path}: not a thin 64-bit Mach-O')
@@ -35,13 +39,16 @@ def inspect(path):
         at += size
     if not blob or struct.unpack_from('>I', blob)[0] != 0xfade0cc0:
         sys.exit(f'{path}: not signed')
+    entitlements, found = b'', None
     for index in range(struct.unpack_from('>I', blob, 8)[0]):
         start = struct.unpack_from('>I', blob, 16 + index * 8)[0]
         magic, length = struct.unpack_from('>II', blob, start)
         directory = blob[start:start + length]
-        if magic != 0xfade0c02 or directory[37] != 2:
+        if magic == 0xfade7171:
+            entitlements = directory[8:]
+        if magic != 0xfade0c02 or directory[37] != 2 or found:
             continue
-        hashes, _, _, slots, limit = struct.unpack_from('>5I', directory, 16)
+        hashes, name, _, slots, limit = struct.unpack_from('>5I', directory, 16)
         page = 1 << directory[39]
         if limit != offset or slots != (limit + page - 1) // page:
             sys.exit(f'{path}: the signature does not cover the file')
@@ -49,8 +56,10 @@ def inspect(path):
             digest = hashlib.sha256(data[slot * page:min(limit, (slot + 1) * page)]).digest()
             if digest != directory[hashes + slot * 32:hashes + slot * 32 + 32]:
                 sys.exit(f'{path}: page {slot} differs from its signature')
-        return page, hashlib.sha256(directory).hexdigest()[:40]
-    sys.exit(f'{path}: no SHA-256 code directory')
+        found = page, hashlib.sha256(directory).hexdigest()[:40], directory[name:directory.index(b'\0', name)].decode()
+    if not found:
+        sys.exit(f'{path}: no SHA-256 code directory')
+    return *found, entitlements
 
 
 args = sys.argv[1:]
@@ -58,7 +67,17 @@ target = Path(args[-1])
 if '--sign' in args:
     if args[args.index('--sign') + 1] != '-' or args[args.index('--pagesize') + 1] != '4096':
         sys.exit('Only ad-hoc signatures with 4 KiB pages are supported')
-    subprocess.run(['rcodesign', 'sign', '--binary-identifier', args[args.index('--identifier') + 1], str(target)], check=True)
-page, cdhash = inspect(main_executable(target))
-if '--display' in args:
-    print(f'Page size={page}\nCDHash={cdhash}', file=sys.stderr)
+    options = []
+    # Without an identifier, rcodesign keeps what the present signature says: identifier, entitlements and flags.
+    if '--identifier' in args:
+        options += ['--binary-identifier', args[args.index('--identifier') + 1]]
+    elif '--preserve-metadata=identifier,entitlements,flags' not in args:
+        sys.exit('Name an identifier, or keep the metadata')
+    if '--entitlements' in args:
+        options += ['--entitlements-xml-file', args[args.index('--entitlements') + 1]]
+    subprocess.run(['rcodesign', 'sign', *options, str(target)], check=True)
+page, cdhash, identifier, entitlements = inspect(main_executable(target))
+if '--display' in args and '--entitlements' in args:
+    sys.stdout.buffer.write(entitlements)
+elif '--display' in args:
+    print(f'Identifier={identifier}\nPage size={page}\nCDHash={cdhash}', file=sys.stderr)

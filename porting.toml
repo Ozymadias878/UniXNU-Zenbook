@@ -113,6 +113,7 @@ findings = [
   "UEFI enters the loader at EL2 and XNU runs at EL1. The patched DarwinBoot makes this transition.",
   "The APSS watchdog at 0x17410000 belongs to the part of hamoa.dtsi that Purwa keeps.",
   "A wrong CPU subtype on the kernel entry of the prelinked file makes the loader stop with \"Load Error\". patches/linux-host/unixnu-linux-arm64e.patch sets the right one for Linux builds.",
+  "The device tree has a bluetooth node for the UART at 0xa98000. The loader passes it on; the driver checks that it is there.",
 ]
 completion = [
   "UEFI starts the loader from USB.",
@@ -171,6 +172,7 @@ findings = [
   "XNU keeps the UniXNU limits of 8 CPUs and 2 clusters, so no larger CPU mask is needed.",
   "All 8 cores report timer interrupts and IPIs 11.7 s after the kernel starts. PSCI starts them at 0.35 s.",
   "During a sleep 7 cores are off (PSCI CPU_OFF). All 8 run again after it.",
+  "The Bluetooth driver runs on one thread that is bound to no core. Its UART interrupt is SPI 806.",
 ]
 completion = ["All 8 cores are online with working timers and IPIs, also after a sleep."]
 limits = ["CPU frequency is the one the firmware selects. The port does not change it."]
@@ -226,6 +228,7 @@ findings = [
   "Free low memory is adopted page by page: 323328 pages, 0 refused. The kernel can therefore not allocate a large contiguous block there. 64 MiB at 0x91800000 are reserved before the VM starts, because the Wi-Fi chip needs contiguous memory below 4 GiB.",
   "hw.memsize is rounded up to 16 GB, the installed size.",
   "A 4 KiB process has 512 GiB of address space. XNU reserves 64 to 448 GiB of it for the Apple GPU, so the WebKit web page process finds no 64 GiB block aligned to 64 GiB and stops. a14-gpu-carveout.patch releases the range. The Adreno driver does not use it.",
+  "The Bluetooth driver asks for no contiguous memory and none below 4 GB, because its UART moves bytes through the FIFOs.",
 ]
 completion = [
   "XNU owns the high bank and adopts the free memory outside it.",
@@ -301,6 +304,7 @@ findings = [
   "Dropping the controller's receive threshold (GRXTHRCFG) raises 64 KiB reads from 93 to 184 MB/s. package/yoga-usb/A14UsbTune.h measures each setting at the start and keeps those that help.",
   "With hw.ephemeral_storage=1 usermanagerd aborts at every request and the login takes 20 s longer. a14-kept-data.patch reports 0 when mac-data.bin is present.",
   "The Yoga Slim 7x starts from the controller at 0x0a000000. On the A14 that controller feeds the HDMI bridge.",
+  "The Bluetooth firmware is read from the Data volume, below /private/var/ngpu/firmware/qca, once that volume is there. Nothing is written.",
 ]
 completion = [
   "The signed volumes mount from USB.",
@@ -375,6 +379,7 @@ findings = [
   "The OS profile describes a MacBook Pro with a camera housing. All three product values above must be 0 to remove the housing and the area reserved for it.",
   "The account addon has a display override for vendor 610, product 756e6b6e, which offers 1280x798, 1440x898 and 1600x998 points at two pixels per point.",
   "Brightness is set in the panel's DPCD registers over the AUX channel. A14Backlight.cpp publishes an AppleARMBacklight. The nits values are the panel specification.",
+  "The Bluetooth driver starts from the display driver, after Wi-Fi. The display test passes in QEMU with it on.",
 ]
 completion = [
   "Kernel text and the desktop show with the right colors.",
@@ -432,6 +437,7 @@ findings = [
   "The driver changes to mouse mode when macOS does not request trackpad frames, or when the pointer does not follow three strokes.",
   "The top row sends report 0x5a on usage page 0xff31. A14TopRow.h translates it to volume and brightness keys.",
   "Key reports are never logged.",
+  "Bluetooth mice and keyboards do not pass through the built-in input driver. The input test passes in QEMU with the Bluetooth driver on.",
 ]
 completion = ["The keyboard, the top row, the pointer, clicks, dragging and two-finger scrolling work."]
 limits = [
@@ -556,6 +562,7 @@ findings = [
   "en0 and the chip must use one MAC address. With two, the router does not answer DHCP.",
   "A scan inside a join blocked the only worker thread of ath11k for up to 20 s. The driver now repeats the request later.",
   "The kernel does not start wifip2pd (deny-exec). airportd waits for it, so unixnu-absentd answers in its place and refuses each client.",
+  "The Wi-Fi driver tells the Bluetooth driver when it runs or has given up. The order of its own power steps is unchanged.",
 ]
 completion = [
   "Wi-Fi scans, joins a network and gets an address.",
@@ -563,7 +570,6 @@ completion = [
 ]
 limits = [
   "Speed, range and roaming are not measured.",
-  "Bluetooth is not implemented.",
 ]
 next_action = ["Measure the throughput with iperf3 at a fixed distance."]
 
@@ -660,6 +666,7 @@ findings = [
   "The plug-in amplifies by up to 9 dB for the speakers and limits the peaks to the level that Linux allows.",
   "The driver switches between speakers and headphones when the jack reports a change.",
   "The microphones recorded digital silence in a14-usb-38. The device tree feeds them from MIC BIAS1 of the headphone codec, which that image left off. With MIC BIAS1 on, a14-usb-39 records.",
+  "The addon can carry macOS's changed bluetoothd, which Bluetooth sound needs. It does not touch the sound output of the speakers.",
 ]
 completion = [
   "Speakers and headphones play, also after a sleep.",
@@ -667,7 +674,7 @@ completion = [
 ]
 limits = [
   "The headset microphone is detected. Its recording is not tested.",
-  "Sound over HDMI and Bluetooth is not implemented.",
+  "Sound over HDMI is not implemented. Sound over Bluetooth has not run on the laptop.",
 ]
 next_action = ["Record with a headset microphone and compare it with the built-in ones."]
 
@@ -718,6 +725,7 @@ findings = [
   "The cause found for that: the divider of the USB 2 PHY was set for a reference of 19.2 MHz. RPMH_CXO_CLK of the X1 is 38.4 MHz (clk-rpmh.c, hamoa.dtsi). A connection and its speed are seen without the PHY's PLL, packets are not. With the corrected divider, which equals the firmware's values 4b, c8 and 0, Address Device succeeds (a14-usb-40).",
   "After that, reading the device descriptor fails: it is invalid on USB-A and times out after 5 s on the second USB-C port. The cause is not established.",
   "A byte in the header of a14-adsp.bin counts starts that did not complete with the ports on. After two such starts the ports stay off.",
+  "The Bluetooth driver uses none of the USB controllers, PHYs or clocks of the ports.",
 ]
 completion = ["A storage device, a mouse and a keyboard work in both ports."]
 limits = [
@@ -781,6 +789,7 @@ findings = [
   "The display controller reads physical addresses below 4 GiB, because its SMMU bank is off. WindowServer's pictures are copied into two buffers there. The VM has no contiguous low memory after the start, so patches/xnu/a14-hdmi-memory.patch keeps 64 MB back.",
   "WindowServer offers other sizes only for a screen whose IOMFBScalingLimits allow scaling. The copy scales the picture.",
   "A byte in the header of a14-adsp.bin counts starts that did not complete with HDMI on. After two such starts the next one leaves the port off.",
+  "The Bluetooth driver starts after HDMI and shares no pin or clock with it.",
 ]
 completion = ["A screen shows the desktop, can be disconnected and connected again, and changes its resolution in Settings."]
 limits = [
@@ -836,7 +845,9 @@ findings = [
   "The driver cannot write: the read is the only command its data queue takes, the admin queue takes Identify and the two that make the data queues, and one function in NvmeReadOnly.h checks every command. macOS sees write-protected media.",
   "The drive is on PCIe6a, four lanes. Linux keeps the PHY settings of the firmware for this chip, and this driver does the same. Without them it stops with link step=3.",
   "The disk carries autodiskmount=false. DiskArbitration then mounts nothing by itself and never offers to initialise the disk.",
+  "Finder lists mounted volumes only, so this disk shows in Disk Utility with View, Show All Devices. 30 s after it appears the log names each partition, its size, its type and what its first sector says it holds (BitLocker, NTFS, FAT).",
   "A byte (26) in the header of a14-adsp.bin counts starts that did not complete with this driver on. After two such starts the next one skips the driver.",
+  "The Bluetooth driver uses its own mark (byte 28) in the header of a14-adsp.bin, so a failed Bluetooth start does not switch the drive off.",
 ]
 completion = [
   "The drive and its partitions show in Disk Utility on the A14, a long read gives the same data as Windows, and Windows starts as before.",
@@ -863,6 +874,62 @@ reference = "package/a14-nvme/A14Nvme.cpp"
 result = "PCIe link, controller start and a write-protected disk for macOS."
 
 [[area]]
+id = "bluetooth"
+status = "implemented"
+components = []
+paths = [
+  "package/a14-bluetooth/**",
+  "scripts/build-a14-bluetooth.py",
+  "tests/a14-bluetooth.cpp",
+  "tests/a14-bluetooth-start.py",
+  "tools/gpu-addon-linux/codesign",
+  "tools/make-account-addon.py",
+  "package/a14-wifi/A14Wifi.cpp",
+  "dts/zenbook_a14.dts",
+]
+inputs = [
+  "The Bluetooth half of the WCN6855, on UART 14 (serial engine 6 of QUP 1, 0xa98000, SPI 806), GPIO 56 to 59, enable pin GPIO 116.",
+  "Linux 7.0 hamoa.dtsi, purwa.dtsi, x1-asus-zenbook-a14.dtsi, gcc-x1e80100.c, pinctrl-x1e80100.c, qcom_geni_serial.c and hci_qca.c.",
+  "UniXNU/QcaBluetooth 2e10ce0 with Linux's btqca.c.",
+  "hpbtfw21.tlv, hpnv21*, wcnhpbtfw21.tlv and wcnhpnv21* from linux-firmware (proprietary-files.txt).",
+  "/usr/sbin/bluetoothd of macOS 27.3 (26C5035r), arm64e, SHA-256 82e244d5dcafbc150e820416ac7037debc9def106eae043ee51ed4e2c84e7721.",
+]
+configuration = [
+  "On by itself, after Wi-Fi runs or has given up. a14-bluetooth=0 turns it off, 2 is the emulator's test, 3 logs more.",
+  "The addon installs the firmware, the changed bluetoothd, its library and the stand-in for BlueTool.",
+]
+procedure = [
+  "Build the module and the addon as in docs/linux-build.md#bluetooth and run the two host tests there.",
+  "Start QEMU with a14-bluetooth=2. Expected: \"A14 bluetooth: self-test ended\" and a running system.",
+  "Boot from external USB, open Bluetooth in System Settings and pair a mouse. Read the lines with A14 bluetooth in kernel-boot-log.bin.",
+]
+findings = [
+  "The UART runs from the engine's FIFOs, with 48 MHz for 3 Mbaud. It needs no DMA, no SMMU stream and no contiguous memory.",
+  "Received bytes lie one in each FIFO word, so that a burst never ends in a half-filled word.",
+  "Wi-Fi's failed starts switch the supply off that both halves of the chip share, so Bluetooth waits until Wi-Fi runs or has given up. After that only GPIO 116 changes.",
+  "The four clocks of QUP 1 also feed the keyboard's engine. The driver only ever switches them on.",
+  "A byte (28) in the header of a14-adsp.bin counts starts that did not survive this. After two, the next start leaves Bluetooth off and the one after it tries again.",
+]
+completion = [
+  "A Bluetooth mouse and a keyboard pair, work, and come back after a restart and after a sleep.",
+  "Bluetooth headphones play sound while Wi-Fi is in use.",
+]
+limits = [
+  "Not run on the laptop. The host test has a model of the chip.",
+  "The UART's clock stays on. No pin wakes a stopped UART on this board.",
+  "Bluetooth does not wake the laptop from sleep.",
+  "Handoff, AirDrop and other functions of Apple's own chips are not available.",
+]
+next_action = [
+  "Read the 'A14 bluetooth:' lines of the first start that has them.",
+]
+
+[[area.evidence]]
+kind = "source"
+reference = "package/a14-bluetooth/A14Bluetooth.cpp"
+result = "Power, UART, firmware and the serial device for macOS's bluetoothd. Not run on the laptop."
+
+[[area]]
 id = "power"
 status = "device-verified"
 components = []
@@ -870,6 +937,9 @@ paths = [
   "package/yoga-usb/A14Sleep.cpp",
   "package/yoga-usb/A14Sleep.h",
   "tests/a14-sleep.cpp",
+  "package/yoga-usb/A14Battery.h",
+  "package/yoga-usb/A14BatteryService.cpp",
+  "tests/a14-battery.cpp",
   "patches/xnu/a14-sleep.patch",
   "patches/xnu/a14-active-event-sources.patch",
   "patches/armcpu/a14-platform-sleep.patch",
@@ -881,10 +951,12 @@ inputs = [
   "PSCI CPU_OFF, SYSTEM_OFF and SYSTEM_RESET of the firmware.",
   "GPIO 92 (lid), 67 (keyboard) and 3 (touchpad).",
   "Temperature sensors TM0 and TM1 for the CPU, tsens2 for the GPU.",
+  "The battery manager in the audio processor's full image, GLINK channel PMIC_RTR_ADSP_APPS.",
 ]
 configuration = [
   "IOKit power management is on. active-event-sources=0 disables it and sleep with it.",
   "The addon sets the display to 10 minutes and the system to 1 minute more, once.",
+  "a14-battery=0 leaves the battery out, 2 is the emulator's test. Without the argument it is on. It needs a14-audio=1.",
 ]
 procedure = [
   "g++ -std=c++20 tests/a14-sleep.cpp -o /tmp/a14-sleep && /tmp/a14-sleep. Expected: \"a14-sleep: PASS\".",
@@ -895,6 +967,8 @@ procedure = [
 findings = [
   "In sleep 7 cores are off and core 0 waits in WFI. It reads the lid, keyboard and touchpad pins ten times per second. All devices keep their power, so the USB drive stays connected. Changed data is saved before.",
   "WindowServer turns the display off with an empty picture. The driver fills the framebuffer with black, which is dark on an OLED panel.",
+  "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep. This has not run on the laptop.",
+  "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep. Not run on the laptop.",
   "XNU does not finish the power notifications at shutdown in this port. a14-power-down.patch calls PSCI SYSTEM_OFF or SYSTEM_RESET after the file systems are unmounted.",
   "The touch that selects Sleep in the menu can wake the laptop again. a14-usb-38 did so after 2.9 s. A touch now counts only after the touchpad was quiet for one second.",
 ]
@@ -906,9 +980,9 @@ limits = [
   "Sleep by the idle timer is not confirmed on the laptop.",
   "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows.",
   "The power button does not wake the laptop.",
-  "Battery level and charging state are not implemented.",
+  "The battery has only run in the emulator, with made-up values.",
 ]
-next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\"."]
+next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Read the \"A14 battery:\" lines of the first start that has them, with the charger in and out."]
 
 [[area.evidence]]
 kind = "device"
@@ -1036,6 +1110,7 @@ findings = [
   "make-usb.ps1 refuses a disk that is not USB, or that Windows starts from. It reads the written files back and compares their hashes.",
   "Kernel __TEXT must fit a gap of 0x1db750 bytes between Apple's kernel extensions. Constant tables and strings are placed in __DATA_CONST when the prelinker reports \"No room\".",
   "Two faults of Linux builds are invisible to hash checks: the CPU subtype of the kernel entry, and C++ member function pointers that iig signs wrongly. Starting each image in QEMU detects both.",
+  "tools/gpu-addon-linux/codesign keeps the identifier and entitlements of a program that it signs again. bluetoothd needs its own.",
 ]
 completion = [
   "The written files match the manifest.",

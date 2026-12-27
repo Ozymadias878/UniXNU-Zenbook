@@ -31,6 +31,11 @@ def main():
     protective = (bytes(446) + struct.pack('<B3sB3sII', 0, b'\0\2\0', 0xee, b'\xff\xff\xff', 1, blocks - 1)).ljust(510, b'\0') + b'\x55\xaa'
     with open(path, 'wb') as image:
         image.write(protective.ljust(size, b'\0') + header(1, blocks - 1, 2) + table)
+        # First sectors that the driver has to name in its log: FAT and BitLocker.
+        image.seek(parts[0][1] * size + 82)
+        image.write(b'FAT32   ')
+        image.seek(parts[1][1] * size + 3)
+        image.write(b'-FVE-FS-')
         image.seek(parts[2][1] * size)
         middle = bytes(480)
         begin, end = parts[2][1] * size // 512, (last + 1) * size // 512

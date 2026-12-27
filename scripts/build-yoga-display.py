@@ -384,6 +384,18 @@ module_objects = [line[4:] for line in run(['python3', device / 'scripts/build-a
 extra_objects += [wifi_out / 'A14Wifi.o', wifi_out / 'WifiNet.o', wifi_out / 'WifiFirmware.o', *module_objects]
 extra_sources += sorted(p for p in wifi_src.rglob('*') if p.is_file())
 print(f'Wi-Fi: {len(module_objects)} module objects')
+# Bluetooth: the board code and the driver module (Linux's btqca). A14_BLUETOOTH_MODULE names the module's sources.
+bt_src = device / 'package/a14-bluetooth'
+bt_module = Path(os.environ.get('A14_BLUETOOTH_MODULE') or tree / '.cache/QcaBluetooth').resolve()
+require((bt_module / 'include/qbt.h').is_file(), 'the Bluetooth module sources: set A14_BLUETOOTH_MODULE (docs/linux-build.md)')
+bt_out = out / 'bluetooth'
+bt_out.mkdir(parents=True, exist_ok=True)
+bt_objects = [Path(line[4:]) for line in run(['python3', device / 'scripts/build-a14-bluetooth.py', bt_module, bt_out / 'module', recipe_line],
+                                             text=True).splitlines() if line.startswith('OBJ ')]
+compile_cpp(bt_src / 'A14Bluetooth.cpp', bt_out / 'A14Bluetooth.o', ('-Oz', '-I', str(bt_module / 'include')))
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](bt_out / 'A14Bluetooth.o')
+extra_objects += [bt_out / 'A14Bluetooth.o', *bt_objects]
+extra_sources += [*sorted(p for p in bt_src.iterdir()), device / 'scripts/build-a14-bluetooth.py']
 
 # The A14's keyboard and touchpad as IOHIDDevices of the original IOHIDFamily.
 hid_out = out / 'input'
@@ -429,7 +441,7 @@ sound_out = light_out / 'A14Audio.late.o'
 compile_cpp(sound_src, sound_out, ('-Oz',))
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](sound_out)
 extra_objects.append(sound_out)
-extra_sources += [sound_src, *(sound_src.with_name(n) for n in ('A14Smem.h', 'A14Adsp.h', 'A14Rpmh.h', 'A14SoundLink.h', 'A14Speakers.h', 'A14SoundGraph.h', 'A14Smmu.h', 'A14SoundRing.h', 'A14SoundPlayer.h', 'A14SoundRecorder.h', 'A14Mics.h', 'A14SoundWire.h', 'A14Headphones.h', 'QcomGlink.c', 'QcomGlink.h'))]
+extra_sources += [sound_src, *(sound_src.with_name(n) for n in ('A14Smem.h', 'A14Adsp.h', 'A14Battery.h', 'A14Rpmh.h', 'A14SoundLink.h', 'A14Speakers.h', 'A14SoundGraph.h', 'A14Smmu.h', 'A14SoundRing.h', 'A14SoundPlayer.h', 'A14SoundRecorder.h', 'A14Mics.h', 'A14SoundWire.h', 'A14Headphones.h', 'QcomGlink.c', 'QcomGlink.h'))]
 # Its door for the audio server has classes, which A14SoundService.cpp registers when the speakers are there.
 door_src = sound_src.with_name('A14SoundService.cpp')
 compile_cpp(door_src, light_out / 'A14SoundService.o', ('-Oz', '-Wno-missing-designated-field-initializers'))
@@ -439,6 +451,15 @@ run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](door_late)
 extra_objects.append(door_late)
 extra_sources.append(door_src)
+# The battery for macOS, with a class of its own that is registered at the first reading.
+battery_src = sound_src.with_name('A14BatteryService.cpp')
+compile_cpp(battery_src, light_out / 'A14BatteryService.o', ('-Oz', '-Wno-missing-designated-field-initializers'))
+battery_late = light_out / 'A14BatteryService.late.o'
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_A14BatteryService.cpp', light_out / 'A14BatteryService.o', battery_late])
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](battery_late)
+extra_objects.append(battery_late)
+extra_sources.append(battery_src)
 
 # Sleep and wake. No classes, so no initializers.
 sleep_src = device / 'package/yoga-usb/A14Sleep.cpp'

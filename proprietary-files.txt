@@ -9,6 +9,11 @@ ath11k/WCN6855/hw2.0/m3.bin      | linux-firmware c362cc882ea797f059eb3471c83d82
 ath11k/WCN6855/hw2.0/board-2.bin | linux-firmware d2f64dafe28f275d763e086463968ca9ee4b05c7 | 3a92de58509ee13d417241a6b17be446fa3b0fa938c4cbd8492b1be25ae0f4a7 | package/a14-wifi (variant UX3407Q)
 ath11k/WCN6855/hw2.0/regdb.bin   | linux-firmware d2f64dafe28f275d763e086463968ca9ee4b05c7 | e1b774b1feda4cab01f5a26089124059539fc31544ac34129dce45c8ff26d645 | package/a14-wifi
 
+# Bluetooth. tools/make-account-addon.py --bluetooth-firmware DIR reads these two and every hpnv21*, wcnhpbtfw21.tlv and wcnhpnv21* beside them
+# (59 files): the driver picks the settings for the board number that the chip reports.
+qca/hpbtfw21.tlv | linux-firmware 6569e83cfaab540272bc7ae4a28957a00e9f8d1a | f37c756f3000c38ff740e4f3f80947e38344b4668bcd780411e395d1ff35596e | package/a14-bluetooth
+qca/hpnv21.bin   | linux-firmware 6569e83cfaab540272bc7ae4a28957a00e9f8d1a | 9089c35d69eb2b020d82a5c1743cfe501a6feff6a8a7eb286d56b55cfaaa8b09 | package/a14-bluetooth
+
 # GPU. tools/fetch-yoga-gpu-fw.py downloads both files at a pinned commit and checks these hashes.
 qcom/gen71500_gmu.bin | github.com/endlessm/linux-firmware 15fadb6da305801f74233d07602d174e58c4a611 | 5e655569c21bf964e0af1cb8a06e710b360fadba238d7d9d0dd1167a8395022c | package/yoga-usb/YogaAdrenoRuntime.cpp
 qcom/gen71500_sqe.fw  | github.com/endlessm/linux-firmware 15fadb6da305801f74233d07602d174e58c4a611 | eee95622aa1e487e96de55469a65c5642ce9b8c724f9da768c79fe54df760eff | package/yoga-usb/YogaAdrenoRuntime.cpp

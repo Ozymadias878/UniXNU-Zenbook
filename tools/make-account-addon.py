@@ -146,6 +146,17 @@ def wifi_files(firmware, supplicant):
         ('Library/LaunchDaemons/org.unixnu.wifi.supplicant.plist', 0o644, plistlib.dumps(SUPPLICANT_JOB))]
 
 
+# Bluetooth: the chip's firmware, and QcaBluetooth's tools/build-userland.py --os macos27: macOS's bluetoothd without the parts that only
+# Apple's chips answer, the library it loads for that, and a stand-in for BlueTool. The kernel shows sbin and lib over /usr/sbin and /usr/lib.
+def bluetooth_files(firmware, programs):
+    files = [('firmware/qca/' + path.name, 0o644, path.read_bytes()) for path in sorted(firmware.iterdir())
+             if re.fullmatch(r'(wcn)?hp(btfw21\.tlv|nv21g?\.(bin|b?[0-9a-f]{2,4}))', path.name)]
+    if not {'firmware/qca/hpbtfw21.tlv', 'firmware/qca/hpnv21.bin'} <= {name for name, _, _ in files}:
+        raise SystemExit(f'{firmware}: no hpbtfw21.tlv and hpnv21.bin')
+    return files + [(name, 0o755, (programs / source).read_bytes()) for name, source in (
+        ('sbin/bluetoothd', 'bin/bluetoothd'), ('sbin/BlueTool', 'bin/BlueTool'), ('lib/QcaBTType0.dylib', 'lib/QcaBTType0.dylib'))]
+
+
 # Without an output device no video plays in Safari. coreaudiod loads this when it starts.
 SOUND_FOLDER = 'Library/Audio/Plug-Ins/HAL/A14Output.driver/Contents/'
 
@@ -222,7 +233,8 @@ def account_files(name, real_name, password, groups, template, gpu_check):
     # Screen and laptop go to sleep when nobody uses them. Set once: after that the owner's own choice in Settings counts. This file keeps the
     # name of the one that ran caffeinate, which it replaces in an account that is already there.
     idle = ('m=/private/var/db/.a14-idle-sleep; [ -e $m ] || { pmset -a displaysleep 10 sleep 1 && touch $m; }; '
-            'echo "A14 sleep: idle settings:" $(pmset -g | grep -E "^ *(displaysleep|sleep) ")')
+            'echo "A14 sleep: idle settings:" $(pmset -g | grep -E "^ *(displaysleep|sleep) "); '
+            'sleep 60; echo "A14 battery: macOS says" $(pmset -g batt)')
     awake = {'Label': 'org.unixnu.a14-awake', 'RunAtLoad': True, 'ProgramArguments': ['/bin/sh', '-c', idle],
              'StandardOutPath': '/dev/console', 'StandardErrorPath': '/dev/console'}
     files = [
@@ -269,7 +281,11 @@ def main():
     parser.add_argument('--stand-in', type=Path, help="UniXNU's scripts/absent-service, built and signed; its CDHash has to be in the trust cache")
     parser.add_argument('--sound-output', type=Path, help='made by tools/silent-output/build.py; both of its CDHashes have to be in the trust cache')
     parser.add_argument('--supplicant', type=Path, help="Ath12kWifi's wpa_supplicant for macOS, signed; its CDHash has to be in the trust cache")
+    parser.add_argument('--bluetooth-firmware', type=Path, help="linux-firmware's qca: hpbtfw21.tlv, hpnv21*, and the same with wcn in front")
+    parser.add_argument('--bluetooth-programs', type=Path, help="QcaBluetooth's tools/build-userland.py --os macos27; its three CDHashes have to be in the trust cache")
     args = parser.parse_args()
+    if bool(args.bluetooth_firmware) != bool(args.bluetooth_programs):
+        parser.error('--bluetooth-firmware and --bluetooth-programs go together')
     if bool(args.wifi_firmware) != bool(args.supplicant):
         parser.error('--wifi-firmware and --supplicant go together')
     account = json.load(sys.stdin)
@@ -282,6 +298,8 @@ def main():
     added = account_files(name, real_name, password, args.groups, args.user_template, args.gpu_check)
     if args.wifi_firmware:
         added = wifi_files(args.wifi_firmware, args.supplicant) + added
+    if args.bluetooth_firmware:
+        added = bluetooth_files(args.bluetooth_firmware, args.bluetooth_programs) + added
     if args.sound_output:
         added = sound_files(args.sound_output) + added
     if args.stand_in:

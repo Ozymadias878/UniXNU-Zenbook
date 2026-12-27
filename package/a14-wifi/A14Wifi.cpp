@@ -41,6 +41,8 @@ extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);
 extern "C" void native_wifi_logf(int level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
+extern "C" { uint32_t a14_wifi_settled; }   // 1 Wi-Fi runs, 2 it has given up or is off (A14Bluetooth.cpp)
+
 namespace {
 
 constexpr uint64_t kGcc = 0x100000, kTlmm = 0xf100000, kTcsr = 0x1fd5000, kParf = 0x1c08000, kPhy = 0x1c0e000;
@@ -555,6 +557,7 @@ void runModule() {
         }
         if (!network && stage >= 4) {
             network = true;
+            __atomic_store_n(&a14_wifi_settled, 1u, __ATOMIC_RELEASE);
             struct nw_wifi_status status; nw_wifi_status_get(&status);
             // macOS's first request asks only for networks already heard, so the first search does not wait for one.
             const int scan = nw_wifi_scan_frequencies(nullptr, 0, nullptr, 0);
@@ -754,13 +757,20 @@ void selfTest() {
     IOLog("A14 wifi: self-test ended\n");
 }
 
+// Bluetooth is in the same chip and waits for this: a failed start here switches off what both use.
+[[noreturn]] void ends() {
+    __atomic_store_n(&a14_wifi_settled, 2u, __ATOMIC_RELEASE);
+    thread_terminate(current_thread());
+    __builtin_unreachable();
+}
+
 void wifiThread(void *argument, wait_result_t) {
     thread_set_thread_name(current_thread(), "a14-wifi");
     const bool look = uintptr_t(argument) == 1;
     if (uintptr_t(argument) == 3) {
         publishMac();
         if (arenaInit()) selfTest();
-        thread_terminate(current_thread());
+        ends();
     }
     publishMac();
     const bool memory = arenaInit();
@@ -771,20 +781,20 @@ void wifiThread(void *argument, wait_result_t) {
         uint8_t *probe = nullptr;
         const int error = sheng_wifi_firmware_read("m3.bin", &probe, &size);
         if (!error) {IOFreeData(probe, size); break;}
-        if (error != EAGAIN) {IOLog("A14 wifi: firmware files: error %d, Wi-Fi stays off\n", error); thread_terminate(current_thread());}
+        if (error != EAGAIN) {IOLog("A14 wifi: firmware files: error %d, Wi-Fi stays off\n", error); ends();}
         IOSleep(5000);
     }
-    if (waited >= 900 || !memory) {IOLog("A14 wifi: %s, Wi-Fi stays off\n", memory ? "no firmware files" : "no memory"); thread_terminate(current_thread());}
+    if (waited >= 900 || !memory) {IOLog("A14 wifi: %s, Wi-Fi stays off\n", memory ? "no firmware files" : "no memory"); ends();}
     IOSleep(20000);
     uint32_t value = 0;
     if (!gGcc.open(kGcc, 0x100000) || !gTlmm.open(kTlmm, 0x100000) || !gGcc.answers(kGdsc, value) || !gTlmm.answers(kPerst * 0x1000, value)) {
         IOLog("A14 wifi: this machine has no such hardware\n");
-        thread_terminate(current_thread());
+        ends();
     }
     IOLog("A14 wifi: found\n");
     logPins("found");
     logClocks("found");
-    if (look) thread_terminate(current_thread());
+    if (look) ends();
     for (; gTry < sizeof kTries / sizeof *kTries; ++gTry) {
         IOLog("A14 wifi: try %u, way %x\n", gTry + 1, kTries[gTry]);
         if (pFwGet("amss.bin", &data, &size) || !powerOn() || !linkUp() || !openChip()) {IOLog("A14 wifi: not started\n"); continue;}
@@ -793,7 +803,7 @@ void wifiThread(void *argument, wait_result_t) {
         gDbi.write(kMsiEnable0, 0);     // no interrupt may ask the controller while the next try powers it down
         gMsiAttached = false;
     }
-    thread_terminate(current_thread());
+    ends();
 }
 
 }  // namespace
@@ -819,7 +829,7 @@ extern "C" void a14_wifi_probe(void) {
     unsigned mode = 2;
     PE_parse_boot_argn("wifi", &mode, sizeof mode);
     PE_parse_boot_argn("log-wifi", &gDetail, sizeof gDetail);
-    if (!mode) return;
+    if (!mode) {a14_wifi_settled = 2; return;}
     thread_t thread = nullptr;
     if (kernel_thread_start(wifiThread, reinterpret_cast<void *>(uintptr_t(mode)), &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

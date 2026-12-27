@@ -12,6 +12,7 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
+#include <IOKit/storage/IOMedia.h>
 #include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 #include <IOKit/storage/IOStorageProtocolCharacteristics.h>
 #include <kern/clock.h>
@@ -485,6 +486,55 @@ A14_RARE bool publish()
     return true;
 }
 
+// What a volume says it is in its first sector. Nothing else of the sector is kept or logged.
+struct Look { IOBufferMemoryDescriptor *buffer; volatile uint32_t done; IOReturn result; };
+A14_RARE const char *holds(uint64_t from)
+{
+    Look *look = IOMallocType(Look);
+    *look = {};
+    look->buffer = IOBufferMemoryDescriptor::withCapacity(4096, kIODirectionIn);
+    if (!look->buffer) { IOFreeType(look, Look); return "?"; }
+    IOStorageCompletion completion = {};
+    completion.target = look;
+    completion.action = [](void *target, void *, IOReturn status, UInt64) {
+        static_cast<Look *>(target)->result = status;
+        __atomic_store_n(&static_cast<Look *>(target)->done, 1u, __ATOMIC_RELEASE);
+    };
+    const uint32_t size = drive.nvme->disk.blockBytes;
+    if (drive.disk->doAsyncReadWrite(look->buffer, from / size, 4096 / size, nullptr, &completion) != kIOReturnSuccess) {
+        look->result = kIOReturnError;
+        look->done = 1;
+    }
+    for (unsigned i = 0; i < 2000 && !__atomic_load_n(&look->done, __ATOMIC_ACQUIRE); ++i) IOSleep(10);
+    if (!look->done) return "no answer";        // the read still has the memory, so it stays
+    const auto *bytes = static_cast<const char *>(look->buffer->getBytesNoCopy());
+    const char *what = look->result != kIOReturnSuccess ? "read error" : !memcmp(bytes + 3, "-FVE-FS-", 8) ? "BitLocker" :
+                       !memcmp(bytes + 3, "NTFS    ", 8) ? "NTFS" : !memcmp(bytes + 3, "EXFAT   ", 8) ? "exFAT" :
+                       !memcmp(bytes + 82, "FAT32   ", 8) || !memcmp(bytes + 54, "FAT", 3) ? "FAT" : "something else";
+    look->buffer->release();
+    IOFreeType(look, Look);
+    return what;
+}
+
+// The disk and its partitions the way macOS has them, by the names that diskutil uses. Answers how many there are, or 0 if one takes writes.
+A14_RARE uint32_t tellMedia(IOMedia **whole)
+{
+    uint32_t count = 0;
+    bool writable = false;
+    OSIterator *all = IORegistryIterator::iterateOver(drive.disk, gIOServicePlane, kIORegistryIterateRecursively);
+    while (OSObject *entry = all ? all->getNextObject() : nullptr) {
+        if (!entry->metaCast("IOMedia")) continue;
+        auto *media = static_cast<IOMedia *>(entry);
+        OSString *name = OSDynamicCast(OSString, media->getProperty("BSD Name")), *content = OSDynamicCast(OSString, media->getProperty("Content"));
+        writable |= media->isWritable();
+        IOLog("A14 NVMe: %s, %llu MB, type=%s holds=%s writable=%u\n", name ? name->getCStringNoCopy() : "no name", media->getSize() >> 20,
+              content ? content->getCStringNoCopy() : "-", count ? holds(media->getBase()) : "partitions", unsigned(media->isWritable()));
+        if (!count++ && whole) *whole = media;
+    }
+    OSSafeReleaseNULL(all);
+    return writable ? 0 : count;
+}
+
 #include "A14NvmeTest.h"
 
 A14_RARE void begin(void *mode, wait_result_t)
@@ -517,6 +567,7 @@ A14_RARE void begin(void *mode, wait_result_t)
                 IOSleep(drive.online ? 30000 : 1000);
                 IOLog("A14 NVMe: mark cleared=%d, reads=%llu MB=%llu failures=%llu interrupts=%u polling=%u\n", a14_drive_mark(kMarkAt, 0), drive.reads,
                       drive.readBytes >> 20, drive.failures, drive.interrupts, unsigned(drive.polling));
+                if (drive.disk) (void)tellMedia(nullptr);
                 thread_terminate(current_thread());
             }, nullptr, &cleaner) == KERN_SUCCESS) thread_deallocate(cleaner);
     } else if (shown) {

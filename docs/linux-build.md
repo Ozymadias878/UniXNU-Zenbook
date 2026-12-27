@@ -45,7 +45,8 @@ UniXNU's Linux build produces an arm64 kernel. This board needs arm64e, which th
    system images, which takes about 30 GB. The signing keys stay in the build tree and the kernel contains the public half, so
    generate the policies and the kernel together.
 8. Generate `YogaIscSeed.h` from the Mac's `yoga-isc` with `tools/pack-yoga-isc.py`. The kernel compiles it in.
-9. Set `YOGA_MACOS_SDK` to the unpacked macOS SDK and `A14_WIFI_MODULE` to the checkout described in [Wi-Fi](#wi-fi).
+9. Set `YOGA_MACOS_SDK` to the unpacked macOS SDK `A14_WIFI_MODULE` to the checkout described in [Wi-Fi](#wi-fi) and
+   `A14_BLUETOOTH_MODULE` to the one in [Bluetooth](#bluetooth).
 10. Build with `./unixnu build kernel`, then run `tools/pack-stage1-esp.py` with the options that
     `.github/workflows/stage1-kernel.yml` uses, and with `--usb-root-exe`. Expected: `zenbook-a14-usb-root-esp.zip`.
 11. Continue with [Start the image in QEMU](#start-the-image-in-qemu).
@@ -60,10 +61,10 @@ on a Mac.
 
 ## Host tests
 
-Run from this repository. Expected: a line with PASS for each of the 23 tests.
+Run from this repository. Expected: a line with PASS for each of the 25 tests.
 
     for t in tests/a14-*.cpp tests/yoga-data-*.cpp; do
-      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I tests "$t" -o /tmp/host-test &&
+      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I tests "$t" -o /tmp/host-test &&
         /tmp/host-test | tail -n 1
     done
 
@@ -122,16 +123,22 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   -device usb-storage,bus=x2.0,port=3,drive=s`. A pass lists an `IOHIDEventDriver` for each input device and an `IOMedia` for the stick
   under `A14 ports: emulator devices=3`. The start-up of the A14's own controllers has a host test:
   `g++ -std=c++20 -I package/a14-ports tests/a14-ports.cpp -o /tmp/a14-ports && /tmp/a14-ports`.
+- **Battery test:** in the same copy, add `a14-battery=2`. The kernel then has a made-up battery, looks for it as powerd does and listens to
+  its changes. Expected: two `A14 battery:` lines and `A14 battery test: found=1 told=1 PASS`. The messages have a host test:
+  `g++ -std=c++20 -I package/yoga-usb tests/a14-battery.cpp -o /tmp/a14-battery && /tmp/a14-battery`.
 - **HDMI test:** in the same copy, add `a14-hdmi=2`. The kernel then has a simulated screen on the second display and
   sends it four pictures as WindowServer does. Expected: `A14 HDMI test: PASS`. The hardware part has a host test:
   `g++ -std=c++20 -I package/a14-hdmi tests/a14-hdmi.cpp -o /tmp/a14-hdmi && /tmp/a14-hdmi`.
 - **Internal drive test:** make a drive with `python3 tests/emulator/nvme-image.py nvme.img`, note its `sha256sum`, add `a14-nvme=2` in the same
   copy and give QEMU `-machine highmem-ecam=off -drive if=none,id=n,format=raw,file=nvme.img -device nvme,serial=test,drive=n,mdts=5`. The kernel
   reads 600 pieces of many sizes, up to 24 at a time, and 60 more while the controller goes off, and then tries to write in every way
-  macOS has. Expected: three partitions with `writable=0`, `A14 NVMe test: reads=600 of 600 bad=0` and `A14 NVMe test: PASS`, and the same `sha256sum` of the image afterwards.
+  macOS has. Expected: three partitions with `writable=0`, that hold `FAT`, `BitLocker` and `something else`, `A14 NVMe test: reads=600 of 600 bad=0` and `A14 NVMe test: PASS`, and the same `sha256sum` of the image afterwards.
   Do it again with blocks of 4096 bytes: `nvme-image.py nvme.img 4096` and `logical_block_size=4096,physical_block_size=4096` on the device.
   The host test sends all 65,536 possible command codes at the innermost function, and has a model of the PCIe link:
   `g++ -std=c++20 -I package/a14-nvme tests/a14-nvme.cpp -o /tmp/a14-nvme && /tmp/a14-nvme` (add `-fsanitize=address,undefined`).
+- **Bluetooth test:** `a14-bluetooth=2` starts the driver on a UART that nobody answers. The kernel makes `/dev/cu.BLTH`, asks the chip for its
+  version and gives up after 10 s. Expected: `A14 bluetooth: start -60`, `self-test ended` and a running system. The start itself runs on the
+  build machine, see [Bluetooth](#bluetooth).
 
 ## The Metal bundle (GPU addon)
 
@@ -209,6 +216,32 @@ The add-on contains three more parts:
 
 In QEMU, `wifi=3` starts the driver on memory that answers like the chip up to its version. Expected: the driver stops by itself
 (`A14 wifi: self-test`) and the system still runs. The remaining steps need the laptop.
+
+## Bluetooth
+
+The driver is [QcaBluetooth](https://github.com/UniXNU/QcaBluetooth), which loads the chip's firmware with Linux's `btqca.c` and gives macOS's own
+`bluetoothd` a serial device, `/dev/cu.BLTH`. Clone it, check out the commit named in `scripts/build-a14-bluetooth.py`, and point
+`A14_BLUETOOTH_MODULE` at it before building the kernel. That script changes the chip's type to the A14's.
+
+Two host tests run without the laptop. The second one needs the module and the firmware files. It runs the whole start of the chip against a
+model of the chip, through the same UART code as the kernel. Expected: `a14-bluetooth PASS` twice.
+
+    g++ -std=c++20 -fsanitize=address,undefined -I package/a14-bluetooth tests/a14-bluetooth.cpp -o /tmp/a14-bluetooth && /tmp/a14-bluetooth
+    python3 tests/a14-bluetooth-start.py QCABLUETOOTH FIRMWARE
+
+The add-on contains two more parts:
+
+- The firmware: every `hpbtfw21.tlv`, `hpnv21*`, `wcnhpbtfw21.tlv` and `wcnhpnv21*` of `qca` in linux-firmware, at the commit in
+  [proprietary-files.txt](../proprietary-files.txt). Do not commit them.
+- Three programs. `bluetoothd` of the same macOS (`/usr/sbin/bluetoothd` on the OS image) expects a chip by Apple. QcaBluetooth's tool changes the
+  places that do, builds the library that the changed program loads, and a small stand-in for `BlueTool`. The kernel shows them over
+  `/usr/sbin` and `/usr/lib` (`macos-addon-sbin.patch`); the system volume stays as it is. With the tools and the variables of the Metal bundle:
+
+      python3 QCABLUETOOTH/tools/build-userland.py OUT --bluetoothd bluetoothd --os macos27
+
+  `OUT/report.json` has the three CDHashes. All of them have to be in the trust cache.
+
+Pass them to `make-account-addon.py`: `--bluetooth-firmware FIRMWARE --bluetooth-programs OUT`.
 
 ## Sound output
 

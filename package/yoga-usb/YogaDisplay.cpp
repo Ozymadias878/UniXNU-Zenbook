@@ -42,10 +42,12 @@ extern volatile int native_iogpu_load_status;
 extern void yoga_software_aes_probe(void);
 extern void sheng_ethernet_probe(void);
 extern void a14_wifi_probe(void);
+extern void a14_bluetooth_probe(void);
 extern void a14_input_probe(void);
 extern void a14_backlight_probe(void);
 extern void a14_sleep_probe(void);
 extern void a14_audio_probe(void);
+extern void a14_battery_probe(void);
 extern void a14_ports_probe(void);
 extern void a14_hdmi_probe(void);
 extern void a14_nvme_probe(void);
@@ -224,10 +226,12 @@ void native_legacy_display_late_probe(void) {
     a14_backlight_probe();
     a14_sleep_probe();
     a14_audio_probe();
+    a14_battery_probe();
     a14_ports_probe();
     a14_hdmi_probe();
     a14_nvme_probe();
     a14_wifi_probe();
+    a14_bluetooth_probe();
 }
 
 bool native_legacy_gop_mapping_observed(IOService *, IOMemoryMap *map, uint32_t w, uint32_t h) {

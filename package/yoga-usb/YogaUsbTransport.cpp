@@ -280,20 +280,23 @@ A14_USB_SMALL bool driveIO(bool write, uint64_t sector, uint8_t *data, uint32_t 
 
 // A mark in the header of a14-adsp.bin while macOS runs, for a step that may hang the machine, which must not do so at every start: the byte
 // at `at`, which becomes `value` unless that is negative. Takes a while, and needs a thread that may sleep. Answers what the byte is now, or
-// -1 when the drive did not take it.
+// -1 when the drive did not take it. The marks share one block, so only one caller at a time reads, changes and writes it.
 extern "C" A14_USB_SMALL int a14_drive_mark(uint32_t at, int value)
 {
+    static uint32_t taken;
     uint64_t sector = 0;
     a14::AdspFiles files;
     if (at >= 4096 || !storageReady || !PE_parse_boot_argn("a14-adsp-lba", &sector, sizeof(sector)) || !sector || sector % kSectorsPerBlock ||
         sector >= storage.sectors) return -1;
     auto *block = static_cast<uint8_t *>(IOMalloc(4096));
     if (!block) return -1;
+    while (__atomic_exchange_n(&taken, 1u, __ATOMIC_ACQUIRE)) IOSleep(1);
     int now = driveIO(false, sector, block, 1, false) && files.open(block) ? block[at] : -1;
     if (now >= 0 && value >= 0 && now != value) {
         block[at] = uint8_t(value);
         now = driveIO(true, sector, block, 1, false) && yogaStoreSync() ? value : -1;
     }
+    __atomic_store_n(&taken, 0u, __ATOMIC_RELEASE);
     IOFree(block, 4096);
     return now;
 }
