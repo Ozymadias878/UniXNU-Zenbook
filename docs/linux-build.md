@@ -61,7 +61,7 @@ on a Mac.
 
 ## Host tests
 
-Run from this repository. Expected: a line with PASS for each of the 27 tests.
+Run from this repository. Expected: a line with PASS for each of the 29 tests.
 
     for t in tests/a14-*.cpp tests/yoga-data-*.cpp; do
       g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I package/a14-camera -I tests "$t" -o /tmp/host-test &&
@@ -227,11 +227,21 @@ The driver is [QcaBluetooth](https://github.com/UniXNU/QcaBluetooth), which load
 `bluetoothd` a serial device, `/dev/cu.BLTH`. Clone it, check out the commit named in `scripts/build-a14-bluetooth.py`, and point
 `A14_BLUETOOTH_MODULE` at it before building the kernel. That script changes the chip's type to the A14's.
 
-Two host tests run without the laptop. The second one needs the module and the firmware files. It runs the whole start of the chip against a
-model of the chip, through the same UART code as the kernel. Expected: `a14-bluetooth PASS` twice.
+Four host tests run without the laptop. The last one needs the module and the firmware files. It runs the whole start of the chip against a
+model of the chip, through the same UART code as the kernel. Expected: a PASS from each.
 
     g++ -std=c++20 -fsanitize=address,undefined -I package/a14-bluetooth tests/a14-bluetooth.cpp -o /tmp/a14-bluetooth && /tmp/a14-bluetooth
+    g++ -std=c++20 -fsanitize=address,undefined -I package/a14-bluetooth tests/a14-bluetooth-trace.cpp -o /tmp/a14-bluetooth-trace && /tmp/a14-bluetooth-trace
+    g++ -std=c++20 -fsanitize=address,undefined -I package/a14-bluetooth tests/a14-bluetooth-pause.cpp -o /tmp/a14-bluetooth-pause && /tmp/a14-bluetooth-pause
     python3 tests/a14-bluetooth-start.py QCABLUETOOTH FIRMWARE
+
+While Bluetooth settings are open, macOS searches for devices without a break, also during a connection. `A14BtPause.h` stops the classic search and
+the LE scan for 30 seconds when an LE link comes up, as Linux does before it connects. macOS gets the answers it expects. Outside that time an LE scan
+listens at most a fifth of the time (`qbt_set_wifi_coex`).
+
+The boot log has a line for each step of a connection (`A14 bluetooth: link:`), up to 600 in one start: who asked for what, how it ended, and the
+reason of each break. The numbers are the Bluetooth specification's. The lines never contain addresses, names, keys, passkeys or anything a device
+sent as a value.
 
 The add-on contains two more parts:
 
@@ -241,7 +251,13 @@ The add-on contains two more parts:
   places that do, builds the library that the changed program loads, and a small replacement for `BlueTool`. The kernel shows them over
   `/usr/sbin` and `/usr/lib` (`macos-addon-sbin.patch`); the system volume stays as it is. With the tools and the variables of the Metal bundle:
 
+      git -C QCABLUETOOTH apply "$PWD/patches/qcabluetooth/link-ready.patch"
       python3 QCABLUETOOTH/tools/build-userland.py OUT --bluetoothd bluetoothd --os macos27
+      python3 tests/a14-bluetooth-ready.py OUT/bin/bluetoothd
+
+  The patch: after the features reply of a new LE device, `bluetoothd` waits for an event about longer packets or the 2M radio mode if both sides
+  have them. It never asks for that change, because Apple's chips start it by themselves. Now it does not wait. The test runs the
+  program's own handlers in Unicorn (`pip install unicorn`). Expected: `a14-bluetooth-ready: PASS`.
 
   `OUT/report.json` has the three CDHashes. All of them have to be in the trust cache.
 

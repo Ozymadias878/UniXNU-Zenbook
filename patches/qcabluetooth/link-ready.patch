@@ -1,0 +1,25 @@
+diff --git a/tools/native_macos27.py b/tools/native_macos27.py
+index 6f2a1c8..6059cf3 100644
+--- a/tools/native_macos27.py
++++ b/tools/native_macos27.py
+@@ -34,6 +34,7 @@ THIRD_PARTY_LE_EVENT_MASK = 0x10095d54b
+ # | bit 11 (PHY Update Complete) | bit 12 (Extended Adv Report) | bits 13-15 (Periodic Adv Sync/Report/Lost)
+ # | bits 17-18 (Adv Set Terminated / Scan Req Received) | bit 23 (PAST Received).
+ THIRD_PARTY_LE_EVENT_MASK_VALUE = 0x0086fa7f
++LINK_READY_WAITS = ((0x1002498b8, 0x100182de0), (0x1002498e4, 0x100182dd0))   # the features reply's questions: has the controller 2M? longer packets?
+ CONTROLLER_THUNK = 0x100390790
+ CONTROLLER_INIT = 0x10038fcf4
+ VIRTUAL_MACHINE_CHECK = 0x100493b64
+@@ -185,6 +186,12 @@ class NativeImage(ios.NativeImage):
+         # Data Length Change, Enhanced Connection, PHY Update Complete, Extended/Periodic Advertising,
+         # and PAST events that Type0 advertises and macOS waits on before marking a BLE 5.x link ready.
+         self.put(THIRD_PARTY_LE_EVENT_MASK, [THIRD_PARTY_LE_EVENT_MASK_VALUE, 0], [0x1f, 0])
++        # When the device and the controller both have longer packets or the 2M PHY, the daemon calls a new LE link ready only after the
++        # event of that change. It never asks for the change, because an Apple controller starts it by itself. A controller that does not
++        # leaves the link unready until the connection attempt times out. Answering "no" here makes the link ready after the features
++        # reply, as with a device that has neither. A change that comes later is still handled.
++        for site, question in LINK_READY_WAITS:
++            self.put(site, [mov_w(0, 0)], [branch(site, question, True)])
+         # Every factory branch reaches this thunk: the board has a standard H4 controller whatever product the OS image names.
+         entry = self.emit('controller_type', [mov_w(1, 0), lambda pc: branch(pc, CONTROLLER_INIT)])
+         self.put(CONTROLLER_THUNK, [branch(CONTROLLER_THUNK, entry)], [branch(CONTROLLER_THUNK, CONTROLLER_INIT)])

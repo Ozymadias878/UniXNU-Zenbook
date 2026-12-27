@@ -449,7 +449,7 @@ sound_out = light_out / 'A14Audio.late.o'
 compile_cpp(sound_src, sound_out, ('-Oz',))
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](sound_out)
 extra_objects.append(sound_out)
-extra_sources += [sound_src, *(sound_src.with_name(n) for n in ('A14Smem.h', 'A14Adsp.h', 'A14Battery.h', 'A14Rpmh.h', 'A14SoundLink.h', 'A14Speakers.h', 'A14SoundGraph.h', 'A14Smmu.h', 'A14SoundRing.h', 'A14SoundPlayer.h', 'A14SoundRecorder.h', 'A14Mics.h', 'A14SoundWire.h', 'A14Headphones.h', 'QcomGlink.c', 'QcomGlink.h'))]
+extra_sources += [sound_src, *(sound_src.with_name(n) for n in ('A14Smem.h', 'A14Adsp.h', 'A14Battery.h', 'A14PortTalk.h', 'A14Rpmh.h', 'A14SoundLink.h', 'A14Speakers.h', 'A14SoundGraph.h', 'A14Smmu.h', 'A14SoundRing.h', 'A14SoundPlayer.h', 'A14SoundRecorder.h', 'A14Mics.h', 'A14SoundWire.h', 'A14Headphones.h', 'QcomGlink.c', 'QcomGlink.h'))]
 # Its door for the audio server has classes, which A14SoundService.cpp registers when the speakers are there.
 door_src = sound_src.with_name('A14SoundService.cpp')
 compile_cpp(door_src, light_out / 'A14SoundService.o', ('-Oz', '-Wno-missing-designated-field-initializers'))

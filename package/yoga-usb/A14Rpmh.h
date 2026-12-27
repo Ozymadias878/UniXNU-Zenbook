@@ -86,6 +86,25 @@ public:
         if (value >= 256) send(address, index);
         IOLog("%s: voltage %s address=%x level %u (%u)\n", who, name, address, index, value);
     }
+    // A voltage of at least `want` (Linux's level numbers: 64 low, 256 nominal), or with want 0 no vote at all. This is the vote of this
+    // processor only, and it replaces the earlier one.
+    bool floor(const char *name, uint32_t want) const {
+        uint32_t address = 0, aux[2] = {}, list = 0, bytes = 0, index = 0, value = 0;
+        if (!find(name, address, aux, &list, &bytes) || (list & 3) || bytes > 64 || list + bytes > 0x20000) {
+            IOLog("%s: voltage %s is not in the list\n", who, name);
+            return false;
+        }
+        for (uint32_t i = 0; want && i < bytes / 2; ++i) {
+            const uint32_t v = db.read((list + 2 * i) & ~3u) >> (i & 1 ? 16 : 0) & 0xffff;
+            if (i && !v) break;
+            index = i; value = v;
+            if (v >= want) break;
+        }
+        const bool found = value >= want;
+        if (found) send(address, index);
+        IOLog("%s: voltage %s address=%x at least %u: level %u (%u) sent=%u\n", who, name, address, want, index, value, unsigned(found));
+        return found;
+    }
     // A bus clock: vote = ceil(ceil(kBps * width / 16) * 1000 / unit), as icc-rpmh.c counts it, for the average and the peak.
     bool bus(const char *name, uint64_t kBps) const {
         uint32_t address = 0, aux[2] = {}, vote = 0x400;

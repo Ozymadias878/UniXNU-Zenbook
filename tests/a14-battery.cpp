@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -I package/yoga-usb tests/a14-battery.cpp && ./a.out
 #include "A14Battery.h"
+#include "A14PortTalk.h"
 #include "QcomGlink.c"
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,58 @@ static std::vector<uint8_t> status(uint32_t state, uint32_t left, uint32_t rate,
     return bytes({32778, 1, 1, state, left, rate, 15500, power, source, 2987});
 }
 static bool take(BatteryTalk &t, uint32_t now, const std::vector<uint8_t> &b) { return t.answer(now, b.data(), uint32_t(b.size())); }
+
+// The USB-C part of the audio processor: UCSI memory of version 2.1 or 1.2, two ports.
+struct Ports {
+    uint32_t cci = 0, commands[256] = {}, bad = 0, polls = 0, listens = 0, dones = 0;
+    bool old = false, enabled = false;
+    Words status[2] = {{0, 0, 0}, {0, 0, 0}}, in = {0, 0, 0};
+    std::vector<uint8_t> take(const uint32_t *q, uint32_t size) {
+        const uint32_t room = old ? 48 : 528;
+        if (q[0] == 32780) {
+            bad += size != 24 || q[1] != 1 || q[2] != 0x15 || q[5] || (q[3] == 0x10 ? q[4] != 0 : q[3] != 0x11 || q[4] != 1);
+            ++(q[3] == 0x10 ? listens : dones);
+            return bytes({32780, 1, 0x15, 0});
+        }
+        if (q[0] != 32779 || q[1] != 1) return ++bad, bytes({});
+        if (q[2] == 0x11) {
+            bad += size != 12;
+            Words w(3 + room / 4 + 1);
+            w[0] = 32779, w[1] = 1, w[2] = 0x11, w[3] = old ? 0x120 : 0x210;
+            // The first look finds it busy.
+            w[4] = polls++ ? cci : 1u << 28;
+            for (int i = 0; i < 3; ++i) w[7 + i] = in[i];
+            return bytes(w);
+        }
+        bad += q[2] != 0x12 || size != 12 + room + 4;
+        const uint32_t command = q[5], what = command & 0xff;
+        ++commands[what];
+        polls = 0;
+        cci = 1u << 31;
+        if (what == 5) enabled = true;
+        else if (what == 4) cci = 1u << 29;
+        else if (what == 0x12 && enabled) {
+            const uint32_t n = command >> 16;
+            if (n >= 1 && n <= 2) in = status[n - 1];
+            else cci |= 1u << 30;
+        } else ++bad;
+        return bytes({32779, 1, 0x12, 0});
+    }
+};
+static uint32_t run(a14::PortTalk &t, Ports &p, uint32_t &now, uint32_t until, std::vector<uint32_t> &changes)
+{
+    uint32_t q[a14::PortTalk::kMostBytes / 4], sent = 0;
+    for (; now < until; now += 50) {
+        const uint32_t size = t.next(now, q);
+        if (!size) continue;
+        ++sent;
+        const auto reply = p.take(q, size);
+        if (const uint32_t n = t.answer(reply.data(), uint32_t(reply.size()))) changes.push_back(n);
+        // Every command makes news too.
+        if (size > 24) (void)t.answer(bytes({32779, 2, 0x13, 0, 0, 0}).data(), 24);
+    }
+    return sent;
+}
 
 // Both ends over the same memory, with the other end's channel opened by itself, as the audio processor does.
 struct Dsp { std::vector<Words> got; };
@@ -156,6 +209,59 @@ int main()
         if (words && qcom_glink_send(&ours, channel, q, 4 * words) != QcomGlinkAgain) words = 0;
     }
     CHECK(us.readings == 7 && us.talk.reading.percent == 84 && !us.talk.lost && !ours.dropped && !theirs.dropped);
+
+    // The USB-C ports: only questions, a port that isn't there, a charger that comes, and nothing endless.
+    for (const bool old : {false, true}) {
+        a14::PortTalk ports;
+        Ports p;
+        p.old = old;
+        p.status[0] = {1u << 19 | 1u << 20 | 1u << 16 | 2u << 29, 0, 0};
+        std::vector<uint32_t> changes;
+        uint32_t now = 0;
+        run(ports, p, now, 20000, changes);
+        CHECK((changes == std::vector<uint32_t>{1, 2}) && ports.port[0].gives() && ports.port[0].partner() == 2 && !ports.port[1].connected());
+        CHECK(ports.version == (old ? 0x120 : 0x210) && ports.missing[2] && !ports.failed && !ports.lost);
+        CHECK(p.listens == 1 && !p.dones);
+        // Port 1 gets a charger: the lines are news, and each gets one "done".
+        (void)ports.answer(bytes({32780, 2, 0x413c0016, 0x00000001, 0, 0, 0, 0}).data(), 32);
+        (void)ports.answer(bytes({32780, 2, 0x16, 0x000000ff, 0, 0, 0, 0}).data(), 32);
+        p.status[1] = {0x4000 | 1u << 19 | 3u << 16 | 1u << 29, 0x1304b12c, 1};
+        (void)ports.answer(bytes({32779, 2, 0x13, 0, 0, 0}).data(), 24);
+        run(ports, p, now, 40000, changes);
+        CHECK(changes.size() == 3 && changes[2] == 2 && p.dones == 1 && ports.lines == 2 && ports.port[1].connected() && !ports.port[1].gives() && ports.port[1].mode() == 3);
+        CHECK(ports.port[1].request() == 0x1304b12c && ports.port[1].charging() == 1);
+        const uint32_t sent = run(ports, p, now, 340000, changes);
+        CHECK(changes.size() == 3 && sent < 1500 && !p.bad && !p.commands[1] && p.commands[5] == 1 && p.commands[0x12]);
+        for (uint32_t i = 0; i < 256; ++i) CHECK(i == 4 || i == 5 || i == 0x12 || !p.commands[i]);
+        ports.restart();
+        run(ports, p, now, 345000, changes);
+        CHECK(p.commands[5] == 2);
+    }
+    {
+        a14::PortTalk ports;
+        uint32_t words[a14::PortTalk::kMostBytes / 4], asked = 0;
+        for (uint32_t now = 1; now < 300000; now += 100) asked += ports.next(now, words) != 0;
+        CHECK(asked == 6);
+        for (unsigned round = 0; round < 100000; ++round) {
+            if (round % 200 == 0) ports = {};
+            (void)ports.next(round * 150, words);
+            std::vector<uint8_t> b(size_t(std::rand() % 700));
+            for (auto &x : b) x = uint8_t(std::rand());
+            if (b.size() >= 12) {
+                const uint32_t head[3] = {32779, 1, 0x11u + uint32_t(std::rand() % 3)};
+                std::memcpy(b.data(), head, sizeof head);
+            }
+            CHECK(ports.answer(b.data(), uint32_t(b.size())) <= 3);
+        }
+    }
+
+    // The A14's own answers in a14-usb-41: no design voltage, and a rate below 0.
+    {
+        BatteryTalk a14;
+        CHECK(!take(a14, 1, info(0, 70016, 63213, 0, 60, "", false)) && take(a14, 2, status(1, 62576, 0xfffff108, 2, 0)));
+        CHECK(a14.reading.percent == 99 && a14.reading.rate == -3832 && a14.reading.fullMah == 5444 && a14.reading.nowMah == 5389);
+        CHECK(a14.reading.designMah == 6030 && a14.reading.cycles == 60 && a14.reading.health == 90);
+    }
 
     // Damaged messages must not reach outside of the memory (the sanitizers look).
     std::srand(1);

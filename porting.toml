@@ -312,6 +312,7 @@ findings = [
   "With hw.ephemeral_storage=1 usermanagerd aborts at every request and the login takes 20 s longer. a14-kept-data.patch reports 0 when mac-data.bin is present.",
   "The Yoga Slim 7x starts from the controller at 0x0a000000. On the A14 that controller feeds the HDMI bridge.",
   "The Bluetooth firmware is read from the Data volume, below /private/var/ngpu/firmware/qca, once that volume is there. Nothing is written.",
+  "The Bluetooth connection lines go to the same boot log on the USB drive, at most 600 in a start, and one more for each pause of the searches.",
 ]
 completion = [
   "The signed volumes mount from USB.",
@@ -966,7 +967,11 @@ paths = [
   "package/a14-bluetooth/**",
   "scripts/build-a14-bluetooth.py",
   "tests/a14-bluetooth.cpp",
+  "tests/a14-bluetooth-trace.cpp",
+  "tests/a14-bluetooth-pause.cpp",
   "tests/a14-bluetooth-start.py",
+  "tests/a14-bluetooth-ready.py",
+  "patches/qcabluetooth/link-ready.patch",
   "tools/gpu-addon-linux/codesign",
   "tools/make-account-addon.py",
   "package/a14-wifi/A14Wifi.cpp",
@@ -984,7 +989,7 @@ configuration = [
   "The addon installs the firmware, the changed bluetoothd, its library and the replacement for BlueTool.",
 ]
 procedure = [
-  "Build the module and the addon as in docs/linux-build.md#bluetooth and run the two host tests there.",
+  "Build the module and the addon as in docs/linux-build.md#bluetooth and run the four host tests and the test of bluetoothd there.",
   "Start QEMU with a14-bluetooth=2. Expected: \"A14 bluetooth: self-test ended\" and a running system.",
   "Boot from external USB, open Bluetooth in System Settings and pair a mouse. Read the lines with A14 bluetooth in kernel-boot-log.bin.",
 ]
@@ -995,7 +1000,11 @@ findings = [
   "The four clocks of QUP 1 also feed the keyboard's engine. The driver enables them and never disables them.",
   "A byte (28) in the header of a14-adsp.bin counts starts that did not complete with Bluetooth on. After two such starts the next one skips Bluetooth, and the one after it tries again.",
   "On the laptop the chip starts at the first try with wcnhpbtfw21.tlv and wcnhpnv21g.b111 at 3 Mbaud, without line errors or timeouts. macOS lists nearby devices.",
-  "Connecting a keyboard failed in a14-usb-41. According to macOS's log each of 50 connections ended about 170 ms after it was made, with reason 0x3E and before any data. The cause is not established.",
+  "Connecting a keyboard (Logitech G915 TKL, LE) failed in a14-usb-41. According to macOS's log each of 50 connections ended about 170 ms after it was made, with reason 0x3E and before any data. The cause is not established.",
+  "All 50 fell into a classic search, which macOS repeats without a break while its Bluetooth settings are open. Two remote name requests during a search ended with a page timeout.",
+  "A14BtPause.h stops the classic search and the LE scan for 30 seconds when an LE link comes up, and answers macOS in the chip's place. That the searches break the links is an inference from the log above. Not run on the laptop.",
+  "bluetoothd of a14-usb-41 calls an LE link ready only after an event about the packet length or the radio mode, if both sides have longer packets or 2M. It never asks the chip for that change. link-ready.patch makes the link ready after the features reply. Shown with the program's own handlers in Unicorn; whether this chip leaves the event out is not known. It is not what broke the links of a14-usb-41, which ended earlier. Not run on the laptop.",
+  "A14BtTrace.h logs each step of a connection from the HCI, SMP, ATT and L2CAP headers that pass. It leaves out addresses, keys, passkeys and values. Not run on the laptop.",
 ]
 completion = [
   "A Bluetooth mouse and a keyboard pair, work, and come back after a restart and after a sleep.",
@@ -1008,7 +1017,7 @@ limits = [
   "Handoff, AirDrop and other functions of Apple's own chips are not available.",
 ]
 next_action = [
-  "Find out why a keyboard does not connect: read the lines of bluetoothd in macOS's log for that attempt.",
+  "Connect a keyboard with A14BtPause.h. If it still fails, read the \"A14 bluetooth: link:\" lines and the lines of bluetoothd in macOS's log for that attempt.",
 ]
 
 [[area.evidence]]
@@ -1051,8 +1060,8 @@ findings = [
   "Nothing in the hardware ties the light to the sensor. package/a14-camera/A14CamPower.h is the only place that gives the sensor its clock, supplies or reset line. It switches the light on first, reads the pin back, and switches the light off last.",
   "The control bus and the sensor's clock run from the crystal (19.2 MHz). No PLL of the camera clock controller is started. PLL 8 does not lock on this chip (Linux purwa.dtsi).",
   "The control bus is asked for its results. Its interrupt (SPI 271) is not used.",
+  "a14-usb-42: the clock controller answers, but the camera's power domain does not come up by itself: neither of its \"complete\" flags is set 300 ms after the request (0x13a6c = 6822f800, 0x13a70 = 050e0000). Linux votes for the voltages MXC and MMCX first. The driver now asks for MXC low, then MXC nominal, and drops that vote afterwards. It leaves MMCX alone: the display runs on it, and a vote would replace the firmware's own.",
   "A byte (29) in the header of a14-adsp.bin counts starts that did not complete with the camera driver on. After two such starts the next one skips it.",
-  "In a14-usb-42 the power domain of the camera clock controller did not turn on (clocks failed at=2). The driver stopped there and the light stayed off. The cause is not established.",
   "macOS 27.3 serves USB cameras from UVCAssistant.systemextension, a CoreMediaIO camera extension that launchd starts through com.apple.cmio.registerassistantservice. The system volume has no DAL plug-in folder.",
 ]
 completion = [
@@ -1068,7 +1077,7 @@ limits = [
   "Whether macOS accepts a camera extension that Apple did not sign is not known.",
 ]
 next_action = [
-  "Find out what the camera's power domain needs before it turns on, and read the 'A14 camera:' lines again.",
+  "Read 'A14 camera: clocks failed at=... rung=...' of the next start: the rung with at=0 names the voltage that was missing.",
 ]
 
 [[area.evidence]]
@@ -1114,7 +1123,7 @@ inputs = [
 configuration = [
   "IOKit power management is on. active-event-sources=0 disables it and sleep with it.",
   "The addon sets the display to 10 minutes and the system to 1 minute more, once.",
-  "a14-battery=0 leaves the battery out, 2 runs the QEMU test. Without the argument it is on. It needs a14-audio=1.",
+  "a14-battery=0 leaves the battery out, 3 leaves only the USB-C ports' part out, 2 is the emulator's test. Without the argument it is on. It needs a14-audio=1.",
   "a14-heat=0 disables the temperature control, 2 runs the QEMU test. Without the argument it is on. It needs a14-input=1 for the fan.",
 ]
 procedure = [
@@ -1126,7 +1135,8 @@ procedure = [
 findings = [
   "In sleep 7 cores are off and core 0 waits in WFI. It reads the lid, keyboard and touchpad pins ten times per second. All devices keep their power, so the USB drive stays connected. Changed data is saved before.",
   "WindowServer turns the display off with an empty picture. The driver fills the framebuffer with black, which is dark on an OLED panel.",
-  "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep, which is not tested.",
+  "The battery's level, charging state, voltage, power, temperature and size come from the audio processor in the messages of Linux's qcom_battmgr for x1e80100. A14BatteryService.cpp passes them to powerd as an IOPMPowerSource, after UniXNU-sheng. The driver only asks. It does not change how the battery is charged. At 3 percent without a charger it puts macOS to sleep, which is not tested. In a14-usb-41 the messages had Linux's layout and the level was right. The firmware does not say the design voltage, and the rate is below 0 while the battery is used.",
+  "In a14-usb-41 the laptop did not charge: with a charger in the second USB-C port the firmware said \"discharging, no charger\" for the whole run, from 2.3 s on, before the USB ports' code started. A14PortTalk.h now registers for the ports' messages and answers them, as Linux's pmic_glink_altmode.c and ucsi_glink.c do. That this is the cause is a guess. Not run on the laptop.",
   "The log has the energy left and the rate once a minute, and before and after each sleep, to work out how much power the laptop uses awake and asleep.",
   "The EC runs the fan, from a CPU temperature that the system has to write to its register c6:00. Windows does so through ACPI. Without that the EC keeps the value of the start, 75 C on the Linux user's laptop, so the fan runs all the time and does not follow the real heat. A14Heat.cpp writes the hottest CPU or GPU sensor every two seconds, also in sleep, and nothing else. When the sensors say nothing it writes 90 C, also after a panic. On the laptop the EC had 75 C before the first write.",
   "The CPU clock limit comes down in steps of 10 percent to 50 from 98 C, or when the EC's board sensor has 62 C as in Windows, and from 85 C while the fan is not known to follow. It needs a CPU clock driver with a14_cpu_limit_khz, which does not exist yet. The GPU goes to 825 MHz at 90 C and to its low clock at 98 C.",
@@ -1142,10 +1152,10 @@ limits = [
   "Sleep by the idle timer is not confirmed on the laptop.",
   "Wi-Fi, GPU and USB stay powered in sleep, so the battery drains faster than in Windows.",
   "The power button does not wake the laptop.",
-  "Charging has not been shown. In a14-usb-41 the firmware reported no charger during the whole run.",
+  "Charging in macOS is not confirmed. In a14-usb-41 it did not work.",
   "The fan's speed cannot be chosen, the EC decides it. The limits for a hot CPU or GPU have not been reached on the laptop, and the values written in sleep are not tested.",
 ]
-next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Connect and disconnect the charger while macOS runs and compare the \"external\" and \"charging\" values in the \"A14 battery:\" lines.", "Put the laptop to sleep and read the \"asleep told\" value in the \"A14 heat:\" lines."]
+next_action = ["Leave the laptop unused for 12 minutes and check the log for \"asked to sleep\".", "Connect the charger to each USB-C port in turn and read the \"A14 battery: at N ms USB-C port\" lines.", "Put the laptop to sleep and read the \"asleep told\" value in the \"A14 heat:\" lines."]
 
 [[area.evidence]]
 kind = "device"

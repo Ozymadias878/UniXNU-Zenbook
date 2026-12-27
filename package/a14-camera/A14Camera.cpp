@@ -148,10 +148,29 @@ A14_RARE bool selfTest()
     Board board;
     a14::CamPower<Board> power{board};
 
-    next("the camera's clocks and power domain");
-    const int clockStep = clock.on();
-    logState("clocks");
-    IOLog("A14 camera: clocks failed at=%d\n", clockStep);
+    // The power domain did not come up by itself (a14-usb-42: both of its "complete" flags stayed 0). Linux asks the power controller for
+    // two voltages before it touches this clock controller: MXC, which nothing else here uses, and MMCX, which the display runs on. MMCX is
+    // up as long as there is a picture, and it is left alone: a vote replaces the firmware's own, which may be higher. So this asks for MXC
+    // only, first low, then nominal.
+    static constexpr uint32_t kMxc[] = {64, 256};
+    int clockStep = -1;
+    for (unsigned rung = 0; rung < 2 && clockStep && cam.rails; ++rung) {
+        next(rung == 0 ? "the camera's voltage (MXC, low)" : "the camera's voltage (MXC, nominal)");
+        const bool asked = cam.rails->floor("mxc.lvl", kMxc[rung]);
+        IOSleep(20);
+        if (clockStep > 0) clock.off();     // the last round's request
+        next("the camera's clocks and power domain");
+        clockStep = clock.on();
+        logState("clocks");
+        IOLog("A14 camera: clocks failed at=%d rung=%u asked=%u gcc=%08x/%08x\n", clockStep, rung, unsigned(asked), cam.gcc.read(Clock::GccCameraAhb),
+              cam.gcc.read(Clock::GccCameraXo));
+    }
+    if (clockStep < 0) {
+        // The emulator, or no way to the power controller: as before.
+        clockStep = clock.on();
+        logState("clocks");
+        IOLog("A14 camera: clocks failed at=%d, no voltage asked for\n", clockStep);
+    }
     bool answered = false;
     if (!clockStep) {
         next("the control bus");
@@ -181,6 +200,12 @@ A14_RARE bool selfTest()
     }
     clock.off();
     logState("off");
+    if (cam.rails) {
+        // With the camera off it needs no MXC.
+        next("the camera's voltage, off");
+        (void)cam.rails->floor("mxc.lvl", 0);
+        IOSleep(2000);      // the mark is cleared only after the machine has lived through this
+    }
     cam.rails = nullptr;
     return answered;
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The battery for macOS: an IOPMPowerSource, which powerd finds by its class and reads whenever it says that it changed. The readings come from
 // A14Audio.cpp, which has the link to the audio processor. After UniXNU-sheng ShengBattery.cpp.
-// Boot argument a14-battery: 0 off, 2 is the emulator's test with a made-up battery, else on.
+// Boot argument a14-battery: 0 off, 3 without the USB-C ports (A14PortTalk.h), 2 is the emulator's test with a made-up battery, else on.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -17,6 +17,7 @@ extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
 void a14_battery_classes(void) __asm__("__GLOBAL__sub_I_A14BatteryService.cpp");
 bool a14_battery_wanted(void);
+bool a14_battery_ports(void);
 void a14_battery_took(const a14::BatteryReading *reading, const char *model);
 }
 
@@ -179,11 +180,13 @@ A14_RARE bool run(thread_continue_t what) {
 }
 }  // namespace
 
+static unsigned mode = ~0u;
 extern "C" A14_RARE bool a14_battery_wanted(void) {
-    unsigned mode = 1;
+    mode = 1;
     PE_parse_boot_argn("a14-battery", &mode, sizeof mode);
-    return mode == 1;
+    return mode == 1 || mode == 3;
 }
+extern "C" bool a14_battery_ports(void) { return mode == 1; }
 
 // From one thread only. The first reading makes the service, so that macOS never sees a battery without values.
 extern "C" A14_RARE void a14_battery_took(const a14::BatteryReading *reading, const char *model) {
@@ -199,8 +202,8 @@ extern "C" A14_RARE void a14_battery_took(const a14::BatteryReading *reading, co
 }
 
 extern "C" A14_RARE void a14_battery_probe(void) {
-    unsigned mode = 1;
-    PE_parse_boot_argn("a14-battery", &mode, sizeof mode);
-    testing = mode == 2;
+    unsigned wanted = 1;
+    PE_parse_boot_argn("a14-battery", &wanted, sizeof wanted);
+    testing = wanted == 2;
     if (testing) (void)run(test);
 }

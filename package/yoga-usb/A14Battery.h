@@ -14,7 +14,8 @@ struct BatteryReading {
     int centidegrees;
     int nowMah, fullMah, designMah, cycles, health;  // health: what is left of the design, in percent; 0 is unknown
     int minutes;                            // to empty or to full, -1 while that is unknown
-    uint32_t state, power, source, left, rate;  // as they came, for the log; left in mWh and rate in mW, or in mAh and mA
+    uint32_t state, power, source, left;  // as they came, for the log; left in mWh, or in mAh
+    int rate;                               // as it came: mW or mA, below 0 while the A14's battery is used
     bool inMah;
 };
 
@@ -23,7 +24,7 @@ public:
     static constexpr uint32_t kOwner = 32778, kAsk = 1, kTell = 2, kStatus = 1, kWatch = 4, kNews = 7, kInfo = 9;
     static constexpr uint32_t kMost = 7;                                // words of a question
     static constexpr uint32_t kPatienceMs = 2000, kGapMs = 300, kStatusMs = 30000, kLowStatusMs = 10000, kInfoMs = 600000;
-    static constexpr uint32_t kUnknown = ~0u;
+    static constexpr uint32_t kUsualMillivolts = 11610;                 // the A14's firmware does not say it: three cells of 3.87 V
 
     BatteryReading reading = {};
     char model[32] = {};
@@ -121,7 +122,8 @@ private:
     }
     int toMah(uint32_t value, uint32_t millivolts) const {
         if (inMah || !value) return int(value);
-        return millivolts ? int(uint64_t(value) * 1000 / millivolts) : 0;
+        if (!millivolts) millivolts = kUsualMillivolts;
+        return int(uint64_t(value) * 1000 / millivolts);
     }
 
     bool status(const uint8_t *content) {
@@ -132,7 +134,7 @@ private:
         r.power = word(content, 4);
         r.source = word(content, 5);
         r.left = left;
-        r.rate = word(content, 2);
+        r.rate = int(word(content, 2));
         r.inMah = inMah;
         r.discharging = r.state & 1;
         r.charging = !r.discharging && r.state & 2;

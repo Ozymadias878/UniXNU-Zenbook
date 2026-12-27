@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // The laptop's Bluetooth: the second half of the Wi-Fi chip (WCN6855), on a UART of its own (serial engine 6 of QUP 1). This file supplies
-// the power, pins, clocks and interrupt; A14BtUart.h moves the bytes; UniXNU/QcaBluetooth loads the chip's firmware with Linux's btqca.c and
+// the power, pins, clocks and interrupt; A14BtUart.h moves the bytes; A14BtTrace.h logs how connections go; UniXNU/QcaBluetooth loads the chip's firmware with Linux's btqca.c and
 // hands macOS's own bluetoothd the serial device it expects, /dev/cu.BLTH. After UniXNU-sheng's BluetoothProbe.cpp.
 // Wi-Fi goes first, because its failed starts switch off the supply that both halves share. From then on only the Bluetooth half's enable pin
 // changes. A byte on the USB drive counts starts that did not survive this: after two, the next start leaves Bluetooth off.
@@ -19,6 +19,8 @@
 #include <sys/errno.h>
 #include "../yoga-usb/A14Rpmh.h"
 #include "A14BtClock.h"
+#include "A14BtPause.h"
+#include "A14BtTrace.h"
 #include "A14BtUart.h"
 #include "BluetoothFirmware.h"
 #include "qbt.h"
@@ -74,10 +76,33 @@ struct UartIo {
 };
 using Uart = a14::BtUart<UartIo>;
 
+struct Say {
+    __printflike(2, 3) void operator()(const char *format, ...) const {
+        char text[256];
+        va_list list;
+        va_start(list, format);
+        (void)vsnprintf(text, sizeof text, format, list);
+        va_end(list);
+        IOLog("A14 bluetooth: %s\n", text);
+    }
+};
+using Trace = a14::BtTrace<Say>;
+struct Between {
+    size_t mac(const uint8_t *bytes, size_t count) const;
+    void chip(const uint8_t *bytes, size_t count) const;
+    void paused(bool classic, bool scan) const
+    {
+        IOLog("A14 bluetooth: link: searches paused for the new link, classic=%u LE=%u\n", unsigned(classic), unsigned(scan));
+    }
+};
+using Pause = a14::BtPause<Between>;
+
 struct Bluetooth {
     Window gcc, tlmm;
     UartIo io;
     Uart *uart;
+    Trace *trace;
+    Pause *pause;
     struct qbt *core;
     IOService *radio;
     uint32_t pending, request, ended;
@@ -167,7 +192,17 @@ void pump(void *)
     }
     if (bt.uart->broken()) qbt_fail(bt.core, -EIO);
 }
-size_t toMac(void *, const uint8_t *bytes, size_t count) { return qbt_transport_receive(bytes, uint32_t(count)); }
+size_t Between::mac(const uint8_t *bytes, size_t count) const
+{
+    const size_t taken = qbt_transport_receive(bytes, uint32_t(count));
+    bt.trace->fromChip(bytes, taken);
+    return taken;
+}
+void Between::chip(const uint8_t *bytes, size_t count) const
+{
+    if (qbt_transmit(bt.core, bytes, count)) qbt_fail(bt.core, -EIO);
+}
+size_t toMac(void *, const uint8_t *bytes, size_t count) { return bt.pause->fromChip(bytes, count, nowNs(nullptr)); }
 A14_RARE int firmwareGet(void *, const char *name, const uint8_t **data, size_t *size)
 {
     uint8_t *bytes = nullptr;
@@ -426,12 +461,21 @@ void work()
             if (active != bt.serving) {
                 qbt_set_service(bt.core, active);
                 bt.serving = active;
+                bt.trace->reset();
+                bt.pause->reset();
+                // LE scans take a fifth of the time at most, also when no link is new.
+                if (active) qbt_set_wifi_coex(bt.core, true);
                 closeAt = active ? 0 : nowNs(nullptr) + 500000000;
             }
+            if (bt.serving) bt.pause->step(nowNs(nullptr));
             size_t room = qbt_transmit_capacity(bt.core);
+            room = room > Pause::kRoom && !bt.pause->busy() ? room - Pause::kRoom : 0;
             if (room > sizeof bytes) room = sizeof bytes;
             const uint32_t count = room ? qbt_transport_tx_take(bytes, uint32_t(room)) : 0;
-            if (count && qbt_transmit(bt.core, bytes, count)) qbt_fail(bt.core, -EIO);
+            if (count) {
+                bt.trace->fromMac(bytes, count);
+                bt.pause->fromMac(bytes, count, nowNs(nullptr));
+            }
             qbt_step(bt.core);
             struct qbt_info info;
             qbt_get_info(bt.core, &info);
@@ -451,6 +495,7 @@ void work()
         }
         uint64_t until = bt.powered ? qbt_deadline(bt.core) : UINT64_MAX;
         if (closeAt && closeAt < until) until = closeAt;
+        if (bt.powered && bt.serving && bt.pause->deadline() < until) until = bt.pause->deadline();
         // Bytes that macOS has not taken yet: qbt_tty.c wakes this thread when it does.
         waitUntil(nullptr, until < reportAt ? until : reportAt);
     }
@@ -460,7 +505,7 @@ A14_RARE void begin(void *, wait_result_t)
 {
     thread_set_thread_name(current_thread(), "a14-bluetooth");
     bt.io.guard = IOSimpleLockAlloc();
-    void *memory = IOMallocZeroData(sizeof(Uart));
+    void *memory = IOMallocZeroData(sizeof(Uart)), *second = IOMallocZeroData(sizeof(Trace)), *third = IOMallocZeroData(sizeof(Pause));
     struct qbt_platform board = {};
     board.allocate = allocate;
     board.release = release;
@@ -480,8 +525,10 @@ A14_RARE void begin(void *, wait_result_t)
     const struct qbt_transport_ops transport = {nullptr, wake, requestPower};
     // From here on an open of the device waits for the first start's result.
     if (const int error = qbt_transport_init(&transport)) IOLog("A14 bluetooth: serial device %d\n", error);
-    if (!bt.io.guard || !memory || !bt.core) giveUp("no memory", ENOMEM);
+    if (!bt.io.guard || !memory || !second || !third || !bt.core) giveUp("no memory", ENOMEM);
     bt.uart = new (memory) Uart(bt.io);
+    bt.trace = new (second) Trace(Say{});
+    bt.pause = new (third) Pause(Between{});
     const bool shown = publish();
 
     if (bt.mode == 2) {

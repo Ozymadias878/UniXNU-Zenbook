@@ -40,7 +40,7 @@ Results of the images `a14-usb-38` to `a14-usb-42` from 2026-12-26 and 2026-12-2
 | Internal NVMe, read-only | Disk Utility lists the drive. Reading files is not tested |
 | Bluetooth | Finds devices. A keyboard did not connect. Sound is not tested |
 | Battery level | Works |
-| Charging state | Not shown. The firmware reports no charger |
+| Charging | The laptop did not charge in macOS (a14-usb-41). A possible fix is in the source. Not run on the laptop |
 | Fan control by the measured temperature | Works |
 | Camera | Does not work. Stage 1 of 4 is in the source and stops at the power domain |
 | Hardware video decoding | Not implemented |
