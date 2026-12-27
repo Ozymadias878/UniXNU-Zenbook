@@ -22,3 +22,5 @@ qcom/gen71500_sqe.fw  | github.com/endlessm/linux-firmware 15fadb6da305801f74233
 qcdxkmsucpurwa.mbn | Windows graphics driver of the UX3407QA | differs | GPU ZAP shader, package/yoga-usb/YogaAdrenoRuntime.cpp
 qcadsp8380.mbn     | Windows audio driver of the UX3407QA    | differs | Audio processor, package/yoga-usb/A14Audio.cpp
 adsp_dtbs.elf      | Windows audio driver of the UX3407QA    | differs | Audio processor, package/yoga-usb/A14Audio.cpp
+qcvss8380_pa.mbn   | Windows video driver of the UX3407QA    | differs | Video decoder, package/a14-video/A14Video.cpp (asked about first)
+qcvss8380.mbn      | Windows video driver of the UX3407QA    | differs | Video decoder, package/a14-video/A14Video.cpp

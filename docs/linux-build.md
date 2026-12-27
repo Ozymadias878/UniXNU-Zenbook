@@ -61,10 +61,10 @@ on a Mac.
 
 ## Host tests
 
-Run from this repository. Expected: a line with PASS for each of the 31 tests.
+Run from this repository. Expected: a line with PASS for each of the 34 tests.
 
     for t in tests/a14-*.cpp tests/yoga-data-*.cpp; do
-      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I package/a14-camera -I tests "$t" -o /tmp/host-test &&
+      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I package/a14-camera -I package/a14-video -I tests "$t" -o /tmp/host-test &&
         /tmp/host-test | tail -n 1
     done
 
@@ -98,7 +98,7 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   each it compares every pixel of the panel's memory with the picture. Expected: `wrong pixels=0` six times and
   `Yoga swap test: pictures PASS`. The screen has no kernel text (that takes `vc-text=1`), so read the messages from memory (symbol
   `_msgbufp`), not from the screen. Then compare the screen itself: `screendump SCREEN.ppm` in the QEMU monitor, and
-  `python3 tests/yoga-picture.py SCREEN.ppm`. Use this comparison and not a visual check. A build with wrong colors has passed a visual check.
+  `python3 tests/yoga-picture.py SCREEN.ppm RIGHT DOWN`, with the two numbers of the line `Yoga swap test: moved N times, now by RIGHT,DOWN`. Add `a14-shift=2` to move the picture at every chance instead of about every three minutes. Use this comparison and not a visual check. A build with wrong colors has passed a visual check.
 - **Memory test:** the display test then takes 3 GiB of the RAM disk's pages and gives them back. Expected:
   `Yoga store test: ... PASS` (the store of the Data disk, with a drive in memory) and `Yoga pool test: pages=786432 bad=0`, and `zones=` does not grow in the `Yoga memory:` lines around it. Start QEMU with
   `-m 18G` for this, so that it has the A14's high memory bank.
@@ -109,13 +109,12 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   touchpad's mouse as hidd does: `A14 input test: clicks PASS` means that each click and drag came out of Apple's event driver, both
   as a trackpad and as a mouse. The I2C part has its own host test:
   `g++ -std=c++20 -I package/yoga-usb tests/a14-input.cpp -o /tmp/a14-input && /tmp/a14-input`. The same goes for `a14-usb-tune` (the USB speed settings), `a14-scale` (the
-  scaling of pictures), `yoga-data-telemetry` and `yoga-data-store` (saving through power cuts and drive errors) and
+  scaling of pictures), `a14-shift` (the pixel shift), `yoga-data-telemetry` and `yoga-data-store` (saving through power cuts and drive errors) and
   `a14-boot-reads` (reading ahead at the start; for these two add `-pthread -O1 -fsanitize=address,undefined`).
 - **Keyboard light test:** the input test also publishes the keyboard's light, sets it as macOS does, and presses F4 twice. Expected:
   `A14 input test: keyboard light PASS`. `up=` and `down=` are the presses of the brighter and the dimmer key that came out of Apple's event
-  driver. `alone=2` with 5 presses each way is right in QEMU, where no program answers them. The exact brightness goes to a controller
-  that QEMU does not have. The levels, that brightness, F4 and sleep have host tests: `tests/a14-key-light.cpp`, `tests/a14-heat.cpp` and
-  `tests/a14-top-row.cpp`.
+  driver. `alone=2` with 5 presses each way is right in QEMU, where no program answers them. The levels, F4 and sleep
+  have host tests: `tests/a14-key-light.cpp` and `tests/a14-top-row.cpp`.
 - IOKit power management is on (see `patches/xnu/a14-active-event-sources.patch`). `active-event-sources=0` turns it off,
   and with it sleep.
 - **Sleep test:** in the same copy, add `a14-sleep-test=5 cpus=1`. The kernel goes to sleep by itself a minute after `A14 sleep: ready` and
@@ -123,8 +122,7 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   `unarmed=0 core failures=0`, and the test's core works again afterwards: run the display test after it. QEMU has no lid and no
   keyboard. Their part has a host test: `g++ -std=c++20 tests/a14-sleep.cpp -o /tmp/a14-sleep && /tmp/a14-sleep`.
 
-- **Temperature test:** in the same copy, add `a14-heat=2`. Expected: `A14 heat test: least=50 gpu=-9999 rested=2000 PASS`, with `rested`
-  a little above 2000. QEMU has neither the sensors nor the fan's controller. Their part has a host test: `tests/a14-heat.cpp`. With
+- **Temperature test:** in the same copy, add `a14-heat=2`. Expected: `A14 heat test: least=50 gpu=-9999 PASS`. QEMU has neither the sensors nor the fan's controller. Their part has a host test: `tests/a14-heat.cpp`. With
   `a14-heat=3` the emergency shutdown for a chip that is too hot runs 60 s after the start: `A14 heat: TOO HOT`. Without a root volume there is no
   launchd to shut down, so 30 s later `still TOO HOT, power off` and `Yoga power: off` have to follow. QEMU has no SMC and stops there.
 - **Processor speed and rest test:** in the same copy, add `a14-cpu-power=71 a14-sleep-test=5 cpus=1`. The speeds then go nowhere, but every decision
@@ -139,11 +137,16 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   the ports 3, 5 and 6 must read `e001203`, `e000e03` and `e000e03` (not `..63`, which is suspended), and no line may have `suspended port`:
   QEMU transfers through a suspended port, the laptop does not. The start-up of the A14's own controllers has a host test:
   `g++ -std=c++20 -I package/a14-ports tests/a14-ports.cpp -o /tmp/a14-ports && /tmp/a14-ports`.
-- **USB wake test:** the ports test and the sleep test together: `a14-ports=2 a14-sleep-test=120 cpus=1` and the second controller. After `A14 sleep:
+- **USB wake test:** the ports test and the sleep test together: `a14-ports=2 a14-sleep-test=120 cpus=1` and the second controller, but without
+  `usb-kbd` (`devices=2`). After `A14 sleep:
   saved, going to sleep`, wait five seconds and move the mouse in QEMU's monitor: `mouse_move 20 20`. Expected: nothing before the move, then
   `awake by A14 USB`, `remote wake`, and the same devices as before, with no `terminateDevice` and no `host controller error while halting` between.
   About 0.2 s after the wake the USB stick logs `kUSBHostReturnPipeStalled, resetting...` and is then dropped and found again (`reset API call`). That is the emulator:
   macOS asks a stick for the status of an endpoint after each wake, and QEMU 8.2's `usb-storage` does not know that request. Real sticks have to.
+  With `usb-kbd` about one run in seven fails: `hardwareException ... 0x00000040`, every device lost on the way to sleep, and the mouse cannot
+  wake it. macOS has a keyboard repeat its report every 24 ms, and QEMU's timer for that starts an endpoint that macOS has just stopped. To see it,
+  add `-trace usb_xhci_doorbell_write -trace usb_xhci_ep_kick -trace usb_xhci_ep_stop`: an `ep_kick` after the `ep_stop` with no `doorbell_write`
+  between them is QEMU's. With a `doorbell_write`, or in a log of the laptop, it is a real fault.
 - **Battery test:** in the same copy, add `a14-battery=2`. The kernel then has a simulated battery, looks for it as powerd does and listens to
   its changes. Expected: two `A14 battery:` lines and `A14 battery test: found=1 told=1 PASS`. The messages have a host test:
   `g++ -std=c++20 -I package/yoga-usb tests/a14-battery.cpp -o /tmp/a14-battery && /tmp/a14-battery`.

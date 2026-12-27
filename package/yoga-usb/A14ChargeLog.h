@@ -5,16 +5,17 @@
 // pmic_pdcharger_ulog.c: one question, and the answer is text of up to 8 KB. Asked every second at the start and again after a port changed,
 // each time up to a fixed amount of text. An answer has only the newest 8 KB, which is less than one round of a charger that starts over, so
 // close() asks 25 times a second for two such rounds. Lines that were in an earlier answer are left out.
+// How much the processor writes can be set (SET_CHG_ULOG_PROP_REQ there): nothing, or all of it. See A14PortTalk.h for why.
 
 namespace a14 {
 
 class ChargeLog {
 public:
 #define A14_LOG_RARE __attribute__((noinline, cold, minsize))
-    static constexpr uint32_t kOwner = 32778, kGet = 0x18, kText = 8192, kMostBytes = 12 + kText;
+    static constexpr uint32_t kOwner = 32778, kGet = 0x18, kSet = 0x19, kText = 8192, kMostBytes = 12 + kText;
     static constexpr uint32_t kGapMs = 1000, kStartMs = 45000, kAfterMs = 8000, kStartText = 48 * 1024, kMoreText = 24 * 1024, kMostText = 128 * 1024, kLine = 200;
-    static constexpr uint32_t kCloseGapMs = 40, kCloseMs = 2200, kCloseText = 64 * 1024, kMostClose = 2;
-    uint32_t answers = 0, odd = 0, printed = 0;     // for the log
+    static constexpr uint32_t kCloseGapMs = 40, kCloseMs = 2200, kCloseText = 64 * 1024, kMostClose = 1, kWords = 8;
+    uint32_t answers = 0, odd = 0, printed = 0, sets = 0;       // for the log
 
     A14_LOG_RARE void look(uint32_t now) {
         if (now + kAfterMs > until) until = now + kAfterMs;
@@ -35,25 +36,44 @@ public:
     }
     bool closely(uint32_t now) const { return closes && int32_t(closeUntil - now) > 0; }
 
-    // The question to send now, as a number of words in out[4], or 0.
-    A14_LOG_RARE uint32_t next(uint32_t now, uint32_t *out) {
+    void restart() { level = ~0u; }                 // a new link
+
+    // The question to send now, as a number of words in out[kWords], or 0. all: the processor should write all of its log, otherwise nothing.
+    // load: ask as often as possible, to keep it busy; the answers aren't printed.
+    // ask: whether other questions may be sent now.
+    A14_LOG_RARE uint32_t next(uint32_t now, uint32_t *out, bool all, bool load, bool ask) {
+        if (const uint32_t want = all ? 5 : 0; level != want) {
+            level = want;
+            out[0] = kOwner;
+            out[1] = 1;
+            out[2] = kSet;
+            out[3] = 0;
+            out[4] = out[5] = all ? ~0u : 0;        // the parts of the program
+            out[6] = want;                          // 0 nothing, 4 the usual, 5 everything
+            out[7] = 0;
+            return 8;
+        }
+        silent = load;
+        if (load) return pending && now - asked < 100 ? 0 : question(now, out);     // one at a time
+        if (!all || !ask) return 0;
         if (now > until || printed >= limit || (asked && now - asked < (closely(now) ? kCloseGapMs : kGapMs))) return 0;
-        asked = now ? now : 1;
-        out[0] = kOwner;
-        out[1] = 1;
-        out[2] = kGet;
-        out[3] = kText;
-        return 4;
+        return question(now, out);
     }
 
     // Gives each line of an answer to say(const char *line), without what can't be printed.
     template<class Say>
     A14_LOG_RARE void answer(const uint8_t *data, uint32_t bytes, Say &&say) {
+        if (bytes >= 12 && word(data) == kOwner && word(data + 8) == kSet) {
+            ++sets;
+            return;
+        }
         if (bytes <= 12 || bytes > kMostBytes || word(data) != kOwner || word(data + 8) != kGet) {
             ++odd;
             return;
         }
         ++answers;
+        pending = false;
+        if (silent) return;
         char line[kLine + 1];
         uint32_t used = 0;
         for (uint32_t i = 12; i <= bytes; ++i) {
@@ -74,9 +94,21 @@ public:
     }
 
 private:
+    uint32_t level = ~0u;
+    bool silent = false, pending = false;
     uint32_t asked = 0, until = kStartMs, limit = kStartText, extra = 0, closes = 0, closeUntil = 0;
     uint64_t last = 0;                              // the time of the newest line so far
     bool old = false;
+
+    A14_LOG_RARE uint32_t question(uint32_t now, uint32_t *out) {
+        asked = now ? now : 1;
+        pending = true;
+        out[0] = kOwner;
+        out[1] = 1;
+        out[2] = kGet;
+        out[3] = kText;
+        return 4;
+    }
 
     // A line starts with its time, "0x" and 16 digits and ":". One without it belongs to the line before.
     A14_LOG_RARE bool isNew(const char *line) {

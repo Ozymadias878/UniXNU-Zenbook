@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Host test of package/a14-camera: the clocks against a model of the clock controller that objects to a wrong order and to a clock on a PLL
 // that does not run;
-// the control bus against a model of its queues with a sensor behind it; and the rule that the sensor never has power without its light.
+// the control bus against a model of its queues with a sensor behind it; the rule that the sensor never has power without its light; and
+// the way of a picture into memory against models of the sensor, the lanes' receiver, the decoder and the writer, with a memory that objects
+// to a write outside the buffer.
 //   g++ -std=c++20 -fsanitize=address,undefined -I package/a14-camera tests/a14-camera.cpp -o /tmp/a14-camera && /tmp/a14-camera
+#include "A14CamCapture.h"
 #include "A14CamClock.h"
+#include "A14CamCsid.h"
 #include "A14CamPhy.h"
 #include "A14CamPower.h"
+#include "A14CamSensor.h"
+#include "A14CamWriter.h"
 #include "A14Cci.h"
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -251,6 +258,7 @@ struct Laptop {
     int failAt = -1;        // 0 clock, 1 and 2 the supplies
     uint64_t now = 0, releasedAt = 0, supplyAt = 0;
     std::vector<std::string> steps;
+    std::function<void()> tick;     // what else happens as time passes
     bool powered() const { return clockOn || supplies[0] || supplies[1] || !held; }
     // The rule itself, checked after every step.
     void rule() const { CHECK(!powered() || light); }
@@ -275,7 +283,7 @@ struct Laptop {
         held = hold;
         say("reset", !hold);
     }
-    void sleep(unsigned ms) { now += ms; }
+    void sleep(unsigned ms) { for (unsigned i = 0; i < ms; ++i) { ++now; if (tick) tick(); } }
     bool sensorAnswers() const { return clockOn && supplies[0] && supplies[1] && !held && now - releasedAt >= 5; }
 };
 struct Board {
@@ -473,9 +481,17 @@ static void testBus()
 // ---- The lanes' receiver: its reset and version ----
 
 struct PhyModel {
+    using P = a14::CamPhy<PhyModel>;
     std::map<uint32_t, uint32_t> regs;
     bool dead = false, wasReset = false;
     uint64_t now = 0, resetAt = 0;
+    Laptop *laptop = nullptr;
+    unsigned waits = 0;
+    // The clock lane and both data lanes are on, and every lane waits as long as the link's speed asks for.
+    bool lanes() {
+        for (uint32_t reg : {0x0008u, 0x0408u, 0x0808u, 0x0c08u, 0x0e08u}) if (regs[reg] != 0x12) return false;
+        return wasReset && (regs[0x1014] & 0x85) == 0x85 && (regs[0x1018] & 1) && regs[0x1000] == 0;
+    }
     uint32_t read(uint32_t reg) {
         if (dead) return ~0u;
         if (reg >= 0x10b0 + 4 * 12 && reg < 0x10b0 + 4 * 16) return regs[0x1018] == 2 ? 0x20010201u >> (8 * ((reg - 0x10b0) / 4 - 12)) & 0xff : 0;
@@ -483,12 +499,15 @@ struct PhyModel {
         return 0;
     }
     void write(uint32_t reg, uint32_t value) {
-        CHECK(!dead && (reg == 0x1000 || reg == 0x1018));
+        bool known = reg >= 0x1000 && reg < 0x1000 + 4 * 22;
+        for (const P::Lane &lane : P::kLanes) known |= lane.reg == reg;
+        CHECK(!dead && known && value < 0x100);
         if (reg == 0x1000 && value == 1) resetAt = now;
         if (reg == 0x1000 && value == 0 && regs[0x1000] == 1) { CHECK(now - resetAt >= 5); wasReset = true; }
         regs[reg] = value;
     }
-    void sleep(unsigned ms) { now += ms; }
+    void delay(unsigned) { ++waits; }
+    void sleep(unsigned ms) { now += ms; if (laptop) laptop->sleep(ms); }
 };
 
 static void testPhy()
@@ -502,6 +521,247 @@ static void testPhy()
     a14::CamPhy<PhyModel> none{gone};
     gone.dead = false; none.reset(); gone.dead = true;
     CHECK(io.regs[0x1000] == 0);
+    // Linux's numbers for this link: 400 MHz, a timer of 266.67 MHz.
+    CHECK(PhyModel::P::settle(400000000, 266666667) == 0x12 && sizeof(PhyModel::P::kLanes) / sizeof(PhyModel::P::kLanes[0]) == 90);
+    CHECK(!io.lanes());
+    phy.lanesOn(2, 0x12);
+    CHECK(io.lanes() && io.waits == 5 && io.regs[0x1014] == 0xd5 && io.regs[0x101c] == 0x7a);
+    for (unsigned i = 11; i < 22; ++i) CHECK(io.regs[0x1000 + 4 * i] == 0);
+    phy.lanesOff();
+    CHECK(!io.lanes() && io.regs[0x1014] == 0 && io.regs[0x1018] == 0);
+}
+
+// ---- A picture's way into memory, by Linux camss-csid-680.c and camss-vfe-680.c ----
+
+struct Rig;
+struct CsidModel {
+    using C = a14::CamCsid<CsidModel, CsidModel>;
+    Rig *rig = nullptr;
+    bool isWrapper = false, deaf = false;
+    std::map<uint32_t, uint32_t> regs;
+    uint32_t top = 0, rx = 0, done = 0, rdi = 0, packets = 0;
+    unsigned resets = 0;
+    uint32_t read(uint32_t reg);
+    void write(uint32_t reg, uint32_t value);
+    void sleep(unsigned ms);
+    bool streams() { return (regs[C::RdiCfg0] == (1u << 31 | 0xfu << 12 | 0x2bu << 16)) && regs[C::RdiCtrl] == 1 && regs[C::RxCfg0] == 0x00500101 && regs[C::RxCfg1] == 1 && resets; }
+};
+struct WriterModel {
+    using W = a14::CamWriter<WriterModel>;
+    Rig *rig = nullptr;
+    std::map<uint32_t, uint32_t> regs;
+    uint32_t read(uint32_t reg) {
+        CHECK(reg == W::LastAddress || reg == W::Violation || reg == W::Overflow || reg == W::ImageViolation);
+        return regs[reg];
+    }
+    void write(uint32_t reg, uint32_t value) {
+        CHECK((reg >= W::Cfg && reg <= W::PrefetchMost) || reg == W::TopMask || reg == W::TopMask + 4 || reg == W::BusMask || reg == W::BusMask + 4);
+        regs[reg] = value;
+    }
+    void sleep(unsigned ms);
+    bool set() { return regs[W::Cfg] == 1 && regs[W::Image0] == (1092u << 16 | 2416 >> 4) && regs[W::Image2] == 2416 && regs[W::FrameBytes] == 2416 * 1092 && regs[W::DropPattern] == 1 && !regs[W::DropPeriod]; }
+};
+struct Rig {
+    static constexpr uint32_t kBase = 0x9c000000, kPicture = 2416 * 1092;
+    Laptop laptop;
+    Board board{laptop};
+    a14::CamPower<Board> power{board};
+    Bus busIo;
+    a14::Cci<Bus> bus{busIo};
+    PhyModel phyIo;
+    CsidModel csidIo, wrapperIo;
+    WriterModel writerIo;
+    std::vector<uint8_t> memory = std::vector<uint8_t>(5 * kPicture, 0x5a);
+    bool strays = false, quiet = false;     // a writer that moves on by itself; a sensor whose pictures never arrive
+    bool pending = false;
+    uint32_t taken = 0, seed = 1;
+    unsigned written = 0, sinceLast = 0;
+
+    Rig() {
+        busIo.laptop = phyIo.laptop = &laptop;
+        csidIo.rig = wrapperIo.rig = writerIo.rig = this;
+        wrapperIo.isWrapper = true;
+        laptop.tick = [this] { tick(); };
+    }
+    bool sensorSends() { return laptop.sensorAnswers() && busIo.sensor[0x0100] == 1; }
+    // One millisecond. A picture every 33 of them while the sensor sends.
+    void tick() {
+        if (!sensorSends()) { sinceLast = 0; return; }
+        CHECK(laptop.light);                                    // never a picture without the light
+        if (++sinceLast < 33) return;
+        sinceLast = 0;
+        if (quiet || !phyIo.lanes()) return;
+        csidIo.packets += 1092;
+        if (!csidIo.streams() || wrapperIo.regs[0] != 0x101) return;
+        if (pending && !(strays && taken)) { taken = writerIo.regs[WriterModel::W::Address]; pending = false; csidIo.rdi |= 1u << 23; }
+        if (!writerIo.set() || !taken) return;
+        CHECK(taken >= kBase && taken - kBase + kPicture <= memory.size());     // the memory behind the buffer is someone else's
+        for (uint32_t i = 0; i < kPicture; ++i) memory[taken - kBase + i] = uint8_t((seed = seed * 1103515245 + 12345) >> 16);
+        writerIo.regs[WriterModel::W::LastAddress] = taken;
+        csidIo.done |= 1u << 14;
+        ++written;
+        if (strays) taken += writerIo.regs[WriterModel::W::FrameBytes];
+    }
+    // The sensor holds exactly what Linux's tables leave in it.
+    bool sensorSet() {
+        using S = a14::CamSensor<a14::Cci<Bus>, a14::CamPower<Board>>;
+        std::map<uint16_t, uint8_t> want;
+        for (const auto &s : S::kMode) want[s.reg] = s.value;
+        for (const auto &s : S::kTwoLanes) want[s.reg] = s.value;
+        for (auto &[reg, value] : want) if (!busIo.sensor.count(reg) || busIo.sensor[reg] != value) return false;
+        return want.size() == 220 && want[0x0305] == 0x90 && want[0x380e] == 0x09;
+    }
+    bool allOff() {
+        return !writerIo.regs[WriterModel::W::Cfg] && !(csidIo.regs[CsidModel::C::RdiCfg0] >> 31) && !csidIo.regs[CsidModel::C::RdiCtrl] && !phyIo.lanes() &&
+               busIo.sensor[0x0100] == 0;
+    }
+};
+uint32_t CsidModel::read(uint32_t reg)
+{
+    CHECK(!isWrapper);
+    switch (reg) {
+    case C::TopStatus: return top;
+    case C::RxStatus: return rx;
+    case C::DoneStatus: return done;
+    case C::RdiStatus: return rdi;
+    case C::Packets: return packets;
+    case C::CrcErrors: return 0;
+    }
+    CHECK(!"read of an unknown decoder register");
+    return 0;
+}
+void CsidModel::write(uint32_t reg, uint32_t value)
+{
+    if (isWrapper) { CHECK(reg == 0); regs[reg] = value; return; }
+    switch (reg) {
+    case C::TopClear: top &= ~value; return;
+    case C::RxClear: rx &= ~value; return;
+    case C::DoneClear: done &= ~value; return;
+    case C::RdiClear: rdi &= ~value; return;
+    case C::IrqCmd: CHECK(value == 1); return;
+    case C::ResetCmd:
+        CHECK(value == 3 && regs[C::ResetCfg] == 0x11);
+        ++resets;
+        if (!deaf) top |= 1;
+        return;
+    case C::RegUpdate:
+        CHECK(value == 0 || value == C::UpdateRdi0);
+        if (value) rig->pending = true;
+        return;
+    case C::ResetCfg: case C::TopMask: case C::DoneMask: case C::RdiMask: case C::RdiMask + 0x10: case C::RdiMask + 0x20: case C::RdiMask + 0x30:
+    case C::RxCfg0: case C::RxCfg1: case C::RdiCfg0: case C::RdiCtrl: case C::RdiCfg1: case C::DropPeriod: case C::IrqPattern: case C::IrqPeriod:
+        regs[reg] = value;
+        return;
+    }
+    CHECK(!"write to an unknown decoder register");
+}
+void CsidModel::sleep(unsigned ms) { rig->laptop.sleep(ms); }
+void WriterModel::sleep(unsigned ms) { rig->laptop.sleep(ms); }
+
+static void testPictures()
+{
+    using Sensor = a14::CamSensor<a14::Cci<Bus>, a14::CamPower<Board>>;
+    const auto shoot = [](Rig &rig, unsigned wanted, unsigned mostMs) {
+        Sensor sensor{rig.bus, rig.power, 1, 0x36};
+        a14::CamPhy<PhyModel> phy{rig.phyIo};
+        a14::CamCsid<CsidModel, CsidModel> csid{rig.csidIo, rig.wrapperIo};
+        a14::CamWriter<WriterModel> writer{rig.writerIo};
+        phy.reset();
+        return a14::camCapture(sensor, phy, csid, writer, rig.writerIo, Rig::kBase, 3 * Rig::kPicture, 2416, 1092, 266666667, wanted, mostMs);
+    };
+    const auto behind = [](Rig &rig) { return a14::camCount(rig.memory.data() + Rig::kPicture, 2416, 4 * 1092, 0x5a).changed; };
+    // The good way: four pictures, all into the same place, and nothing afterwards.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        const a14::CamShot shot = shoot(rig, 4, 1000);
+        CHECK(shot.sensorError == 0 && shot.decoderReset && shot.sensorStopped && !shot.strayed && shot.pictures == 4 && rig.written == 4);
+        CHECK(shot.settings == 224 && rig.sensorSet() && shot.updates == 4 && shot.ms < 200);
+        CHECK(shot.firstAddress == Rig::kBase && shot.lastAddress == Rig::kBase && shot.packets == 4 * 1092 && !shot.crcErrors);
+        CHECK((shot.rdi & 1u << 23) && rig.allOff());
+        const a14::CamCount count = a14::camCount(rig.memory.data(), 2416, 1092, 0x5a);
+        CHECK(count.lines == 1092 && count.changed > Rig::kPicture / 100 * 99 && count.kinds == 256 && behind(rig) == 0);
+        rig.laptop.sleep(300);
+        CHECK(rig.written == 4);
+        rig.power.off();
+        CHECK(!rig.laptop.light);
+    }
+    // No power, so no light: the sensor is not even asked.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1));
+        const a14::CamShot shot = shoot(rig, 4, 100);
+        CHECK(shot.sensorError == Sensor::Refused && shot.settings == 0 && shot.pictures == 0 && shot.ms == 0 && rig.written == 0 && rig.allOff());
+        CHECK(rig.busIo.sensor.size() == 3);
+    }
+    // A light that went out behind the driver's back.
+    {
+        struct Dark : Board { bool lightIsOn() { return false; } };
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        Dark dark{rig.laptop};
+        a14::CamPower<Dark> power{dark};
+        power.powered = true;
+        a14::CamSensor<a14::Cci<Bus>, a14::CamPower<Dark>> sensor{rig.bus, power, 1, 0x36};
+        CHECK(sensor.start() == sensor.Refused && rig.busIo.sensor[0x0100] == 0 && rig.busIo.sensor.size() == 3);
+    }
+    // A writer that moves on by itself: stopped before it leaves the buffer. The model's memory ends where the buffer ends.
+    {
+        Rig rig;
+        rig.strays = true;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        const a14::CamShot shot = shoot(rig, 30, 1000);
+        CHECK(shot.strayed && shot.pictures == 4 && rig.written == 4 && shot.lastAddress == Rig::kBase + 3 * Rig::kPicture && rig.allOff());
+        CHECK(behind(rig) != 0);
+        rig.laptop.sleep(300);
+        CHECK(rig.written == 4);
+    }
+    // Pictures that never arrive: it gives up after its time and leaves everything off.
+    {
+        Rig rig;
+        rig.quiet = true;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        const a14::CamShot shot = shoot(rig, 4, 500);
+        CHECK(!shot.sensorError && shot.pictures == 0 && shot.ms == 500 && !shot.strayed && !shot.firstAddress && shot.packets == 0 && rig.allOff());
+        CHECK(a14::camCount(rig.memory.data(), 2416, 5 * 1092, 0x5a).changed == 0);
+    }
+    // A decoder that never says that its reset is done: noted, and the rest goes on.
+    {
+        Rig rig;
+        rig.csidIo.deaf = true;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        const a14::CamShot shot = shoot(rig, 2, 1000);
+        CHECK(!shot.decoderReset && shot.pictures == 2 && rig.allOff());
+    }
+    // The bus fails in the middle of the settings: the sensor is never started.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        rig.busIo.silent = true;
+        const a14::CamShot shot = shoot(rig, 4, 100);
+        CHECK(shot.sensorError == rig.bus.TimedOut && shot.settings == 0 && shot.pictures == 0 && !shot.sensorStopped && rig.written == 0);
+        CHECK(rig.busIo.sensor[0x0100] == 0 && !rig.phyIo.lanes() && !rig.writerIo.regs[WriterModel::W::Cfg]);
+    }
+    // A buffer that is too small or wraps is refused before anything is touched.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        Sensor sensor{rig.bus, rig.power, 1, 0x36};
+        a14::CamPhy<PhyModel> phy{rig.phyIo};
+        a14::CamCsid<CsidModel, CsidModel> csid{rig.csidIo, rig.wrapperIo};
+        a14::CamWriter<WriterModel> writer{rig.writerIo};
+        (void)a14::camCapture(sensor, phy, csid, writer, rig.writerIo, Rig::kBase, Rig::kPicture - 1, 2416, 1092, 266666667, 4, 100);
+        (void)a14::camCapture(sensor, phy, csid, writer, rig.writerIo, 0xfff00000, 3 * Rig::kPicture, 2416, 1092, 266666667, 4, 100);
+        (void)a14::camCapture(sensor, phy, csid, writer, rig.writerIo, 0, 3 * Rig::kPicture, 2416, 1092, 266666667, 4, 100);
+        CHECK(rig.csidIo.resets == 0 && rig.writerIo.regs.empty() && rig.busIo.sensor.size() == 3);
+    }
+    // The count says nothing but numbers.
+    {
+        std::vector<uint8_t> bytes(32 * 4, 0x5a);
+        bytes[5] = 1; bytes[6] = 2; bytes[40] = 2; bytes[100] = 0x5a;
+        const a14::CamCount count = a14::camCount(bytes.data(), 32, 4, 0x5a);
+        CHECK(count.changed == 3 && count.lines == 2 && count.kinds == 3);
+    }
 }
 
 int main()
@@ -510,6 +770,7 @@ int main()
     testClocks();
     testPower();
     testBus();
+    testPictures();
     std::puts("a14-camera PASS");
     return 0;
 }

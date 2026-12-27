@@ -301,6 +301,31 @@ extern "C" A14_USB_SMALL int a14_drive_mark(uint32_t at, int value)
     return now;
 }
 
+// A file that tools/deploy-usb-root.ps1 put on the drive for another driver and named in the header of a14-adsp.bin: the 8 bytes at `at`
+// there are the sector of its first block, 0 for none. Reads `count` blocks of 4096 bytes from the file's block `block` on. Takes a while,
+// and needs a thread that may sleep. False when there is no such file, or when the drive did not give the blocks.
+extern "C" A14_USB_SMALL bool a14_drive_file(uint32_t at, uint32_t block, uint8_t *to, uint32_t count)
+{
+    uint64_t sector = 0, first = 0;
+    a14::AdspFiles files;
+    if (at > 4096 - 8 || !storageReady || !PE_parse_boot_argn("a14-adsp-lba", &sector, sizeof(sector)) || !sector || sector % kSectorsPerBlock ||
+        sector >= storage.sectors) return false;
+    auto *head = static_cast<uint8_t *>(IOMalloc(4096));
+    if (!head) return false;
+    if (driveIO(false, sector, head, 1, false) && files.open(head)) memcpy(&first, head + at, 8);
+    IOFree(head, 4096);
+    if (!first || first % kSectorsPerBlock || first >= storage.sectors) return false;
+    const uint64_t blocks = (storage.sectors - first) / kSectorsPerBlock;
+    if (block >= blocks || count > blocks - block) return false;
+    for (uint32_t done = 0; done < count;) {
+        const uint32_t part = count - done < 16 ? count - done : 16;
+        letReadersPass();
+        if (!driveIO(false, first + uint64_t(block + done) * kSectorsPerBlock, to + size_t(done) * 4096, part, false)) return false;
+        done += part;
+    }
+    return true;
+}
+
 // The mark of the sound start (AdspDrive::mark): the next start finds 1 and leaves sound out. False when the drive did not take it.
 extern "C" A14_USB_SMALL bool a14_sound_mark(bool on)
 {

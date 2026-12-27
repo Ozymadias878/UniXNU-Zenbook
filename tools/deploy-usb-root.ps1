@@ -42,20 +42,8 @@ function Get-ContiguousCluster([string]$Path, [uint64]$Length) {
     [Convert]::ToUInt64($records[0].Groups[3].Value, 16)
 }
 
-# The two files as the kernel reads them: "A14ADSP1", their sizes, a CRC-32 of what follows the first page; then each from a page's start.
-# Nothing for files that are not the 32-bit ELF images the kernel takes.
-function New-AdspImage([byte[]]$Tree, [byte[]]$Program) {
-    foreach ($elf in @(, $Tree) + @(, $Program)) {
-        if ($elf.Length -lt 52 -or $elf.Length -gt 64MB -or $elf[0] -ne 0x7f -or $elf[1] -ne 0x45 -or $elf[2] -ne 0x4c -or
-            $elf[3] -ne 0x46 -or $elf[4] -ne 1) { return }
-    }
-    $programAt = 4096 + [int][Math]::Ceiling($Tree.Length / 4096) * 4096
-    $image = New-Object byte[] ($programAt + [int][Math]::Ceiling($Program.Length / 4096) * 4096)
-    [Text.Encoding]::ASCII.GetBytes('A14ADSP1').CopyTo($image, 0)
-    [BitConverter]::GetBytes([uint32]$Tree.Length).CopyTo($image, 8)
-    [BitConverter]::GetBytes([uint32]$Program.Length).CopyTo($image, 12)
-    $Tree.CopyTo($image, 4096)
-    $Program.CopyTo($image, $programAt)
+# The CRC-32 of $Data from byte $From to its end.
+function Get-Crc32([byte[]]$Data, [int]$From) {
     if (-not ('UniXnuYoga.Checksum' -as [type])) {
         Add-Type -TypeDefinition @'
 namespace UniXnuYoga {
@@ -75,7 +63,54 @@ namespace UniXnuYoga {
 }
 '@
     }
-    [BitConverter]::GetBytes([UniXnuYoga.Checksum]::Crc32($image, 4096)).CopyTo($image, 16)
+    [UniXnuYoga.Checksum]::Crc32($Data, $From)
+}
+
+# The two files as the kernel reads them: "A14ADSP1", their sizes, a CRC-32 of what follows the first page; then each from a page's start.
+# Nothing for files that are not the 32-bit ELF images the kernel takes.
+function New-AdspImage([byte[]]$Tree, [byte[]]$Program) {
+    foreach ($elf in @(, $Tree) + @(, $Program)) {
+        if ($elf.Length -lt 52 -or $elf.Length -gt 64MB -or $elf[0] -ne 0x7f -or $elf[1] -ne 0x45 -or $elf[2] -ne 0x4c -or
+            $elf[3] -ne 0x46 -or $elf[4] -ne 1) { return }
+    }
+    $programAt = 4096 + [int][Math]::Ceiling($Tree.Length / 4096) * 4096
+    $image = New-Object byte[] ($programAt + [int][Math]::Ceiling($Program.Length / 4096) * 4096)
+    [Text.Encoding]::ASCII.GetBytes('A14ADSP1').CopyTo($image, 0)
+    [BitConverter]::GetBytes([uint32]$Tree.Length).CopyTo($image, 8)
+    [BitConverter]::GetBytes([uint32]$Program.Length).CopyTo($image, 12)
+    $Tree.CopyTo($image, 4096)
+    $Program.CopyTo($image, $programAt)
+    [BitConverter]::GetBytes((Get-Crc32 $image 4096)).CopyTo($image, 16)
+    , $image
+}
+
+# The video decoder's firmware as the kernel reads it (package/a14-video/A14VideoFiles.h): "A14VIDE1", the number of files, then for each
+# its name (32 bytes), its size, where it starts and its CRC-32; then each file from a page's start. Nothing when none of the files is a
+# 32-bit ELF image.
+function New-VideoImage([string[]]$Paths) {
+    $files = @()
+    $length = 4096
+    foreach ($path in $Paths) {
+        $bytes = [IO.File]::ReadAllBytes($path)
+        $name = [IO.Path]::GetFileName($path).ToLowerInvariant()
+        if ($files.Count -lt 4 -and $name -cmatch '^[a-z0-9._-]{1,32}$' -and $bytes.Length -ge 52 -and $bytes.Length -le 16MB -and
+            $bytes[0] -eq 0x7f -and $bytes[1] -eq 0x45 -and $bytes[2] -eq 0x4c -and $bytes[3] -eq 0x46 -and $bytes[4] -eq 1) {
+            $files += [pscustomobject]@{ Name = $name; Bytes = $bytes; At = $length }
+            $length += [int][Math]::Ceiling($bytes.Length / 4096) * 4096
+        }
+    }
+    if ($files.Count -eq 0) { return }
+    $image = New-Object byte[] $length
+    [Text.Encoding]::ASCII.GetBytes('A14VIDE1').CopyTo($image, 0)
+    [BitConverter]::GetBytes([uint32]$files.Count).CopyTo($image, 8)
+    for ($i = 0; $i -lt $files.Count; $i++) {
+        $entry = 16 + 48 * $i
+        [Text.Encoding]::ASCII.GetBytes($files[$i].Name).CopyTo($image, $entry)
+        [BitConverter]::GetBytes([uint32]$files[$i].Bytes.Length).CopyTo($image, $entry + 32)
+        [BitConverter]::GetBytes([uint32]$files[$i].At).CopyTo($image, $entry + 36)
+        [BitConverter]::GetBytes((Get-Crc32 ($files[$i].Bytes) 0)).CopyTo($image, $entry + 40)
+        $files[$i].Bytes.CopyTo($image, $files[$i].At)
+    }
     , $image
 }
 
@@ -320,6 +355,54 @@ try {
         }
     }
     if ($adspLba -eq 0) { Write-Warning 'The audio processor''s firmware is not on the drive, so there will be no sound.' }
+
+    # The video decoder's firmware, for the question of package/a14-video. The kernel finds it through the header of a14-adsp.bin: bytes 64
+    # to 71 there are its first sector, or 0. A failure here costs that question and nothing else.
+    $videoLba = [uint64]0
+    $videoPath = Join-Path $media 'a14-video.bin'
+    if ($adspLba -gt 0) {
+        try {
+            if (-not [IO.File]::Exists($videoPath)) {
+                $videoSources = @()
+                foreach ($name in 'qcvss8380_pa.mbn', 'qcvss8380.mbn') {
+                    $found = Get-ChildItem -Path 'C:\Windows\System32\DriverStore\FileRepository' -Filter $name -Recurse -File -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -eq $name } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                    if ($found) { $videoSources += $found.FullName }
+                }
+                $videoImage = $null
+                if ($videoSources.Count -gt 0) { $videoImage = New-VideoImage $videoSources }
+                if ($videoImage -and (Get-Volume -DriveLetter $DataDrive).SizeRemaining -gt 2 * $videoImage.Length) {
+                    New-ContiguousFile $videoPath $videoImage.Length
+                    $file = [IO.FileStream]::new($videoPath, [IO.FileMode]::Open, [IO.FileAccess]::Write)
+                    try { $file.Write($videoImage, 0, $videoImage.Length); $file.Flush($true) } finally { $file.Dispose() }
+                    Write-Output "Copied the video decoder's firmware ($($videoSources.Count) files, $($videoImage.Length) bytes) to $videoPath."
+                }
+            }
+            if ([IO.File]::Exists($videoPath)) {
+                $videoLength = [uint64](Get-Item -LiteralPath $videoPath).Length
+                $videoOffset = [uint64]($partition.Offset + $heap + (Get-ContiguousCluster $videoPath $videoLength) * $clusterBytes)
+                $videoHead = New-Object byte[] 4096
+                $null = $raw.Seek([int64]$videoOffset, [IO.SeekOrigin]::Begin)
+                if ($videoOffset % 4096 -eq 0 -and $videoLength % 4096 -eq 0 -and $videoLength -ge 8192 -and
+                    $videoOffset + $videoLength -le $partition.Offset + $partition.Size -and
+                    $raw.Read($videoHead, 0, 4096) -eq 4096 -and [Text.Encoding]::ASCII.GetString($videoHead, 0, 8) -ceq 'A14VIDE1') {
+                    $videoLba = [uint64]($videoOffset / 512)
+                    Write-Output "Verified the video decoder's firmware at LBA $videoLba."
+                }
+            }
+        } catch {
+            $videoLba = [uint64]0
+            Write-Warning "The video decoder's firmware could not be put on the drive: $($_.Exception.Message)"
+        }
+        # Always written, so that the header never names a file that is gone. Byte 32 is the mark of a question that did not come back.
+        $file = [IO.FileStream]::new($adspPath, [IO.FileMode]::Open, [IO.FileAccess]::Write)
+        try {
+            $null = $file.Seek(32, [IO.SeekOrigin]::Begin); $file.WriteByte(0)
+            $null = $file.Seek(64, [IO.SeekOrigin]::Begin); $file.Write([BitConverter]::GetBytes($videoLba), 0, 8)
+            $file.Flush($true)
+        } finally { $file.Dispose() }
+    }
+    if ($videoLba -eq 0) { Write-Warning 'The video decoder''s firmware (qcvss8380_pa.mbn, qcvss8380.mbn) is not on the drive, so the kernel cannot ask about it.' }
 
     # The kernel's list of what macOS reads at every start (package/yoga-usb/A14BootReads.h). Its first block says where it is; the
     # kernel checks that before it writes there. A new list only makes the next start slower, so a file that is not right is made again.

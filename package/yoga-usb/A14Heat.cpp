@@ -2,7 +2,6 @@
 // Reads the chip's temperature sensors, tells them to the controller that runs the fan, and limits the CPU clock when it gets too hot.
 // The sensors are only read: their limits stay as the firmware set them. At 115 degrees the system shuts down. The fan itself is never
 // switched, the EC decides about it. A14Input.cpp powers the I2C engine and hands it over with a14_heat_bus().
-// The same EC has the exact brightness of the light under the keys, so this thread sends that too: a14_keyboard_light_power().
 // Boot argument a14-heat: 0 off, 2 and 3 (shuts down after 60 s) are the emulator's tests, else on.
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
@@ -26,8 +25,6 @@ void a14_heat_asleep(bool first);
 void a14_heat_panic(void);
 void a14_heat_leave(void);
 void a14_heat_probe(void);
-void a14_keyboard_light_power(uint8_t power);
-bool a14_keyboard_light_waits(void);
 int reboot_kernel(int howto, char *message);        // bsd/kern/kern_shutdown.c
 struct proc *proc_find(int pid);
 int proc_rele(struct proc *);
@@ -61,10 +58,6 @@ struct Io {
 a14::GeniI2c<Io> bus(io);
 a14::FanController<a14::GeniI2c<Io>> fan{bus};
 uint32_t asleepTicks, asleepTold, asleepMissed;
-a14::LightPower<a14::GeniI2c<Io>> light{bus};
-bool ready;                              // the bus, for the thread
-uint32_t lightAsked, lightDone;          // the power in the low byte, above it a count of the requests
-uint32_t lightSent, lightFailed;
 
 A14_RARE bool openSensors() {
     if (__atomic_load_n(&sensors[2], __ATOMIC_ACQUIRE)) return true;
@@ -144,35 +137,6 @@ A14_RARE void guard(a14::Danger &danger, int hottest) {
     yoga_power_down(false);
 }
 
-// Returns the request it has seen, done or not.
-uint32_t shine() {
-    const uint32_t asked = __atomic_load_n(&lightAsked, __ATOMIC_ACQUIRE);
-    if (asked == lightDone || !ready || light.refused()) return asked;
-    __atomic_store_n(&using_, true, __ATOMIC_SEQ_CST);
-    const bool good = !__atomic_load_n(&over, __ATOMIC_SEQ_CST) && light.set(uint8_t(asked), [](unsigned ms) { IOSleep(ms); });
-    __atomic_store_n(&using_, false, __ATOMIC_SEQ_CST);
-    ++(good ? lightSent : lightFailed);
-    if (good) __atomic_store_n(&lightDone, asked, __ATOMIC_RELEASE);
-    if (good ? lightSent <= 20 : lightFailed <= 20)
-        IOLog("A14 heat: keyboard light power=%u %s, sent=%u failed=%u status=%x%s\n", asked & 0xff, good ? "taken" : "NOT taken", lightSent,
-              lightFailed, bus.lastStatus, light.refused() ? ", only its three levels from now on" : "");
-    return asked;
-}
-// Half a second until the next look at the sensors, in which the light under the keys may change.
-void rest() {
-    uint64_t end;
-    clock_interval_to_deadline(500, kMillisecondScale, &end);
-    while (mach_absolute_time() < end) {
-        const uint32_t before = __atomic_load_n(&lightDone, __ATOMIC_RELAXED);
-        const uint32_t seen = shine();
-        if (before != lightDone) { IOSleep(20); continue; }     // a slider asks more often than the EC should hear it
-        assert_wait_deadline(&lightAsked, THREAD_UNINT, end);
-        // One that came in between has woken nobody. One that failed waits until the end.
-        if (__atomic_load_n(&lightAsked, __ATOMIC_ACQUIRE) != seen) thread_wakeup(&lightAsked);
-        thread_block(THREAD_CONTINUE_NULL);
-    }
-}
-
 A14_RARE void watch(void *, wait_result_t) {
     IOLog("A14 heat: critical limits of the firmware %x %x %x, on %x %x %x\n", sensors[0][0x64 / 4] & 0xfff, sensors[1][0x64 / 4] & 0xfff,
           sensors[2][0x74 / 4] & 0xfff, sensors[0][1], sensors[1][1], sensors[2][1]);
@@ -181,7 +145,7 @@ A14_RARE void watch(void *, wait_result_t) {
     a14::FanTrust trust;
     a14::Danger danger;
     a14::FanNews news;
-    bool looked = false, knew = false;
+    bool ready = false, looked = false, knew = false;
     unsigned percent = 100;
     int most = a14::kNoTemperature;
     uint32_t failed = 0;
@@ -233,7 +197,7 @@ A14_RARE void watch(void *, wait_result_t) {
                   cpu, gpu, most, fan.told, fan.rpm, fan.board[0], fan.board[1], fan.board[2], percent, failed, asleepTold, asleepMissed);
             most = a14::kNoTemperature;
         }
-        rest();
+        IOSleep(500);
     }
 }
 
@@ -249,13 +213,7 @@ A14_RARE void test(void *, wait_result_t) {
     a14_heat_asleep(true);
     a14_heat_asleep(false);
     a14_heat_panic();
-    // The wait between two looks at the sensors keeps its length while somebody asks for another light.
-    uint64_t from = mach_absolute_time(), ns = 0;
-    for (unsigned i = 0; i < 4; ++i) { a14_keyboard_light_power(uint8_t(i)); rest(); }
-    absolutetime_to_nanoseconds(mach_absolute_time() - from, &ns);
-    const unsigned rested = unsigned(ns / 1000000);
-    IOLog("A14 heat test: least=%u gpu=%d rested=%u %s\n", least, a14_heat_gpu(), rested,
-          least == 50 && OSDynamicCast(OSDictionary, is) && rested >= 1990 && rested < 4000 ? "PASS" : "FAIL");
+    IOLog("A14 heat test: least=%u gpu=%d %s\n", least, a14_heat_gpu(), least == 50 && OSDynamicCast(OSDictionary, is) ? "PASS" : "FAIL");
     OSSafeReleaseNULL(is);
     thread_terminate(current_thread());
 }
@@ -274,17 +232,6 @@ extern "C" A14_RARE bool a14_heat_sensors(void) { return openSensors(); }
 extern "C" int a14_heat_gpu(void) { return hottestOf(2, 5, 8); }
 
 extern "C" A14_RARE void a14_heat_bus(volatile uint32_t *at) { __atomic_store_n(&engine, at, __ATOMIC_RELEASE); }
-
-// Of the light under the keys, from 0 to 255. Only the newest counts.
-extern "C" void a14_keyboard_light_power(uint8_t power) {
-    const uint32_t old = __atomic_load_n(&lightAsked, __ATOMIC_RELAXED);     // only the keyboard's thread writes it
-    __atomic_store_n(&lightAsked, ((old >> 8) + 1) << 8 | power, __ATOMIC_RELEASE);
-    thread_wakeup(&lightAsked);
-}
-extern "C" bool a14_keyboard_light_waits(void) {
-    return __atomic_load_n(&ready, __ATOMIC_RELAXED) && !light.refused() &&
-           __atomic_load_n(&lightAsked, __ATOMIC_ACQUIRE) != __atomic_load_n(&lightDone, __ATOMIC_ACQUIRE);
-}
 
 // Every 100 ms on the last core in a sleep, with interrupts off. The EC keeps what it was told last, so somebody has to go on.
 extern "C" void a14_heat_asleep(bool first) {

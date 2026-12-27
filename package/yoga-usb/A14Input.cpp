@@ -54,13 +54,11 @@ static a14::KeyLight keyLight;
 static uint32_t keyLightServed;   // the keyboard's thread looks after it
 
 // For A14Sleep.cpp, from a thread. Going to sleep waits until the light is off, for at most a fifth of a second.
-extern "C" void a14_keyboard_light_power(uint8_t power);       // A14Heat.cpp
-extern "C" bool a14_keyboard_light_waits(void);
 extern "C" void a14_keyboard_light_asleep(bool asleep)
 {
     if (!__atomic_load_n(&keyLightServed, __ATOMIC_ACQUIRE)) return;
     keyLight.sleep(asleep);
-    for (unsigned i = 0; asleep && i < 50 && (!keyLight.dark() || a14_keyboard_light_waits()); ++i) IOSleep(4);
+    for (unsigned i = 0; asleep && i < 50 && !keyLight.dark(); ++i) IOSleep(4);
 }
 
 class A14InputDevice : public IOHIDDevice {
@@ -653,18 +651,16 @@ public:
     }
 };
 
-// The keyboard's light and its key. a14-keyboard-light=0 leaves both alone, 2 has the keyboard's three levels only.
+// The keyboard's light and its key. a14-keyboard-light=0 leaves both alone.
 class Light {
     A14InputDevice *device = nullptr, *keys = nullptr;
     a14::LightKey key;
     uint32_t pressed = 0, sent = 0, failed = 0, told = 0;
-    bool exact = true;
 public:
     // The keys' device goes to the kernel's event driver with the keyboard's own IDs, which matchEventDriver() has seen.
     bool start(uint16_t vendor, uint16_t product) {
         unsigned mode = 1;
         if (PE_parse_boot_argn("a14-keyboard-light", &mode, sizeof mode) && !mode) return false;
-        exact = mode != 2;
         // Apple's ID, or macOS does not look at it. The product is none of Apple's, for which macOS would expect other units.
         device = publish(a14::KeyLight::descriptor, sizeof a14::KeyLight::descriptor, "Zenbook Keyboard Light", 0x05ac, 0x0a14,
                          [](A14InputDevice &d) { d.makeLight(keyLight); });
@@ -683,8 +679,7 @@ public:
             if (keys) (void)keys->submit(report, sizeof report);
         });
         bool good = true;
-        if (!keyLight.tick(us, [&](const uint8_t *bytes, uint32_t count) { return good = send(bytes, count); },
-                           [&](uint8_t power) { if (exact) a14_keyboard_light_power(power); })) return;
+        if (!keyLight.tick(us, [&](const uint8_t *bytes, uint32_t count) { return good = send(bytes, count); })) return;
         ++(good ? sent : failed);
         if (told < 40) {
             ++told;

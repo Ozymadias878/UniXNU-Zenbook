@@ -329,8 +329,11 @@ A14_RARE void start(void *, wait_result_t) {
     IOSleep(10000);
     report();
     if (want & kDeep) {
-        const int64_t features = armcpu_power_features();
-        const bool go = features >= 0 && (fake || mayGo(kMarks[1]));
+        // The mark comes first, so that a firmware that does not answer this costs two starts at most. It also keeps the emulator, which has no
+        // drive mark, from an SMC that is an undefined instruction there.
+        const bool may = fake || mayGo(kMarks[1]);
+        const int64_t features = may ? armcpu_power_features() : -1;
+        const bool go = features >= 0;
         IOLog("A14 CPU: PSCI rest features=%lld, deep rest %s\n", features, go ? "on" : "off");
         if (go) __atomic_or_fetch(&ways, kDeep | (want & kSleep), __ATOMIC_RELEASE);
     }

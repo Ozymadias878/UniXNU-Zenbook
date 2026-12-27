@@ -282,6 +282,7 @@ struct SoundLink {
 
 A14_RARE void logIs(void *context, QcomGlinkChannel *, int up)
 {
+    if (up) static_cast<SoundLink *>(context)->chargeLog.restart();
     IOLog("A14 charge log: link up=%d at %u ms\n", up, static_cast<SoundLink *>(context)->ms);
 }
 
@@ -330,13 +331,14 @@ A14_RARE void batteryGot(void *context, QcomGlinkChannel *, const uint8_t *data,
         IOLog("A14 battery: %sat %u ms left=%u %s rate=%d %s external=%u charging=%u\n", link->batteryWoke ? "after the sleep, " : "", link->ms,
               r.left, r.inMah ? "mAh" : "mWh", r.rate, r.inMah ? "mA" : "mW", unsigned(r.external), unsigned(r.charging));
         if (a14_battery_ports())
-            IOLog("A14 battery: USB-C rounds=%u last=%x failed=%u lost=%u news=%u lines=%u loops=%u resets=%u, log answers=%u odd=%u text=%u\n", link->ports.rounds,
+            IOLog("A14 battery: USB-C rounds=%u last=%x failed=%u lost=%u news=%u lines=%u loops=%u way=%u, log answers=%u odd=%u text=%u\n", link->ports.rounds,
                   link->ports.cci, link->ports.failed, link->ports.lost, link->ports.news, link->ports.lines, link->ports.loops,
-                  link->ports.resets, link->chargeLog.answers, link->chargeLog.odd, link->chargeLog.printed);
+                  link->ports.way(), link->chargeLog.answers, link->chargeLog.odd, link->chargeLog.printed);
         link->batteryBeat = link->ms;
         link->batteryWoke = false;
     }
-    if (fresh && r.external) link->ports.fed();
+    if (fresh && r.external && link->ports.fed())
+        IOLog("A14 battery: at %u ms the charger was accepted in its round %u, way %u\n", link->ms, link->ports.took, link->ports.first);
     if (fresh) a14_battery_took(&battery.reading, battery.model);
 }
 
@@ -438,7 +440,7 @@ A14_RARE void talk(void *, wait_result_t)
             QcomGlinkChannel *logChannel = !batteryChannel || !a14_battery_ports() ? nullptr :
                 qcom_glink_channel(&link->glink, "PMIC_LOGS_ADSP_APPS", SoundLink::kLogIntent, SoundLink::kLogIntents, link->logRoom, &logClient,
                                    link, 0);
-            uint32_t logQuestion[4], logWords = 0;
+            uint32_t logQuestion[a14::ChargeLog::kWords], logWords = 0;
             uint32_t batteryQuestion[a14::BatteryTalk::kMost], batteryWords = 0;
             uint64_t slept = a14_asleep_ticks;
             const uint64_t start = mach_absolute_time();
@@ -452,9 +454,9 @@ A14_RARE void talk(void *, wait_result_t)
                 (void)qcom_glink_poll(&link->glink);
                 const bool quick = link->ports.quick(link->ms);
                 if (link->ports.awake(link->ms)) linkBell(&bells);          // nothing new for it, only so that it doesn't go to sleep
-                if (link->ports.closely() && link->chargeLog.close(link->ms))
-                    IOLog("A14 charge log: closely from %u ms, the charger's round %u, port resets=%u\n", link->ms, link->ports.loops,
-                          link->ports.resets);
+                const uint32_t way = link->ports.way();
+                if (way == 2 && link->ports.looping(link->ms) && link->ports.loops % a14::PortTalk::kWayRounds == 3 && link->chargeLog.close(link->ms))
+                    IOLog("A14 charge log: closely from %u ms, the charger's round %u\n", link->ms, link->ports.loops);
                 if (batteryChannel && batteryChannel->up) {
                     if (const uint64_t sum = a14_asleep_ticks; slept != sum) {
                         uint64_t hz;
@@ -472,8 +474,11 @@ A14_RARE void talk(void *, wait_result_t)
                     if (link->portBytes && qcom_glink_send(&link->glink, batteryChannel, link->portWords, link->portBytes) != QcomGlinkAgain)
                         link->portBytes = 0;
                 }
-                if (logChannel && logChannel->up) {                         // printing takes time, so it waits until the ports are quiet
-                    if (!logWords && (!quick || link->chargeLog.closely(link->ms))) logWords = link->chargeLog.next(link->ms, logQuestion);
+                if (logChannel && logChannel->up) {                         // printing takes time, so it mostly waits until the ports are quiet
+                    if (!logWords) {
+                        const bool ask = !quick || link->chargeLog.closely(link->ms);
+                        logWords = link->chargeLog.next(link->ms, logQuestion, a14::PortTalk::verbose(way), link->ports.load(link->ms), ask);
+                    }
                     if (logWords && qcom_glink_send(&link->glink, logChannel, logQuestion, 4 * logWords) != QcomGlinkAgain) logWords = 0;
                 }
                 if (channel->up && !words) words = link->sound.next(link->ms, question);

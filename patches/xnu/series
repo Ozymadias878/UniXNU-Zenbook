@@ -34,5 +34,7 @@ a14-signed-blocks.patch
 a14-power-interest.patch
 a14-sleep-names.patch
 a14-hdmi-memory.patch
+a14-camera-memory.patch
 a14-slow-registers.patch
 a14-usb-power-tree.patch
+a14-new-link-index.patch

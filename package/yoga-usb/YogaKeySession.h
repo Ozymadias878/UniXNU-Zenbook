@@ -16,6 +16,7 @@ struct YogaKeySession {
         System,
         LockState,
         DeviceState,
+        Configuration,
         Generation,
         Wrap,
         Unwrap,
@@ -33,6 +34,9 @@ struct YogaKeySession {
     static constexpr uint32_t kSelGetSystem = 14;
     static constexpr uint32_t kSelDeviceState = 17;
     static constexpr uint32_t kSelBagUuid = 23;
+    // aks_get_configuration. loginwindow and the Lock Screen page of Settings
+    // read from it how long after sleep macOS asks for the password.
+    static constexpr uint32_t kSelConfiguration = 31;
     static constexpr uint32_t kSelExtendedDeviceState = 35;
     static constexpr uint32_t kSelGeneration = 40;
     static constexpr uint32_t kSelVolumeProtection = 84;
@@ -81,6 +85,8 @@ struct YogaKeySession {
         case kSelDeviceState:
         case kSelExtendedDeviceState:
             return in <= 1 && !out ? DeviceState : Invalid;
+        case kSelConfiguration:
+            return in == 1 && !out ? Configuration : Invalid;
         case kSelGeneration:
             return in == 2 && out == 1 && hasInput && hasOutput ? Generation : Invalid;
         case kSelWrapKey:
@@ -248,12 +254,27 @@ struct YogaKeySession {
         for (unsigned i = 0; i < 16; ++i) out[i] = digest[i];
     }
 
+    struct Entry { const char *key; uint64_t value; };
+
     static size_t encodeDeviceState(uint8_t *out, size_t capacity, uint32_t lockState = kDefaultLockState) {
-        struct Entry { const char *key; uint64_t value; };
         const Entry entries[] = {
             {"ss", kStateFlags}, {"sls", lockState}, {"sb", 0}, {"sfa", 0}, {"sgs", 0},
             {"sas", 0}, {"sgpe", 0}, {"srcd", 0}, {"sms", 0}, {"ses", 0}, {"bh", 0},
         };
+        return encode(entries, out, capacity);
+    }
+
+    // "gp", the grace period in seconds: 0, the password at once. macOS takes
+    // that without an answer too, but Settings' Lock Screen page crashes
+    // without one and stays blank. macOS passes over the keys that are missing.
+    static size_t encodeConfiguration(uint8_t *out, size_t capacity) {
+        const Entry entries[] = {{"gp", 0}};
+        return encode(entries, out, capacity);
+    }
+
+    // DER: a set of sequences, each a UTF-8 key and an integer.
+    template <size_t Count>
+    static size_t encode(const Entry (&entries)[Count], uint8_t *out, size_t capacity) {
         auto derInt = [](uint64_t v, uint8_t buf[9]) -> size_t {
             uint8_t raw[8];
             for (int i = 0; i < 8; ++i) raw[i] = static_cast<uint8_t>(v >> (56 - 8 * i));

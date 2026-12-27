@@ -4,25 +4,20 @@
 
 namespace a14 {
 
-// The light under the keys. Report 0x5a of the keyboard sets off and three levels (measured under Linux on this model:
-// brittosaji19/asus-zenbook-a14-linux, fixes/fnkeys). The laptop's controller takes a power from 0 to 255 for the same light (LightPower in
-// A14Heat.h), so the keyboard gets the nearest level first and the controller then the exact brightness. macOS sees it as the keyboard
-// light of a MacBook, a HID device of its own: corebrightnessd finds that by the usage of its first collection and by Apple's vendor ID, and
-// then sets the brightness, its slider, and the dimming when nobody types.
+// The light under the keys: off and three levels, set with report 0x5a of the keyboard (measured under Linux on this model:
+// brittosaji19/asus-zenbook-a14-linux, fixes/fnkeys). macOS sees it as the keyboard light of a MacBook, a HID device of its own: corebrightnessd finds that by the usage
+// of its first collection and by Apple's vendor ID, and then sets the level, its slider, and the dimming when nobody types.
 //
 // macOS calls set() and get() from its threads. The rest belongs to the thread that owns the keyboard's bus.
 class KeyLight {
     static constexpr uint32_t kValue = 0xffff, kOn = 1u << 16, kTold = 1u << 17;
-    static constexpr uint64_t kSettleUs = 100000, kAgainUs = 200000, kPowerUs = 40000;
+    static constexpr uint64_t kSettleUs = 100000, kAgainUs = 200000;
     static constexpr uint8_t kUnknown = 0xff, kTries = 5;
-    static constexpr uint16_t kNoPower = 0xffff;
     uint32_t state = 1;        // the brightness for when it is on, 1 to kMost; kOn; kTold once somebody has chosen
     uint32_t asleep = 0, sleptOff = 0;
     uint32_t fades[2] = {};    // milliseconds; this keyboard has no fades, so they are only given back
     uint32_t heard = 0;        // the state that tries counts for
-    uint64_t notBefore = 0, powerNotBefore = 0;
-    uint16_t powered = kNoPower;
-    bool used = false, mixed = false;      // the controller has a value of ours; and the keyboard was not sent its level since
+    uint64_t notBefore = 0;
     uint8_t shown = kUnknown, tries = 0;
     bool slept = false;
 
@@ -46,17 +41,6 @@ public:
     // Where F4 puts macOS's slider for a level: about a third, two thirds and the end.
     static uint32_t valueOf(uint8_t level) {
         return !level ? 0 : level == 1 ? 1 + 5 * kStep : level == 2 ? 1 + 10 * kStep : kMost;
-    }
-    // Off, and where F4 stops: the keyboard's own levels.
-    static bool isStop(uint32_t value) { return value == valueOf(levelOf(value)); }
-    // The controller's power for a brightness. The stops have what Windows gives it for its levels: 0, 85, 170 and 255.
-    static uint8_t powerOf(uint32_t value) {
-        const uint8_t level = levelOf(value);
-        if (isStop(value)) return uint8_t(85 * level);
-        uint8_t below = 0;
-        while (below < 2 && value > valueOf(uint8_t(below + 1))) ++below;
-        const uint32_t from = valueOf(below), to = valueOf(uint8_t(below + 1)), power = 85 * below + 85 * (value - from) / (to - from);
-        return uint8_t(power ? power : 1);
     }
     static constexpr uint32_t kLevelReport = 9, kSwitchReport = 6;
     // Apple's own map of such a light: report 1 is the brightness and its fade, report 3 on or off and its fade.
@@ -101,56 +85,31 @@ public:
     // The keyboard passes over a report 0x5a that is shorter than its map says (seen with a14-usb-44, which sent 15 bytes).
     static constexpr uint32_t kReport = 63;
 
-    // Brings the light to the wanted brightness. send(bytes, count) sends report 0x5a, filled up to kReport bytes, and says whether the
-    // keyboard took it.
-    // power(value) asks the controller for a power from 0 to 255. It comes after the level, which would replace it. Only the keyboard's levels
-    // are known to work (a14-usb-45), so they never depend on the controller: at a stop the keyboard is sent its level again, and the
-    // controller hears nothing unless it had a value in between before.
-    // Returns whether the keyboard was sent something. Call often.
-    template<class Send, class Power> bool tick(uint64_t us, Send send, Power power) {
+    // Brings the keyboard to the wanted level. send(bytes, count) sends report 0x5a, filled up to kReport bytes, and says whether the keyboard took it.
+    // Returns whether it sent something. Call often.
+    template<class Send> bool tick(uint64_t us, Send send) {
         const bool sleeping = load(asleep);
-        const uint32_t now = load(state);
-        // Before sleptOff can say that the light is off.
-        if (sleeping && used) { power(0); used = false; powered = kNoPower; }
-        const bool sentLevel = level(us, sleeping, now, send);
-        if (sentLevel && !sleeping) { powered = kNoPower; powerNotBefore = us + kPowerUs; }
-        const uint32_t value = now & kOn ? now & kValue : 0;
-        if (sleeping || !(now & kTold) || us < powerNotBefore) return sentLevel;
-        if (isStop(value)) {
-            if (used) power(powerOf(value));
-            used = false;
-            powered = kNoPower;
-        } else if (powered != powerOf(value)) {
-            power(uint8_t(powered = powerOf(value)));
-            used = mixed = true;
-        }
-        return sentLevel;
-    }
-    uint8_t showing() const { return shown; }
-
-private:
-    template<class Send> bool level(uint64_t us, bool sleeping, uint32_t now, Send send) {
-        if (slept && !sleeping) { shown = kUnknown; tries = 0; powerNotBefore = notBefore = us + kSettleUs; }
+        if (slept && !sleeping) { shown = kUnknown; tries = 0; notBefore = us + kSettleUs; }
         if (sleeping && !slept) { tries = 0; notBefore = 0; }
         slept = sleeping;
+        const uint32_t now = load(state);
         if (now != heard) { heard = now; tries = 0; }
-        const uint8_t next = sleeping || !(now & kOn) ? 0 : levelOf(now & kValue);
+        const uint8_t level = sleeping || !(now & kOn) ? 0 : levelOf(now & kValue);
         // Until somebody chooses, the light stays as the firmware left it.
-        const bool again = mixed && (!next || isStop(now & kValue));
-        if (!(now & kTold) || (shown == next && !again)) { if (sleeping) store(sleptOff, 1); return false; }
+        if (!(now & kTold) || shown == level) { if (sleeping) store(sleptOff, 1); return false; }
         if (tries >= kTries || us < notBefore) return false;
         // The greeting and the start before every level, as it is known to work: without the start the keyboard takes no level after its
         // power was off.
         static constexpr uint8_t greeting[] = {'A', 'S', 'U', 'S', ' ', 'T', 'e', 'c', 'h', '.', 'I', 'n', 'c', '.', 0};
         static constexpr uint8_t start[] = {0xd0, 0x8f, 0x01};
-        const uint8_t set[] = {0xba, 0xc5, 0xc4, next};
+        const uint8_t set[] = {0xba, 0xc5, 0xc4, level};
         if (send(greeting, uint32_t(sizeof greeting)) && send(start, uint32_t(sizeof start)) && send(set, uint32_t(sizeof set))) {
-            shown = next;
-            mixed = false;
+            shown = level;
             tries = 0;
         } else { ++tries; notBefore = us + kAgainUs; }
         return true;
     }
+    uint8_t showing() const { return shown; }
 };
 
 // F4 goes from level to level, and after the last one to off. macOS has only a brighter and a dimmer key for this light, with 16 steps, so

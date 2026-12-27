@@ -1,0 +1,85 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2338,12 +2338,16 @@
+  */
+ #define A14_LOW_BLOCK_SIZE  (64ULL << 20)
+ #define A14_LOW_BLOCK_ALIGN (8ULL << 20)
+-pmap_paddr_t a14_low_block_base, a14_hdmi_block_base;
+-uint64_t     a14_low_block_size, a14_hdmi_block_size;
+-
+-/* The same for the two pictures of a screen at the HDMI socket (package/a14-hdmi): 64 MiB hold two of 3840x2160. */
++#define A14_CAMERA_BLOCK_SIZE (16ULL << 20)
++pmap_paddr_t a14_low_block_base, a14_hdmi_block_base, a14_camera_block_base;
++uint64_t     a14_low_block_size, a14_hdmi_block_size, a14_camera_block_size;
++
++/*
++ * The same for the two pictures of a screen at the HDMI socket (package/a14-hdmi): 64 MiB hold two of 3840x2160, and for the camera's
++ * pictures (package/a14-camera), whose writer takes 32-bit addresses. The blocks are taken in this order, each after those before it.
++ */
+ static void
+-a14_low_block_take(const char *owner, uint32_t wanted, pmap_paddr_t *block, uint64_t *size)
++a14_low_block_take(const char *owner, uint32_t wanted, uint64_t bytes, pmap_paddr_t *block, uint64_t *size)
+ {
+ 	pmap_paddr_t base, end;
+ 
+@@ -2354,19 +2358,22 @@
+ 		if (a14_low_block_size != 0 && base <= a14_low_block_base && a14_low_block_base < end) {
+ 			base = a14_low_block_base + a14_low_block_size;
+ 		}
++		if (a14_hdmi_block_size != 0 && base <= a14_hdmi_block_base && a14_hdmi_block_base < end) {
++			base = a14_hdmi_block_base + a14_hdmi_block_size;
++		}
+ 		base = (base + A14_LOW_BLOCK_ALIGN - 1) & ~(A14_LOW_BLOCK_ALIGN - 1);
+-		if (base >= end || end - base < A14_LOW_BLOCK_SIZE || base + A14_LOW_BLOCK_SIZE > (4ULL << 30)) {
++		if (base >= end || end - base < bytes || base + bytes > (4ULL << 30)) {
+ 			continue;
+ 		}
+ 		/* What is taken of a block with a page of another owner goes to the VM with the rest of its run. */
+-		for (pa = base; pa < base + A14_LOW_BLOCK_SIZE; pa += PAGE_SIZE) {
++		for (pa = base; pa < base + bytes; pa += PAGE_SIZE) {
+ 			if (pmap_adopt_outside_page((ppnum_t)atop(pa)) != KERN_SUCCESS) {
+ 				break;
+ 			}
+ 		}
+-		if (pa == base + A14_LOW_BLOCK_SIZE) {
++		if (pa == base + bytes) {
+ 			*block = base;
+-			*size = A14_LOW_BLOCK_SIZE;
++			*size = bytes;
+ 			return;
+ 		}
+ 	}
+@@ -2379,14 +2386,16 @@
+ 	pmap_paddr_t base, end;
+ 	uint32_t adopted = 0, refused = 0;
+ 
+-	a14_low_block_take("wifi", 2, &a14_low_block_base, &a14_low_block_size);
+-	a14_low_block_take("a14-hdmi", 1, &a14_hdmi_block_base, &a14_hdmi_block_size);
++	a14_low_block_take("wifi", 2, A14_LOW_BLOCK_SIZE, &a14_low_block_base, &a14_low_block_size);
++	a14_low_block_take("a14-hdmi", 1, A14_LOW_BLOCK_SIZE, &a14_hdmi_block_base, &a14_hdmi_block_size);
++	a14_low_block_take("a14-camera", 1, A14_CAMERA_BLOCK_SIZE, &a14_camera_block_base, &a14_camera_block_size);
+ 	for (unsigned int i = 0; arm_vm_outside_range(i, &base, &end); i++) {
+ 		for (pmap_paddr_t pa = base; pa < end; pa += PAGE_SIZE) {
+ 			const ppnum_t pn = (ppnum_t)atop(pa);
+ 
+ 			if ((pa >= a14_low_block_base && pa < a14_low_block_base + a14_low_block_size) ||
+-			    (pa >= a14_hdmi_block_base && pa < a14_hdmi_block_base + a14_hdmi_block_size)) {
++			    (pa >= a14_hdmi_block_base && pa < a14_hdmi_block_base + a14_hdmi_block_size) ||
++			    (pa >= a14_camera_block_base && pa < a14_camera_block_base + a14_camera_block_size)) {
+ 				continue;
+ 			}
+ 
+@@ -2419,9 +2428,11 @@
+ 	machine_info.max_mem = max_mem_actual;
+ 	ml_outside_memory_pages = adopted;
+ 	ml_outside_memory_refused = refused;
+-	printf("memory outside the span: %u pages adopted, %u refused, %llu MB at 0x%llx kept for Wi-Fi, %llu MB at 0x%llx for HDMI\n", adopted, refused,
++	printf("memory outside the span: %u pages adopted, %u refused, %llu MB at 0x%llx kept for Wi-Fi, %llu MB at 0x%llx for HDMI, "
++	    "%llu MB at 0x%llx for the camera\n", adopted, refused,
+ 	    (unsigned long long)(a14_low_block_size >> 20), (unsigned long long)a14_low_block_base,
+-	    (unsigned long long)(a14_hdmi_block_size >> 20), (unsigned long long)a14_hdmi_block_base);
++	    (unsigned long long)(a14_hdmi_block_size >> 20), (unsigned long long)a14_hdmi_block_base,
++	    (unsigned long long)(a14_camera_block_size >> 20), (unsigned long long)a14_camera_block_base);
+ }
+ STARTUP(EARLY_BOOT, STARTUP_RANK_MIDDLE, ml_adopt_outside_memory);
+ 

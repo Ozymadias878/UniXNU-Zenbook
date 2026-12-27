@@ -44,6 +44,7 @@ extern void sheng_ethernet_probe(void);
 extern void a14_wifi_probe(void);
 extern void a14_bluetooth_probe(void);
 extern void a14_camera_probe(void);
+extern void a14_video_probe(void);
 extern void a14_input_probe(void);
 extern void a14_backlight_probe(void);
 extern void a14_sleep_probe(void);
@@ -238,6 +239,7 @@ void native_legacy_display_late_probe(void) {
     a14_wifi_probe();
     a14_bluetooth_probe();
     a14_camera_probe();
+    a14_video_probe();
 }
 
 bool native_legacy_gop_mapping_observed(IOService *, IOMemoryMap *map, uint32_t w, uint32_t h) {
@@ -279,7 +281,7 @@ bool a14_scaled_copy(uint8_t *out, uint64_t outStride, const uint8_t *in, uint64
     const size_t bytes = 2 * sizeof(uint64_t) * size_t(fit.width);
     auto *lines = static_cast<uint64_t *>(IOMallocData(bytes));
     if (!lines) return false;
-    fit.draw(out, outStride, in, inStride, 0, fit.height, lines);
+    fit.draw(out, outStride, in, inStride, 0, fit.height, lines, presenter.shift.x, presenter.shift.y);
     IOFreeData(lines, bytes);
     return true;
 }

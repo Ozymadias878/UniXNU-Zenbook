@@ -2,12 +2,12 @@
 // Puts WindowServer's pictures on the panel without holding WindowServer up. The display driver offers every picture here
 // (native_legacy_gpu_offer) and lets WindowServer go on with the next one at once (its early-retire). WindowServer hands a picture over
 // when its GPU work is queued, not when it is drawn, so the first of four threads waits for the GPU, and then for a moment when the copy
-// does not tear (A14Beam.h). Together they copy the rows from top to bottom to the panel's memory through a write-combined mapping, and
+// does not tear (A14Beam.h). A14Shift.h says by how many pixels the picture is moved to spare the panel. Together they copy the rows from top to bottom to the panel's memory through a write-combined mapping, and
 // stretch them when the picture is not the size of the panel. The driver's
 // own copy, which stays the fallback, does not wait for the GPU and kept WindowServer waiting for 10 ms at each picture on the A14.
 #pragma once
 #include "A14Beam.h"
-#include "A14Scale.h"
+#include "A14Shift.h"
 
 namespace {
 // What A14Beam.h needs of the hardware. Boot argument a14-beam: 0 off, 1 the display controller (the default), 2 a pretend one for the
@@ -111,6 +111,8 @@ struct YogaPresenter {
     bool failed;
     // For the log: pictures shown, time waited for the GPU, and pictures shown although the GPU was not done.
     uint32_t shown, gpuUs, gpuMostUs, unfinished;
+    a14::Shift shift;
+    uint32_t blanks, shiftMostUs;   // black screens before the last picture; the longest look at a picture
 
     static size_t lineBytes() { return 2 * sizeof(uint64_t) * size_t(panel.v_width); }
     static uint32_t microseconds(uint64_t ticks) {
@@ -136,6 +138,11 @@ struct YogaPresenter {
         }
         IOLog("Yoga FB: presenter threads=%u\n", started);
         if (started < kBands) { map->release(); return false; }
+        // Boot argument a14-shift: 0 off, 1 on (the default), 2 at every chance, for the display test.
+        unsigned mode = 1;
+        PE_parse_boot_argn("a14-shift", &mode, sizeof(mode));
+        if (mode == 2) shift.every = 0;
+        if (mode) shift.seen = static_cast<uint32_t *>(IOMallocData(sizeof(uint32_t) * a14::Shift::kSamples));
         failed = false;
         to = reinterpret_cast<uint8_t *>(map->getVirtualAddress());   // for the life of the kernel
         return true;
@@ -190,6 +197,24 @@ struct YogaPresenter {
         gpuUs += us;
         if (us > gpuMostUs) gpuMostUs = us;
     }
+    // Moves the picture in hand, if that is due and would not be seen. The other threads wait.
+    void move() {
+        const uint32_t black = native_legacy_swapstat[8];
+        const bool dark = black != blanks;
+        blanks = black;
+        const uint64_t since = mach_absolute_time(), planned = shift.next;
+        uint64_t now = 0;
+        absolutetime_to_nanoseconds(since, &now);
+        if (!shift.due(now)) { shift.known = false; return; }
+        const bool moved = shift.picture(now, dark, from, stride, fit, [](const uint8_t *row, uint32_t bytes) {
+            flush_dcache64((addr64_t)row, bytes, false);
+        });
+        const uint32_t us = microseconds(mach_absolute_time() - since);
+        if (us > shiftMostUs) shiftMostUs = us;
+        if (moved)
+            IOLog("A14 shift: %d,%d waited %llu s, dark=%u changed=%u of %u, a look takes up to %u us\n", shift.x, shift.y,
+                  planned ? (now - planned) / 1000000000 : 0ULL, unsigned(dark), shift.changed, a14::Shift::kSamples, shiftMostUs);
+    }
     // Copies rows until there are none left. The threads take turns, so that the picture grows from the top.
     void rows(unsigned index) {
         const uint32_t step = fit.whole() ? 16 : 32;
@@ -201,13 +226,21 @@ struct YogaPresenter {
         __asm__ volatile("dsb sy" ::: "memory");
     }
     void copy(unsigned index, uint32_t first, uint32_t last) {
+        const int32_t right = shift.x, down = shift.y;
         uint32_t begin, end;
-        fit.reads(first, last, begin, end);
+        fit.reads(a14::Shift::source(first, down, fit.height), a14::Shift::source(last - 1, down, fit.height) + 1, begin, end);
         // The GPU wrote the picture: drop what the caches hold of an older one.
         if (end > begin) flush_dcache64((addr64_t)(from + begin * stride), unsigned((end - begin) * stride), false);
         if (fit.whole()) {
-            for (uint32_t row = first; row < last; ++row) memcpy(to + uint64_t(row) * panel.v_rowBytes, from + row * stride, 4ULL * fit.width);
-        } else fit.draw(to, panel.v_rowBytes, from, stride, first, last, lines + index * lineBytes() / sizeof(uint64_t));
+            const uint32_t gap = right > 0 ? right : 0, skip = right < 0 ? -right : 0, width = fit.width - gap - skip;
+            for (uint32_t row = first; row < last; ++row) {
+                auto *out = reinterpret_cast<uint32_t *>(to + uint64_t(row) * panel.v_rowBytes);
+                auto *in = reinterpret_cast<const uint32_t *>(from + a14::Shift::source(row, down, fit.height) * stride);
+                memcpy(out + gap, in + skip, 4ULL * width);
+                for (uint32_t x = 0; x < gap; ++x) out[x] = in[0];
+                for (uint32_t x = fit.width - skip; x < fit.width; ++x) out[x] = in[fit.width - 1];
+            }
+        } else fit.draw(to, panel.v_rowBytes, from, stride, first, last, lines + index * lineBytes() / sizeof(uint64_t), right, down);
     }
     static void work(void *index, wait_result_t);
 };
@@ -223,6 +256,7 @@ void YogaPresenter::work(void *argument, wait_result_t) {
             while (!p.display || p.running) IOLockSleep(p.lock, &p.display, THREAD_UNINT);
             IOLockUnlock(p.lock);
             p.waitForGpu();
+            p.move();
             p.place = beam.wait();
             IOLockLock(p.lock);
             p.next = 0;

@@ -404,6 +404,14 @@ compile_cpp(cam_src / 'A14Camera.cpp', cam_out / 'A14Camera.o', ('-Oz',))
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](cam_out / 'A14Camera.o')
 extra_objects += [cam_out / 'A14Camera.o']
 extra_sources += sorted(p for p in cam_src.iterdir())
+# The video decoder: stage 1, the question to the secure firmware.
+video_src = device / 'package/a14-video'
+video_out = out / 'video'
+video_out.mkdir(parents=True, exist_ok=True)
+compile_cpp(video_src / 'A14Video.cpp', video_out / 'A14Video.o', ('-Oz',))
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](video_out / 'A14Video.o')
+extra_objects += [video_out / 'A14Video.o']
+extra_sources += sorted(p for p in video_src.iterdir())
 
 # The A14's keyboard and touchpad as IOHIDDevices of the original IOHIDFamily.
 hid_out = out / 'input'

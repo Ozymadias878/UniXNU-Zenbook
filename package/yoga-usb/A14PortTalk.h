@@ -6,8 +6,7 @@
 //   In a14-usb-41, without it, the charger was not seen.
 // - ucsi_glink.c, for the log: is something connected, and does it give power. The commands sent are "tell me about changes", "status of a
 //   port" and "I have read that".
-// Nothing here asks for a change of a port's power, role or mode. One port is reset, once, when a charger on it starts over again and again:
-// the second one, never the one with the drive that macOS runs from.
+// Nothing here asks for a change of a port's power, role or mode, and the ports are never reset.
 
 namespace a14 {
 
@@ -28,15 +27,18 @@ public:
     static constexpr uint32_t kOld = 48, kNew = 528;                    // the size of the UCSI memory before version 2 and since
     static constexpr uint32_t kMostBytes = 12 + kNew + 4;
     static constexpr uint32_t kPatienceMs = 2000, kGapMs = 100, kAgainMs = 30000, kRestMs = 3000, kLooks = 20;
-    static constexpr uint32_t kQuickMs = 4000, kQuickMostMs = 30000, kCalmMs = 5000, kQuickAgainMs = 300000;
-    // A charger that isn't accepted shows up anew about every 1040 ms (a14-usb-45). Counted in such rounds: the processor is kept awake, the
-    // charging log is read closely, and then the port is reset.
-    static constexpr uint32_t kChargerPort = 1, kLoopMs = 2500, kAwakeRounds = 12, kLogRound = 2, kResetRound = 14, kLogAgainRound = 15;
+    static constexpr uint32_t kQuickMs = 4000, kQuickMostMs = 75000, kCalmMs = 5000, kQuickAgainMs = 300000;
+    // A charger that isn't accepted shows up anew about every 1040 ms. In a14-usb-46 it sent its offer twice, 2.0 ms apart, and the processor's
+    // answer went out 1.2 to 1.3 ms after the first, so into the second, and was dropped. So the answer should come sooner or later. Four ways
+    // to get there take turns, eight rounds each, and the one that worked is kept: the processor writes no log of the charging, which takes a
+    // good part of that time; the same and it is kept awake; it writes all of the log; the same and it is asked for the log all the time.
+    static constexpr uint32_t kChargerPort = 1, kLoopMs = 2500, kWayRounds = 8, kWays = 4;
 
     PortStatus port[kPorts] = {};
     bool known[kPorts] = {}, missing[kPorts] = {};
     uint32_t version = 0, cci = 0, failed = 0, lost = 0, news = 0, rounds = 0, lines = 0;      // for the log
-    uint32_t loops = 0, resets = 0;                                     // times in a row that the charger's port was announced, and resets sent
+    uint32_t loops = 0, first = 0, took = 0;                            // announcements in a row of the charger's port, the way to start with,
+                                                                        // and the rounds that the last charger took
 
     A14_PORT_RARE void restart() {
         const uint32_t size = room;
@@ -48,14 +50,12 @@ public:
 
     // Whether to look at the link every few milliseconds instead of ten times a second. The processor waits for "done" while it talks to a
     // charger, which gives it some 30 ms for an answer. In a14-usb-44 a charger worked that came while the link was looked at every 3 ms, and
-    // never later. A port that doesn't settle within half a minute gets this again after five minutes.
+    // never later. A port that does not settle within 75 s gets this again after five minutes.
     A14_PORT_RARE bool quick(uint32_t now) {
         if (came) {
             came = false;
             loops = loops && now - loopAt < kLoopMs ? loops + 1 : 1;
             loopAt = now;
-            fresh = true;
-            if (loops == kResetRound && !resets) resetDue = true;
         }
         if (stirred) {
             stirred = false;
@@ -66,19 +66,20 @@ public:
         return quickNow && now - stirredAt < kQuickMs && now - quickAt < kQuickMostMs;
     }
 
-    // Whether to ring at the processor each time the link is looked at. Its log says that it goes to a lower power mode 125 ms after a port
-    // starts over, which is just before the charger's offer comes.
-    bool awake(uint32_t now) const { return loops && loops <= kAwakeRounds && now - loopAt < kLoopMs; }
+    uint32_t way() const { return (first + (loops ? (loops - 1) / kWayRounds : 0)) % kWays; }
+    static bool verbose(uint32_t way) { return way >= 2; }              // the processor writes its log
+    bool looping(uint32_t now) const { return loops && now - loopAt < kLoopMs; }
+    bool awake(uint32_t now) const { return way() == 1 && looping(now); }
+    bool load(uint32_t now) const { return way() == 3 && looping(now); }
 
-    // Whether the charging log should be read closely from now on. Says so once per round that asks for it.
-    A14_PORT_RARE bool closely() {
-        const bool now = fresh && (loops == kLogRound || loops == kLogAgainRound);
-        fresh = false;
-        return now;
+    // Power comes in, so the charger was accepted. True when this is new.
+    A14_PORT_RARE bool fed() {
+        if (!loops) return false;
+        first = way();
+        took = loops;
+        loops = 0;
+        return true;
     }
-
-    // Power comes in, so the charger was accepted.
-    void fed() { loops = 0; resetDue = false; }
 
     // The message to send now, as a number of bytes in out[kMostBytes / 4], or 0. now counts in ms.
     A14_PORT_RARE uint32_t next(uint32_t now, uint32_t *out) {
@@ -106,11 +107,6 @@ public:
             }
         }
         if (since && now - since < kGapMs) return 0;
-        if (step == kIdle && resetDue) {
-            resetDue = false;
-            ++resets;
-            step = kReset;
-        }
         if (step == kIdle) {
             // At least 3 s between two rounds.
             if (rounds && now - asked < (due ? kRestMs : kAgainMs)) return 0;
@@ -132,7 +128,6 @@ public:
         // Tell about: a command is done, the charger, the kind of power, its direction, connected.
         out[3 + 2] = step == kEnable ? 5 | 1u << 16 | 1u << 17 | 1u << 18 | 1u << 28 | 1u << 30 :
                      step == kStatus ? 0x12 | (at + 1) << 16 :
-                     step == kReset ? 3 | (kChargerPort + 1) << 16 | 1u << 23 :     // a hard reset of this port
                      4 | 1u << 17 | (cci & 0xfe ? 1u << 16 : 0);
         return 12 + room + 4;
     }
@@ -145,7 +140,7 @@ public:
             if (data[12] < kPorts) toldDone |= 1u << data[12];
             if (data[12] == kChargerPort) {
                 if (data[14]) came = true;
-                else fed();                                             // nothing is in the port
+                else loops = 0;                                           // nothing is in the port
             }
         }
         if (bytes >= 12 && word(data, 0) == kOther) stirred = true;     // comes with each change of the charger
@@ -205,9 +200,9 @@ public:
     }
 
 private:
-    enum Step : uint32_t { kFirst, kEnable, kStatus, kReset, kThanks, kIdle, kStopped };
+    enum Step : uint32_t { kFirst, kEnable, kStatus, kThanks, kIdle, kStopped };
     uint32_t step = kFirst, after = kIdle, waiting = 0, since = 0, asked = 0, looks = 0, room = 0, at = 0, listening = 0, toldDone = 0;
-    bool due = true, stirred = false, quickNow = false, came = false, fresh = false, resetDue = false;
+    bool due = true, stirred = false, quickNow = false, came = false;
     uint32_t stirredAt = 0, quickAt = 0, loopAt = 0;
 
     // A command that failed is left out; the next round starts anew.

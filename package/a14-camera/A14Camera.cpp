@@ -1,23 +1,31 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The laptop's colour camera, an OmniVision OV02C10 on the chip's own camera inputs (not USB). Stages 1 and 2a of 4: once after each start
+// The laptop's colour camera, an OmniVision OV02C10 on the chip's own camera inputs (not USB). Stages 1 and 2 of 4: once after each start
 // this gives the sensor power for a few seconds, with the white light next to the lens on, asks it over the control bus who it is, starts the
-// clocks and the power domain of the picture path and asks its parts what they are, and switches everything off again. The sensor is never
-// told to make pictures, the receiver's lanes stay off, and no picture data exists anywhere in these stages.
+// clocks and the power domain of the picture path and asks its parts what they are, lets the sensor send a few raw pictures into a buffer,
+// counts what arrived, wipes the buffer, and switches everything off again. Nothing reads the pictures and nothing keeps them.
 // The wiring is that of Linux x1-asus-zenbook-a14.dtsi in github.com/sppidy/linux (a14/jg-qcom-7.1-rc-6): control bus CCI 1, bus 1, address
 // 0x36; clock CAM_CC_MCLK4 on GPIO 100; reset GPIO 237, active low; supplies L3M (1.8 V) and L7B (2.8 V); light GPIO 110, active high.
 // A14CamPower.h is the only place that gives the sensor power, and it keeps the light on for as long as the sensor has any.
-// Never log picture data. These stages have none; later stages log sizes and counts only.
+// Never log picture data: sizes, counts and register values only.
 // A byte on the USB drive counts starts that did not survive this: after two, the next start leaves the camera alone.
 // Boot argument a14-camera: 0 off, 2 the emulator's test (plain memory in place of the registers).
+#include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
+#include <kern/task.h>
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
+#include <string.h>
 #include "../yoga-usb/A14Rpmh.h"
+#include "../yoga-usb/A14Smmu.h"
+#include "A14CamCapture.h"
 #include "A14CamClock.h"
+#include "A14CamCsid.h"
 #include "A14CamPhy.h"
 #include "A14CamPower.h"
+#include "A14CamSensor.h"
+#include "A14CamWriter.h"
 #include "A14Cci.h"
 
 extern "C" {
@@ -25,6 +33,9 @@ bool yoga_safe_mmio_rd32(const volatile uint32_t *, uint32_t *, uint64_t *);
 bool yoga_safe_mmio_wr32(volatile uint32_t *, uint32_t, uint64_t *);
 int a14_drive_mark(uint32_t at, int value);     // YogaUsbTransport.cpp
 void a14_camera_probe(void);
+// Low memory in one piece that the kernel keeps back for the camera at its start (patches/xnu); 0 where there is none.
+extern uint64_t a14_camera_block_base, a14_camera_block_size;
+vm_map_address_t phystokv(uint64_t pa);
 }
 
 // The kernel's __TEXT is nearly full, and this runs once.
@@ -38,8 +49,17 @@ constexpr unsigned kBus = 1, kAddress = 0x36;
 constexpr unsigned kLight = 110, kClockPin = 100, kReset = 237, kSda = 235, kScl = 236;
 constexpr uint16_t kIdRegister = 0x300a, kId = 0x5602;
 constexpr uint32_t kMarkAt = 29;        // in the header of a14-adsp.bin (A14Adsp.h)
-constexpr int kTry = 1;                 // the mark is kTry << 2 | starts that did not come back
+constexpr int kTry = 2;                 // the mark is kTry << 2 | starts that did not come back
 constexpr unsigned kStartAfterMs = 60000, kLightMs = 3000;
+constexpr uint32_t kSmmu = 0x15000000;
+constexpr uint16_t kStreams[] = {0x800, 0x820, 0x840, 0x860};      // the camera's names at the SMMU (Linux hamoa.dtsi, camss)
+// One picture: 10 bits a point, four points in five bytes, lines of a multiple of 16 bytes (Linux camss).
+constexpr uint32_t kStride = 2416, kLines = 1092, kPictureBytes = kStride * kLines;
+// The writer's address is watched over three pictures' room (A14CamCapture.h). One more picture could be written before a stray address is
+// seen, so the buffer has five.
+constexpr uint32_t kWatched = 3 * kPictureBytes, kBufferBytes = 5 * kPictureBytes;
+constexpr unsigned kPictures = 4, kMostMs = 1000;
+constexpr uint8_t kFill = 0x5a;
 
 struct Window {
     volatile uint32_t *base = nullptr;
@@ -70,6 +90,62 @@ struct Window {
 };
 
 using Clock = a14::CamClock<Window, Window>;
+struct Board;
+using Power = a14::CamPower<Board>;
+using Bus = a14::Cci<Window>;
+
+// Memory that the writer can reach: below 4 GB and in one piece. Its bytes are read only to be counted.
+struct Buffer {
+    IOBufferMemoryDescriptor *own = nullptr;       // only where the kernel kept nothing back
+    uint8_t *bytes = nullptr;
+    uint32_t at = 0;
+    // The processor's caches hold nothing of it afterwards, and the memory has what was written.
+    void settle() const {
+        for (uint32_t i = 0; i < kBufferBytes; i += 64) __asm__ volatile("dc civac, %0" :: "r"(bytes + i) : "memory");
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    A14_RARE bool open() {
+        if (a14_camera_block_size >= kBufferBytes && a14_camera_block_base + kBufferBytes <= 1ull << 32) {
+            at = uint32_t(a14_camera_block_base);
+            bytes = reinterpret_cast<uint8_t *>(phystokv(a14_camera_block_base));
+        } else {
+            own = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+                IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryMapperNone) | IOOptionBits(kIOMemoryPhysicallyContiguous), kBufferBytes,
+                0xfffff000ull);
+            if (!own) return false;
+            if (own->prepare() != kIOReturnSuccess) {
+                OSSafeReleaseNULL(own);
+                return false;
+            }
+            IOByteCount length = 0;
+            const uint64_t pa = own->getPhysicalSegment(0, &length, kIOMemoryMapperNone);
+            if (!pa || (pa & 0xfff) || length < kBufferBytes || pa + kBufferBytes > 1ull << 32) {
+                own->complete();
+                OSSafeReleaseNULL(own);
+                return false;
+            }
+            at = uint32_t(pa);
+            bytes = static_cast<uint8_t *>(own->getBytesNoCopy());
+        }
+        if (!bytes) return false;
+        memset(bytes, kFill, kBufferBytes);
+        settle();
+        return true;
+    }
+    // Nothing of a picture stays. safe: the writer has neither clock nor power any more; without that the memory is never given back.
+    A14_RARE void close(bool safe) {
+        if (!bytes) return;
+        settle();
+        memset(bytes, 0, kBufferBytes);
+        settle();
+        if (own && safe) {
+            own->complete();
+            own->release();
+        }
+        own = nullptr;
+        bytes = nullptr;
+    }
+};
 
 struct Camera {
     Window gcc, tlmm, cc, cci;
@@ -132,12 +208,48 @@ A14_RARE void logState(const char *when)
           cam.cc.read(Clock::AxiSource + 4), cam.cc.read(Clock::Cci1Source + 4), cam.cc.read(Clock::Mclk4Source + 4));
 }
 
-// Stage 2a: the picture path's hardware comes up and says what it is. No pictures: the sensor is not told to make any, and the receiver's
-// lanes stay off. Runs while the sensor has power, so with the light on. Answers whether every part answered.
-A14_RARE bool picturePath(const Clock &clock)
+// Stage 2b: a few raw pictures from the sensor into a buffer, and what arrived, in counts. The caller has the picture path on and takes it
+// off again; the sensor has power, so the light is on.
+A14_RARE void takePictures(Bus &bus, const Power &power, Window &phyIo, Window &csidIo, Window &wrapper, Window &ife, Buffer &buffer)
+{
+    // The writer reaches memory through the SMMU, which lets its streams through to the same addresses (A14Smmu.h).
+    Window smmu;
+    bool through = smmu.open(kSmmu, 0x100000);
+    int answers[4] = {-1, -1, -1, -1};
+    for (unsigned i = 0; through && i < 4; ++i) {
+        answers[i] = a14::smmuLetThrough(smmu, kStreams[i]);
+        through = answers[i] <= a14::kSmmuThere;
+    }
+    const bool room = through && buffer.open();
+    IOLog("A14 camera: memory: streams=%d/%d/%d/%d buffer=%u at %x, kept back %u MB\n", answers[0], answers[1], answers[2], answers[3],
+          unsigned(room), buffer.at, unsigned(a14_camera_block_size >> 20));
+    if (!room) return;
+    a14::CamSensor<Bus, Power> sensor{bus, power, kBus, kAddress};
+    a14::CamPhy<Window> phy{phyIo};
+    a14::CamCsid<Window, Window> csid{csidIo, wrapper};
+    a14::CamWriter<Window> writer{ife};
+    next("pictures from the sensor into memory");
+    const a14::CamShot shot = a14::camCapture(sensor, phy, csid, writer, ife, buffer.at, kWatched, kStride, kLines, Clock::kTimerHz, kPictures, kMostMs);
+    IOLog("A14 camera: pictures=%u in %u ms, addresses taken=%u, sensor error=%d settings=%u stopped=%u, decoder reset=%u packets=%u crc errors=%u\n",
+          shot.pictures, shot.ms, shot.updates, shot.sensorError, shot.settings, unsigned(shot.sensorStopped), unsigned(shot.decoderReset), shot.packets,
+          shot.crcErrors);
+    IOLog("A14 camera: events top=%08x lanes=%08x stream=%08x, writer took %x..%x strayed=%u faults=%x/%x/%x, bus events=%08x\n", shot.top, shot.rx,
+          shot.rdi, shot.firstAddress, shot.lastAddress, unsigned(shot.strayed), shot.faults[0], shot.faults[1], shot.faults[2], bus.lastStatus);
+    // Counts only.
+    buffer.settle();
+    const a14::CamCount picture = a14::camCount(buffer.bytes, kStride, kLines, kFill);
+    const a14::CamCount behind = a14::camCount(buffer.bytes + kPictureBytes, kStride, 4 * kLines, kFill);
+    IOLog("A14 camera: arrived: bytes=%u of %u lines=%u of %u values=%u, behind the picture bytes=%u\n", picture.changed, kPictureBytes, picture.lines,
+          kLines, picture.kinds, behind.changed);
+}
+
+// Stage 2: the picture path's hardware comes up and says what it is, and takes a few pictures. Runs while the sensor has power, so with
+// the light on. Answers whether every part answered.
+A14_RARE bool picturePath(const Clock &clock, Bus &bus, const Power &power)
 {
     Window phyIo, csid, wrapper, ife;
-    if (!phyIo.open(kPhy, 0x2000) || !csid.open(kCsid, 0x1000) || !wrapper.open(kCsidWrapper, 0x1000) || !ife.open(kIfe, 0x1000)) return false;
+    Buffer buffer;
+    if (!phyIo.open(kPhy, 0x2000) || !csid.open(kCsid, 0x1000) || !wrapper.open(kCsidWrapper, 0x1000) || !ife.open(kIfe, 0x4000)) return false;
     // The receiver's own supplies (Linux: vdda-0p9 and vdda-1p2 of csiphy4), which feed nothing else.
     next("the receiver's supplies");
     const bool supplied = cam.rails && cam.rails->rail("ldoc2", 880) && cam.rails->rail("ldoc1", 1200);
@@ -162,6 +274,7 @@ A14_RARE bool picturePath(const Clock &clock)
         const uint32_t versions[4] = {phy.version(), csid.read(0), wrapper.read(0), ife.read(0)};
         ready = versions[0] != ~0u && versions[1] != ~0u && versions[2] != ~0u && versions[3] != ~0u;
         IOLog("A14 camera: receiver=%08x decoder=%08x wrapper=%08x writer=%08x\n", versions[0], versions[1], versions[2], versions[3]);
+        if (ready) takePictures(bus, power, phyIo, csid, wrapper, ife, buffer);
     }
     next("the picture path, off");
     clock.pictureOff();
@@ -169,12 +282,15 @@ A14_RARE bool picturePath(const Clock &clock)
         (void)cam.rails->railOff("ldoc1");
         (void)cam.rails->railOff("ldoc2");
     }
+    // The writer's power domain says that it is down (bit 15); only then can nothing write into the buffer any more.
+    const uint32_t down = cam.cc.read(Clock::Ife0Domain + 4);
+    buffer.close(down != ~0u && (down & 1u << 15));
     IOLog("A14 camera: picture path ready=%u, off: pll0=%08x pll3=%08x domain=%08x/%08x axi source=%x\n", unsigned(ready), cam.cc.read(Clock::Pll0),
-          cam.cc.read(Clock::Pll3), cam.cc.read(Clock::Ife0Domain), cam.cc.read(Clock::Ife0Domain + 4), cam.cc.read(Clock::AxiSource + 4));
+          cam.cc.read(Clock::Pll3), cam.cc.read(Clock::Ife0Domain), down, cam.cc.read(Clock::AxiSource + 4));
     return ready;
 }
 
-// Stages 1 and 2a. Answers whether the sensor said who it is.
+// Stages 1 and 2. Answers whether the sensor said who it is.
 A14_RARE bool selfTest()
 {
     cam.gcc.plain = cam.tlmm.plain = cam.cc.plain = cam.cci.plain = cam.mode == 2;
@@ -189,9 +305,9 @@ A14_RARE bool selfTest()
           cam.tlmm.read(kReset * 0x1000), cam.tlmm.read(kReset * 0x1000 + 4), cam.gcc.read(Clock::GccCameraAhb), cam.gcc.read(Clock::GccCameraXo),
           unsigned(cam.rails != nullptr));
     const Clock clock{cam.gcc, cam.cc};
-    a14::Cci<Window> bus{cam.cci};
+    Bus bus{cam.cci};
     Board board;
-    a14::CamPower<Board> power{board};
+    Power power{board};
 
     // The power domain did not come up by itself (a14-usb-42: both of its "complete" flags stayed 0). Linux asks the power controller for
     // two voltages before it touches this clock controller: MXC, which nothing else here uses, and MMCX, which the display runs on. MMCX is
@@ -237,7 +353,7 @@ A14_RARE bool selfTest()
                 }
                 IOLog("A14 camera: sensor id=%02x%02x error=%d events=%08x answered=%u (an OV02C10 says 5602)\n", id[0], id[1], error,
                       bus.lastStatus, unsigned(answered));
-                if (answered) (void)picturePath(clock);
+                if (answered) (void)picturePath(clock, bus, power);
                 IOSleep(kLightMs);      // long enough to see the light
                 power.off();
             }

@@ -57,11 +57,15 @@ bool softwareDeviceKey(uint8_t key[32]) {
     return true;
 }
 
+// IOKit passes more than 4096 bytes as a descriptor of the caller's pages, which nobody has wired yet: readBytes and writeBytes panic
+// without prepare().
 size_t readStructInput(IOExternalMethodArguments *a, uint8_t *dst, size_t cap) {
-    if (a->structureInputDescriptor) {
-        const size_t n = static_cast<size_t>(a->structureInputDescriptor->getLength());
-        if (!n || n > cap) return 0;
-        return a->structureInputDescriptor->readBytes(0, dst, n) == n ? n : 0;
+    if (IOMemoryDescriptor *in = a->structureInputDescriptor) {
+        const size_t n = static_cast<size_t>(in->getLength());
+        if (!n || n > cap || in->prepare() != kIOReturnSuccess) return 0;
+        const bool whole = in->readBytes(0, dst, n) == n;
+        in->complete();
+        return whole ? n : 0;
     }
     if (!a->structureInput || !a->structureInputSize || a->structureInputSize > cap) return 0;
     memcpy(dst, a->structureInput, a->structureInputSize);
@@ -69,9 +73,12 @@ size_t readStructInput(IOExternalMethodArguments *a, uint8_t *dst, size_t cap) {
 }
 
 IOReturn writeStructOutput(IOExternalMethodArguments *a, const uint8_t *data, size_t n) {
-    if (a->structureOutputDescriptor) {
-        if (n > a->structureOutputDescriptor->getLength()) return kIOReturnNoSpace;
-        if (a->structureOutputDescriptor->writeBytes(0, data, n) != n) return kIOReturnError;
+    if (IOMemoryDescriptor *out = a->structureOutputDescriptor) {
+        if (n > out->getLength()) return kIOReturnNoSpace;
+        if (out->prepare() != kIOReturnSuccess) return kIOReturnVMError;
+        const bool whole = out->writeBytes(0, data, n) == n;
+        out->complete();
+        if (!whole) return kIOReturnError;
         a->structureOutputDescriptorSize = static_cast<uint32_t>(n);
         return kIOReturnSuccess;
     }
@@ -140,7 +147,8 @@ public:
             a->structureOutputSize = 0;
             rc = kIOReturnSuccess;
             break;
-        case YogaKeySession::DeviceState: {
+        case YogaKeySession::DeviceState:
+        case YogaKeySession::Configuration: {
             a->scalarOutputCount = 0;
             if (inCount == 1 && a->scalarInput &&
                 YogaKeySession::isPerUserHandle(inCount, a->scalarInput[0])) {
@@ -149,7 +157,8 @@ public:
                 break;
             }
             uint8_t der[192];
-            const size_t n = YogaKeySession::encodeDeviceState(der, sizeof(der));
+            const size_t n = decision == YogaKeySession::Configuration ? YogaKeySession::encodeConfiguration(der, sizeof(der))
+                                                                       : YogaKeySession::encodeDeviceState(der, sizeof(der));
             rc = n ? writeStructOutput(a, der, n) : kIOReturnNoSpace;
             break;
         }

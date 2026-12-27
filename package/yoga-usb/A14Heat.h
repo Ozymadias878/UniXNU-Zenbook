@@ -121,7 +121,7 @@ template <class Bus> struct FanController {
         const uint8_t select[3] = {kSelect, kSensors, reg};
         return bus.write(kAddress, select, sizeof select) && bus.writeRead(kAddress, &kValue, 1, &value, 1);
     }
-    // The only one of these registers that is ever written.
+    // The only register that is ever written.
     bool tell(uint8_t temperature) {
         const uint8_t select[3] = {kSelect, kSensors, kTold}, value[2] = {kValue, temperature};
         return bus.write(kAddress, select, sizeof select) && bus.write(kAddress, value, sizeof value);
@@ -134,41 +134,6 @@ template <class Bus> struct FanController {
         return true;
     }
     int boardTemperature() const { return board[0] < 120 ? board[0] : 0; }
-};
-
-// The power of the light under the keys, 0 to 255: the EC's command 2, 0x82, sent as the firmware's own ECCW does (ACPI, \_SB.I2C6). The
-// firmware uses only 0, 85, 170 and 255. sleep(ms) waits.
-template <class Bus> struct LightPower {
-    static constexpr uint8_t kAddress = 0x5b, kSelect = 0x10, kValue = 0x11, kCommands = 0xc4;
-    static constexpr uint8_t kCommand = 0x30, kWhat = 0x31, kArgument = 0x32, kSet = 0x02, kLight = 0x82;
-    static constexpr unsigned kLooks = 5, kLookMs = 5, kGiveUp = 6;
-    Bus &bus;
-    unsigned failures = 0;                  // in a row
-
-    bool select(uint8_t reg) {
-        const uint8_t bytes[3] = {kSelect, kCommands, reg};
-        return bus.write(kAddress, bytes, sizeof bytes);
-    }
-    bool write(uint8_t reg, uint8_t value) {
-        const uint8_t bytes[2] = {kValue, value};
-        return select(reg) && bus.write(kAddress, bytes, sizeof bytes);
-    }
-    // The EC sets the command back to 0 when it has done it.
-    template <class Sleep> bool idle(Sleep sleep) {
-        for (unsigned i = 0; i < kLooks; ++i) {
-            uint8_t busy = 1;
-            if (!select(kCommand) || !bus.writeRead(kAddress, &kValue, 1, &busy, 1)) return false;
-            if (!busy) return true;
-            sleep(kLookMs);
-        }
-        return false;
-    }
-    template <class Sleep> bool set(uint8_t power, Sleep sleep) {
-        const bool good = idle(sleep) && write(kWhat, kLight) && write(kArgument, power) && write(kCommand, kSet) && idle(sleep);
-        failures = good ? 0 : failures + 1;
-        return good;
-    }
-    bool refused() const { return failures >= kGiveUp; }
 };
 
 // Whether the fan does what it should. It is known to while the EC answers, keeps what it is told, and turns the fan when it is hot.

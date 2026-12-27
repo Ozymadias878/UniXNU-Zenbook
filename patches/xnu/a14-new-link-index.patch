@@ -1,0 +1,118 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8622,6 +8622,107 @@
+ 	return false;
+ }
+ #endif
++#if XNU_TARGET_OS_OSX
++#include <sys/dirent.h>
++/* Folders below `folder` whose names fit, for a14_new_link_index. Returns an errno. */
++#define A14_FOLDERS 256
++#define A14_FOLDER_NAME 40
++static int
++a14_folders(const char *folder, char (*names)[A14_FOLDER_NAME], unsigned *count, vfs_context_t ctx)
++{
++	const size_t bytes = 4096;
++	vnode_t vp = NULLVP;
++	int eof = 0, entries = 0;
++	*count = 0;
++	int error = vnode_open(folder, FREAD | O_DIRECTORY | O_NOFOLLOW, 0, 0, &vp, ctx);
++	if (error) return error;
++	uint8_t *buffer = kalloc_data(bytes, Z_WAITOK | Z_ZERO);
++	uio_t uio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
++	if (!buffer || !uio) error = ENOMEM;
++	while (!error && !eof) {
++		uio_reset(uio, uio_offset(uio), UIO_SYSSPACE, UIO_READ);
++		uio_addiov(uio, CAST_USER_ADDR_T(buffer), bytes);
++		error = VNOP_READDIR(vp, uio, 0, &eof, &entries, ctx);
++		const size_t filled = bytes - (size_t)uio_resid(uio);
++		if (error || !filled) break;
++		for (size_t at = 0; at + offsetof(struct dirent, d_name) < filled;) {
++			const struct dirent *entry = (const struct dirent *)(void *)(buffer + at);
++			if (entry->d_reclen <= offsetof(struct dirent, d_name) || entry->d_reclen > filled - at) {
++				error = EIO;
++				break;
++			}
++			if (entry->d_ino && entry->d_type == DT_DIR && entry->d_name[0] != '.' && entry->d_namlen < A14_FOLDER_NAME &&
++			    entry->d_namlen < entry->d_reclen - offsetof(struct dirent, d_name) && *count < A14_FOLDERS) {
++				memcpy(names[*count], entry->d_name, entry->d_namlen);
++				names[(*count)++][entry->d_namlen] = 0;
++			}
++			at += entry->d_reclen;
++		}
++	}
++	if (uio) uio_free(uio);
++	if (buffer) kfree_data(buffer, bytes);
++	vnode_close(vp, FREAD, ctx);
++	return error;
++}
++static int
++a14_empty_file(const char *path, vfs_context_t ctx)
++{
++	vnode_t vp = NULLVP;
++	int error = vnode_open(path, FWRITE | O_NOFOLLOW, 0, 0, &vp, ctx);
++	if (error) return error;
++	if (!vnode_isreg(vp)) {
++		error = EINVAL;
++	} else {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_data_size, 0);
++		error = vnode_setattr(vp, &va, ctx);
++	}
++	if (!error) error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++	int close_error = vnode_close(vp, FWRITE, ctx);
++	return error ? error : close_error;
++}
++/* Once: macOS's index of what apps offer to Control Center, Shortcuts and Siri (App Intents) starts empty. An early version could
++ * save a file half old and half new, and left this database damaged: linkd, which runs every Control Center button, crashed at each start,
++ * and Control Center hung with it. SQLite takes an empty file as a new database, and linkd fills it again from the apps. Only
++ * the kernel can do this: macOS keeps every other program out of the folder. The write-ahead log goes first, so that a power cut cannot
++ * leave old pages for the new file. */
++static void
++a14_new_link_index(void)
++{
++	static const char marker[] = "/private/var/db/.a14-link-index-new";
++	static const char *const parts[] = {"-wal", "-shm", ""};
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	if (!vnode_lookup(marker, VNODE_LOOKUP_NOFOLLOW, &vp, ctx)) {
++		vnode_put(vp);
++		return;
++	}
++	const size_t bytes = A14_FOLDERS * A14_FOLDER_NAME;
++	char (*users)[A14_FOLDER_NAME] = kalloc_data(bytes, Z_WAITOK | Z_ZERO);
++	char (*boxes)[A14_FOLDER_NAME] = kalloc_data(bytes, Z_WAITOK | Z_ZERO);
++	unsigned user_count = 0, box_count = 0, emptied = 0;
++	char path[192];
++	int error = users && boxes ? a14_folders("/Users", users, &user_count, ctx) : ENOMEM;
++	for (unsigned u = 0; u < user_count && !error; ++u) {
++		snprintf(path, sizeof(path), "/Users/%s/Library/Daemon Containers", users[u]);
++		error = a14_folders(path, boxes, &box_count, ctx);
++		if (error == ENOENT) error = 0;
++		for (unsigned b = 0; b < box_count && !error; ++b) {
++			for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]) && !error; ++i) {
++				snprintf(path, sizeof(path), "/Users/%s/Library/Daemon Containers/%s/Data/index/appintents.sqlite3%s", users[u], boxes[b], parts[i]);
++				error = a14_empty_file(path, ctx);
++				if (!error) emptied++;
++				if (error == ENOENT) error = 0;
++			}
++		}
++	}
++	if (users) kfree_data(users, bytes);
++	if (boxes) kfree_data(boxes, bytes);
++	if (!error) error = native_gpu_addon_write(marker, (const uint8_t *)"1\n", 2, 0644, ctx);
++	printf("owner Data: App Intents index new, %u files emptied, status %d\n", emptied, error);
++}
++#endif
+ static void
+ native_gpu_addon_install(proc_t p, user_addr_t scratch)
+ {
+@@ -9673,6 +9774,7 @@
+ 		return;
+ 	}
+ 	native_gpu_addon_install(p, scratch);
++	a14_new_link_index();
+ 	/* The plugin is a file of the Data volume's /Library/GPUBundles (GPUBundles/ files of the addon), not a union view. */
+ 	vnode_t probe = NULLVP;
+ 	native_gpu_addon_stage = 1;

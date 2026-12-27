@@ -65,14 +65,19 @@ struct Fit {
 
     // Each colour of a pixel in 21 bits of its own, so that one multiplication weighs all three.
     static uint64_t spread(uint32_t p) { return (p & 0xff) | uint64_t(p & 0xff00) << 13 | uint64_t(p & 0xff0000) << 26; }
-    // Draws panel rows first to last. Pixels have 8 bits a colour, blue lowest. `scratch` has room for 2 * width values.
-    void draw(uint8_t *out, uint64_t outStride, const uint8_t *in, uint64_t inStride, uint32_t first, uint32_t last, uint64_t *scratch) const {
+    // Draws panel rows first to last. Pixels have 8 bits a colour, blue lowest. `scratch` has room for 2 * width values. All of it can be
+    // moved by a few pixels to the right and down (A14Shift.h); the outermost pixels then fill the gap at the edge.
+    void draw(uint8_t *out, uint64_t outStride, const uint8_t *in, uint64_t inStride, uint32_t first, uint32_t last, uint64_t *scratch,
+              int32_t right = 0, int32_t down = 0) const {
         constexpr uint32_t kBlack = 0xff000000;
         constexpr uint64_t kHalf = 512 | 512ULL << 21 | 512ULL << 42;
         uint64_t *lines[2] = {scratch, scratch + width};
         uint32_t held[2] = {~0u, ~0u};
-        for (uint32_t row = first; row < last; ++row) {
-            uint32_t *pixels = reinterpret_cast<uint32_t *>(out + row * outStride);
+        const auto within = [](int64_t v, uint32_t most) { return v < 0 ? 0 : v > most ? most : uint32_t(v); };
+        const uint32_t begin = within(int64_t(to.x) + right, width), end = within(int64_t(to.x) + to.width + right, width);
+        for (uint32_t line = first; line < last; ++line) {
+            uint32_t *pixels = reinterpret_cast<uint32_t *>(out + line * outStride);
+            const uint32_t row = within(int64_t(line) - down, height - 1);
             if (row < to.y || row >= to.y + to.height) {
                 for (uint32_t x = 0; x < width; ++x) pixels[x] = kBlack;
                 continue;
@@ -99,12 +104,17 @@ struct Fit {
                     lines[i][x] = a * 32 + (b - a) * (p >> 27 & 31);
                 }
             }
-            for (uint32_t x = 0; x < to.x; ++x) pixels[x] = kBlack;
-            for (uint32_t x = 0; x < to.width; ++x) {
-                const uint64_t a = lines[0][x], b = lines[1][x], sum = a * 32 + (b - a) * y.part + kHalf;
-                pixels[to.x + x] = kBlack | uint32_t(sum >> 10 & 0xff) | uint32_t(sum >> 23 & 0xff00) | uint32_t(sum >> 36 & 0xff0000);
-            }
-            for (uint32_t x = to.x + to.width; x < width; ++x) pixels[x] = kBlack;
+            const uint64_t *above = lines[0], *below = lines[1];
+            const auto pixel = [above, below, part = y.part](uint32_t x) {
+                const uint64_t a = above[x], b = below[x], sum = a * 32 + (b - a) * part + kHalf;
+                return kBlack | uint32_t(sum >> 10 & 0xff) | uint32_t(sum >> 23 & 0xff00) | uint32_t(sum >> 36 & 0xff0000);
+            };
+            const uint32_t before = to.x ? kBlack : pixel(0), after = to.x + to.width < width ? kBlack : pixel(to.width - 1);
+            for (uint32_t x = 0; x < begin; ++x) pixels[x] = before;
+            uint32_t *const middle = pixels + begin;
+            const uint32_t skipped = uint32_t(int64_t(begin) - right - to.x);
+            for (uint32_t x = 0; x < end - begin; ++x) middle[x] = pixel(skipped + x);
+            for (uint32_t x = end; x < width; ++x) pixels[x] = after;
         }
     }
 };

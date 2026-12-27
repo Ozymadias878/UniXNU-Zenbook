@@ -420,6 +420,8 @@ int main() {
     assert(session.request(7,1,1,true,true,false) == K::LockState);
     assert(session.request(17,1,0,true,false,true) == K::DeviceState);
     assert(session.request(35,1,0,true,false,true) == K::DeviceState);
+    assert(session.request(31,1,0,true,false,true) == K::Configuration);
+    assert(session.request(31,0,0,false,false,true) == K::Invalid);
     assert(session.request(40,2,1,true,true,false) == K::Generation);
     assert(session.request(10,2,1,true,true,true) == K::Wrap);
     assert(session.request(11,2,0,true,false,true) == K::Unwrap);
@@ -436,6 +438,10 @@ int main() {
     const size_t derLen = K::encodeDeviceState(der, sizeof(der));
     assert(derLen > 20 && derLen < sizeof(der) && der[0] == 0x31);
     assert(K::encodeDeviceState(der, 8) == 0);
+    // aks_get_configuration's form: {("gp", 0)}.
+    const uint8_t configuration[] = {0x31,9, 0x30,7, 0x0c,2,'g','p', 0x02,1,0};
+    assert(K::encodeConfiguration(der, sizeof(der)) == sizeof(configuration) && !memcmp(der, configuration, sizeof(configuration)));
+    assert(K::encodeConfiguration(der, 10) == 0);
     const uint8_t id[] = "YOGA-TEST-UUID-0001";
     uint8_t devKey[32] = {}, uuid1[16] = {}, uuid2[16] = {};
     K::deriveDeviceKey(id, sizeof(id) - 1, devKey);

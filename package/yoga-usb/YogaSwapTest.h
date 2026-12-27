@@ -148,6 +148,39 @@ OSObject *yoga_test_surface(IOService *root, uint32_t w, uint32_t h, bool plain)
     return surface;
 }
 
+// The key store's answer to loginwindow about the password delay (selector 31), as IOKit passes it when the caller's room is more than 4096
+// bytes: a descriptor of pages that nobody has wired. a14-usb-47 wrote to it as it was, and that panics.
+void yoga_key_test() {
+    constexpr uint32_t room = 16384;
+    OSDictionary *match = IOService::serviceMatching("AppleKeyStore");
+    IOService *store = match ? IOService::waitForMatchingService(match, 1000000000ULL) : nullptr;
+    if (match) match->release();
+    IOUserClient *client = nullptr;
+    auto *bytes = static_cast<uint8_t *>(IOMallocZeroData(room));
+    auto *out = bytes ? IOMemoryDescriptor::withAddressRange(mach_vm_address_t(bytes), room, kIODirectionIn, kernel_task) : nullptr;
+    IOReturn hello = kIOReturnNotFound, rc = kIOReturnNotFound;
+    if (store && out && store->newUserClient(kernel_task, kernel_task, 0, nullptr, &client) == kIOReturnSuccess && client) {
+        IOExternalMethodArguments first = {}, ask = {};
+        hello = client->externalMethod(0, &first, nullptr, nullptr, nullptr);
+        const uint64_t keys = 0;        // the system's
+        ask.selector = 31;
+        ask.scalarInput = &keys;
+        ask.scalarInputCount = 1;
+        ask.structureOutputDescriptor = out;
+        ask.structureOutputDescriptorSize = room;
+        rc = client->externalMethod(31, &ask, nullptr, nullptr, nullptr);
+        // One pair in a set: "gp" and 0.
+        static const uint8_t right[] = {0x31, 9, 0x30, 7, 0x0c, 2, 'g', 'p', 2, 1, 0};
+        if (ask.structureOutputDescriptorSize != sizeof(right) || memcmp(bytes, right, sizeof(right))) rc = kIOReturnBadMedia;
+        client->clientClose();
+    }
+    IOLog("Yoga key test: store=%u hello=%x answer=%x %s\n", unsigned(store != nullptr), unsigned(hello), unsigned(rc), rc ? "FAIL" : "PASS");
+    OSSafeReleaseNULL(client);
+    OSSafeReleaseNULL(out);
+    if (bytes) IOFreeData(bytes, room);
+    OSSafeReleaseNULL(store);
+}
+
 struct YogaColor { uint32_t r, g, b; };
 
 // The test picture, 10 bits a colour, of which the upper 8 are drawn: eight bars, moved by `step` bars, over a ramp that runs
@@ -177,18 +210,21 @@ bool yoga_test_paint(OSObject *surface, uint32_t w, uint32_t h, unsigned step) {
 bool yoga_test_near(uint32_t is, uint32_t want) { return is <= want + 2 && want <= is + 2; }
 
 // How many pixels of the panel are not what the picture asks for. The panel takes 8 bits a colour, blue in the lowest byte.
-// A stretched picture, which fills `to`, is the same picture but for the pixels that mix two bars; those are left out.
+// The picture may be moved by a few pixels (A14Shift.h). A stretched picture, which fills `to`, is the same picture but for the pixels that mix two bars; those are left out.
 uint32_t yoga_test_wrong(uint32_t w, uint32_t h, unsigned step, const a14::Rect *to = nullptr) {
     IODeviceMemory *memory = IODeviceMemory::withRange(panel.v_baseAddr, uint64_t(panel.v_rowBytes) * h);
     IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapWriteCombineCache) : nullptr;
     if (memory) memory->release();
     if (!map) return ~0u;
     uint32_t wrong = 0;
-    for (uint32_t y = 0; y < h; ++y) {
-        const auto *row = reinterpret_cast<const volatile uint8_t *>(map->getVirtualAddress()) + uint64_t(panel.v_rowBytes) * y;
-        for (uint32_t x = 0; x < w; ++x) {
+    for (uint32_t line = 0; line < h; ++line) {
+        const auto *pixels = reinterpret_cast<const volatile uint8_t *>(map->getVirtualAddress()) + uint64_t(panel.v_rowBytes) * line;
+        const uint32_t y = a14::Shift::source(line, presenter.shift.y, h);
+        for (uint32_t column = 0; column < w; ++column) {
+            const auto *p = pixels + 4 * column;
+            const uint32_t x = a14::Shift::source(column, presenter.shift.x, w);
             if (to) {
-                const uint8_t is[3] = {row[4 * x + 2], row[4 * x + 1], row[4 * x]};
+                const uint8_t is[3] = {p[2], p[1], p[0]};
                 if (x < to->x || y < to->y || x >= to->x + to->width || y >= to->y + to->height) { wrong += is[0] || is[1] || is[2]; continue; }
                 const uint32_t px = x - to->x, py = y - to->y;
                 if (px < 4 || py < 4 || px + 4 >= to->width || py + 4 >= to->height) continue;
@@ -201,7 +237,7 @@ uint32_t yoga_test_wrong(uint32_t w, uint32_t h, unsigned step, const a14::Rect 
                 continue;
             }
             const YogaColor c = yoga_test_color(x, y, w, h, step);
-            wrong += row[4 * x] != c.b / 4 || row[4 * x + 1] != c.g / 4 || row[4 * x + 2] != c.r / 4;
+            wrong += p[0] != c.b / 4 || p[1] != c.g / 4 || p[2] != c.r / 4;
         }
     }
     map->release();
@@ -243,6 +279,7 @@ bool yoga_test_present(IOUserClient2022 *client, YogaSwapRecord *record, OSObjec
 
 void yoga_swap_test(void *, wait_result_t) {
     IOSleep(4000);
+    yoga_key_test();
     yoga_display_report();
     IOUserClient *any = nullptr;
     IOReturn rc = started->newUserClient(kernel_task, kernel_task, 0, &any);
@@ -284,6 +321,7 @@ void yoga_swap_test(void *, wait_result_t) {
         failures += !painted || !shown || wrong;
         IOLog("Yoga swap test: %u painted=%u shown=%u wrong pixels=%u of %u\n", i, painted, shown, wrong, w * h);
     }
+    IOLog("Yoga swap test: moved %u times, now by %d,%d\n", presenter.shift.moves, presenter.shift.x, presenter.shift.y);
     IOLog("Yoga swap test: pictures %s\n", failures || sample(presenter.shown) != pictures ? "FAIL" : "PASS");
     yoga_display_report();
     // The helpers that read the display before WindowServer open and close it the same way.
