@@ -24,7 +24,7 @@ Other Zenbook A14 models have a different SoC, touchpad or Wi-Fi chip and are no
 
 ## Status
 
-Results of the images `a14-usb-38` to `a14-usb-42` from 2026-12-26 and 2026-12-27:
+Results of the images `a14-usb-38` to `a14-usb-43` from 2026-12-26 and 2026-12-27:
 
 | Function | State |
 | --- | --- |
@@ -34,15 +34,15 @@ Results of the images `a14-usb-38` to `a14-usb-42` from 2026-12-26 and 2026-12-2
 | Speakers, headphones, built-in microphones | Works |
 | Files and settings after a restart | Works |
 | Sleep from the menu and by the lid, Shut Down | Works |
-| USB-A | A wireless mouse works. Other devices are not tested |
-| Second USB-C port | No device has worked. Not tested since the change that corrected USB-A |
+| USB-A | A wireless mouse works, also after a sleep. Other devices are not tested |
+| Second USB-C port | A mouse behind a hub works, at USB 2 speed |
 | HDMI | Works with a 2560x1440 screen at 60 Hz. Smaller sizes are offered but not tested. No sound |
 | Internal NVMe, read-only | Disk Utility lists the drive. Reading files is not tested |
 | Bluetooth | Finds devices. A keyboard did not connect. Sound is not tested |
 | Battery level | Works |
-| Charging | The laptop did not charge in macOS (a14-usb-41). A possible fix is in the source. Not run on the laptop |
+| Charging | Does not work in macOS |
 | Fan control by the measured temperature | Works |
-| Camera | Does not work. Stage 1 of 4 is in the source and stops at the power domain |
+| Camera | No pictures yet. Stage 1 of 4 works: the sensor answers and its light turns on |
 | Hardware video decoding | Not implemented |
 | Touch ID and other functions of the Secure Enclave | Not available |
 
