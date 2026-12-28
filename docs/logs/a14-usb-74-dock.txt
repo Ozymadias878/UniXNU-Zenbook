@@ -1,0 +1,70 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Everything else in the log is left out, because a
+full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-74, manifest.json SHA-256 starts with 6ce266914de3, macOS 27.3 (26C5035r)
+Source:    commit 792818c7ef5a950fe0ed9e29ff5f9dbb788c8202. It differs from the image in the camera's blend
+           with the picture before, which is off, and in comments.
+Run:       2026-12-28, 6 minutes, an Anker A8346 dock plugged into the second USB-C port three times, both ways up, restarted
+           from macOS, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[315603us] memory outside the span: 302848 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi, 64 MB at 0x95800000 for HDMI, 16 MB at 0x99800000 for the camera
+[348799us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[11013009us] BSD root: disk8s1, major 1, minor 15
+[11061280us] A14 HDMI: mark=0 go=1 screen=1
+[11621918us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[108426382us] A14 HDMI: the USB-C port's part is on, port=104 how=1 step=0 times=0
+[110052806us] A14 HDMI: the dock, stage=0 look=1 answered=f roused=1 busy=0
+[110052811us] A14 HDMI: ask=0 chip=12 14 c2 01 sinks=1 screen=256 bytes <screen> sound=1 modes=4 errors=0 status=8 reads=2 refusals=0 refused=0 after=0
+[110053426us] A14 HDMI: chip's socket=0b 78 02 11
+[110053433us] A14 HDMI: most kHz lanes=342857 chip=300000 screen=600000 display=325000
+[110053435us] A14 HDMI: the screen has 2560x1440@144 clock=580080 fits=0 refused=0
+[110053437us] A14 HDMI: the screen has 2560x1440@60 clock=241500 fits=1 refused=0
+[110053439us] A14 HDMI: the screen has 2560x1440@120 clock=497750 fits=0 refused=0
+[110053441us] A14 HDMI: the screen has 1920x1080@144 clock=346500 fits=0 refused=0
+[110053442us] A14 HDMI: the screen has 1920x1080@60 clock=148500 fits=1 refused=0
+[110053444us] A14 HDMI: the screen has 1920x1080@120 clock=297000 fits=1 refused=0
+[110053446us] A14 HDMI: the screen has 3840x2160@60 clock=594000 fits=0 refused=0
+[110053447us] A14 HDMI: the screen has 1280x720@60 clock=74250 fits=1 refused=0
+[110074539us] A14 HDMI: link=0 rate=540000 lanes=2 order=e4 pll=1010101 a3a3a3a3 phy=7070707 errors=0 status=8 refused=0 after=0
+[110180426us] A14 HDMI: told macOS connected=1 modes=4 2560x1440@60
+[131757777us] A14 HDMI: pictures=56 copy=3278/8238 us gpu=0 missed=0 losses=0 underruns=0 frames=1298
+[156326698us] A14 HDMI: told macOS connected=0 modes=4 2560x1440@60
+[169185863us] A14 HDMI: the USB-C port's part is on, port=304 how=1 step=0 times=1
+[170800875us] A14 HDMI: the dock, stage=0 look=1 answered=f roused=1 busy=0
+[170800892us] A14 HDMI: ask=0 chip=12 14 c2 01 sinks=1 screen=256 bytes <screen> sound=1 modes=4 errors=0 status=8 reads=2 refusals=0 refused=0 after=0
+[170801497us] A14 HDMI: chip's socket=0b 78 02 11
+[170801512us] A14 HDMI: most kHz lanes=342857 chip=300000 screen=600000 display=325000
+[170801519us] A14 HDMI: the screen has 2560x1440@144 clock=580080 fits=0 refused=0
+[170801526us] A14 HDMI: the screen has 2560x1440@60 clock=241500 fits=1 refused=0
+[170801532us] A14 HDMI: the screen has 2560x1440@120 clock=497750 fits=0 refused=0
+[170801538us] A14 HDMI: the screen has 1920x1080@144 clock=346500 fits=0 refused=0
+[170801544us] A14 HDMI: the screen has 1920x1080@60 clock=148500 fits=1 refused=0
+[170801550us] A14 HDMI: the screen has 1920x1080@120 clock=297000 fits=1 refused=0
+[170801555us] A14 HDMI: the screen has 3840x2160@60 clock=594000 fits=0 refused=0
+[170801562us] A14 HDMI: the screen has 1280x720@60 clock=74250 fits=1 refused=0
+[170829141us] A14 HDMI: link=0 rate=540000 lanes=2 order=e4 pll=1010101 a3a3a3a3 phy=7070707 errors=0 status=8 refused=0 after=0
+[170935864us] A14 HDMI: told macOS connected=1 modes=4 2560x1440@60
+[192266920us] A14 HDMI: pictures=108 copy=3318/10022 us gpu=0 missed=0 losses=0 underruns=0 frames=1283
+[252466576us] A14 HDMI: pictures=1286 copy=3211/10420 us gpu=0 missed=0 losses=0 underruns=0 frames=4887
+[310384030us] A14 HDMI: told macOS connected=0 modes=4 2560x1440@60
+[319984592us] A14 HDMI: the USB-C port's part is on, port=584 how=1 step=0 times=2
+[321348549us] A14 HDMI: the dock, stage=0 look=1 answered=f roused=1 busy=0
+[321348567us] A14 HDMI: ask=0 chip=12 14 c2 01 sinks=1 screen=256 bytes <screen> sound=1 modes=4 errors=0 status=8 reads=2 refusals=0 refused=0 after=0
+[321349199us] A14 HDMI: chip's socket=0b 78 02 11
+[321349213us] A14 HDMI: most kHz lanes=342857 chip=300000 screen=600000 display=325000
+[321349221us] A14 HDMI: the screen has 2560x1440@144 clock=580080 fits=0 refused=0
+[321349228us] A14 HDMI: the screen has 2560x1440@60 clock=241500 fits=1 refused=0
+[321349234us] A14 HDMI: the screen has 2560x1440@120 clock=497750 fits=0 refused=0
+[321349240us] A14 HDMI: the screen has 1920x1080@144 clock=346500 fits=0 refused=0
+[321349246us] A14 HDMI: the screen has 1920x1080@60 clock=148500 fits=1 refused=0
+[321349252us] A14 HDMI: the screen has 1920x1080@120 clock=297000 fits=1 refused=0
+[321349258us] A14 HDMI: the screen has 3840x2160@60 clock=594000 fits=0 refused=0
+[321349264us] A14 HDMI: the screen has 1280x720@60 clock=74250 fits=1 refused=0
+[321376884us] A14 HDMI: link=0 rate=540000 lanes=2 order=e4 pll=1010101 a3a3a3a3 phy=7070707 errors=0 status=8 refused=0 after=0
+[321483673us] A14 HDMI: told macOS connected=1 modes=4 2560x1440@60
+[373178457us] A14 HDMI: pictures=3949 copy=3182/10867 us gpu=0 missed=0 losses=0 underruns=0 frames=3101
+[379222233us] Yoga power: restart

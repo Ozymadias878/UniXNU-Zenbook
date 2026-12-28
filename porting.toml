@@ -71,6 +71,13 @@ next_action = ["Move to the current UniXNU main branch and compare unixnu status
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The image with 190 patches starts all 8 cores and the desktop."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-49.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "36324dd52450ee537409a3b63769d92a215f7db5"
@@ -168,6 +175,13 @@ next_action = ["Record the UEFI version and the result when another UX3407QA sta
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "UEFI starts the loader and the kernel from the USB drive."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-38.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "0041640cdb18e06785ea2707d2a65e83270d0c91"
@@ -241,6 +255,13 @@ limits = [
   "The chip as a whole never enters its deep sleep.",
 ]
 next_action = ["Compare the battery's rate at rest with a start that has a14-cpu-power=0."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "All 8 cores run (up=0xff timer=0xff ipi=0xff). The clock changes have 0 refused."
 
 [[area.evidence]]
 kind = "device"
@@ -322,6 +343,13 @@ completion = [
 ]
 limits = ["The size and the ranges are those of the 16 GB model."]
 next_action = ["Record the Yoga memory lines of a run of several hours."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "302848 pages adopted, 0 refused."
 
 [[area.evidence]]
 kind = "device"
@@ -434,6 +462,13 @@ limits = [
   "What was written after the last save is lost when the power goes, at most about 5 seconds and what macOS itself still held back.",
 ]
 next_action = ["Measure the save time on a USB SSD."]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "3228 saves to the USB drive with 0 failures and 0 read errors, 40 ms on average."
 
 [[area.evidence]]
 kind = "device"
@@ -575,6 +610,13 @@ next_action = ["Program the display controller so that it reads WindowServer's s
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The desktop runs for 14 minutes on the panel, and the pixel shift moves the picture."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-49.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "36324dd52450ee537409a3b63769d92a215f7db5"
@@ -696,6 +738,13 @@ limits = [
 next_action = [
   "Test the keyboard light after a sleep.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "Keyboard and touchpad start at the first try with 0 faults."
 
 [[area.evidence]]
 kind = "device"
@@ -826,6 +875,13 @@ next_action = ["Run the speed test with the tile rule on the laptop, then decide
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The GPU clock follows the load with 0 failed changes, from 550 to 1107 MHz."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-49.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "36324dd52450ee537409a3b63769d92a215f7db5"
@@ -920,6 +976,13 @@ limits = [
 next_action = [
   "Measure the throughput with iperf3 at a fixed distance.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The firmware of the Wi-Fi chip runs 39.7 s after the kernel."
 
 [[area.evidence]]
 kind = "device"
@@ -1081,6 +1144,13 @@ next_action = ["Record with a headset microphone and compare it with the built-i
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The speakers and the microphones run, and the sound link comes up at the first try."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-48.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
@@ -1186,6 +1256,13 @@ limits = [
 next_action = [
   "Test a keyboard in both ports and USB 3 in the second USB-C port (kern.a14_usb3=1).",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "Both controllers start (start=0). The dock at the second USB-C port is found."
 
 [[area.evidence]]
 kind = "device"
@@ -1323,6 +1400,13 @@ next_action = [
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74-dock.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "A dock at the second USB-C port gives a picture of 2560x1440 at 60 Hz at each of three plug-ins, with 0 lost and 0 missed pictures."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-49.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "36324dd52450ee537409a3b63769d92a215f7db5"
@@ -1434,6 +1518,20 @@ limits = [
 next_action = [
   "Read a large part of the drive in macOS and in Windows and compare the checksums.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-internal-74.txt"
+command = "Start macOS from its partition on the internal drive, then decode its kernel log with tools/read-yoga-boot-log.py"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "macOS runs for 9 minutes from its own partition, with a kernel that is not in this repository: 3227 saves with 0 failures, one sleep."
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The controller becomes ready and macOS gets the drive read-only."
 
 [[area.evidence]]
 kind = "device"
@@ -1564,6 +1662,13 @@ next_action = [
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The chip starts with its firmware and 0 timeouts."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-49.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "36324dd52450ee537409a3b63769d92a215f7db5"
@@ -1690,6 +1795,13 @@ next_action = [
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The sensor answers and an app gets pictures in colour."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-49.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "36324dd52450ee537409a3b63769d92a215f7db5"
@@ -1809,6 +1921,13 @@ next_action = [
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The decoder has power and its program starts and answers with status 4 (ready=0). No video is decoded."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-48.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "f10ea366cc559f3ffa865350c051a5856f85c40e"
@@ -1919,6 +2038,13 @@ next_action = [
   "Find out what keeps the chip out of its deep sleep.",
   "Compare the first messages of the charger that fails with those of the one that works.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "A charger is accepted (external=1 charging=1). The fan follows the measured temperature."
 
 [[area.evidence]]
 kind = "device"
@@ -2055,6 +2181,13 @@ next_action = ["Record the last console lines of a start that fails before USB s
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "Three logs were decoded from the first kernel line to the end of the run."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-49.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "36324dd52450ee537409a3b63769d92a215f7db5"
@@ -2182,6 +2315,13 @@ next_action = ["Run tools/pack-mac-seeds.py and tools/mac-seeds/make-seeds.sh fr
 
 [[area.evidence]]
 kind = "device"
+reference = "docs/logs/a14-usb-74.txt"
+command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "The image a14-usb-74, manifest 6ce266914de3, was written to the USB drive and starts."
+
+[[area.evidence]]
+kind = "device"
 reference = "docs/logs/a14-usb-49.txt"
 command = "tools\\make-usb.ps1 -DiskNumber N -Update, start from the drive, then python tools\\read-yoga-boot-log.py E:\\UniXNU\\macos-27.3-26C5035r\\kernel-boot-log.bin"
 revision = "36324dd52450ee537409a3b63769d92a215f7db5"
@@ -2278,6 +2418,13 @@ limits = [
 next_action = [
   "Run an update and take an installation back on a real drive.",
 ]
+
+[[area.evidence]]
+kind = "device"
+reference = "docs/logs/a14-internal-74.txt"
+command = "Start macOS from its partition on the internal drive, then decode its kernel log with tools/read-yoga-boot-log.py"
+revision = "792818c7ef5a950fe0ed9e29ff5f9dbb788c8202"
+result = "macOS runs from its partition on the internal drive for 9 minutes after a choice in the menu, with a kernel that is not in this repository."
 
 [[area.evidence]]
 kind = "source"

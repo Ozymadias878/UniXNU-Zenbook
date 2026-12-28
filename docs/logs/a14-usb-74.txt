@@ -1,0 +1,137 @@
+Selected lines of kernel-boot-log.bin, decoded with tools/read-yoga-boot-log.py. Everything else in the log is left out, because a
+full log can hold network names, addresses and account names.
+
+Device:    ASUS Zenbook A14 UX3407QA, X1P42100, 16 GB
+Firmware:  UEFI UX3407QA.315
+Image:     a14-usb-74, manifest.json SHA-256 starts with 6ce266914de3, macOS 27.3 (26C5035r)
+Source:    commit 792818c7ef5a950fe0ed9e29ff5f9dbb788c8202. It differs from the image in the camera's blend
+           with the picture before, which is off, and in comments.
+Run:       2026-12-28, 14 minutes, speed test and Photo Booth, shut down from macOS, no panic
+Times are microseconds since the kernel started.
+
+[0us] Darwin Kernel Version 25.5.0: Thu Dec 24 18:22:51 UTC 2026; root:ios-obj/DEVELOPMENT_ARM64_BCM2837
+[315641us] memory outside the span: 302848 pages adopted, 0 refused, 64 MB at 0x91800000 kept for Wi-Fi, 64 MB at 0x95800000 for HDMI, 16 MB at 0x99800000 for the camera
+[349047us] ArmCpu: 8/8 running, up=0xff after PSCI startup
+[1488616us] A14 audio: link to the sound part up=1 at 20 ms
+[2251023us] A14 battery: at 783 ms left=45243 mWh rate=24261 mW external=0 charging=0
+[2251095us] A14 battery: 72% external=0 charging=0 full=0, 12391 mV -1957 mA -1 min, 3896 of 5422 mAh (new 6030), 62 cycles, 3069/100 C, raw 1 2 0
+[7445423us] A14 USB speed: at first: 4 KB in 316 us (233 to 547)
+[7446285us] A14 USB speed: at first: 8 KB in 86 us (56 to 234)
+[7447474us] A14 USB speed: at first: 16 KB in 127 us (92 to 199)
+[7525889us] A14 surface lock: 0 locks, 0 while the GPU worked, 0 waited for it (0 ms, longest 0 us), vague=0 found=0 unknown=0 unfinished=0 spared=0
+[10900578us] A14 heat: critical limits of the firmware 7ff 7ff 7ff, on 0 0 0
+[10900585us] A14 CPU: loads may pass stores=1 (the chip says 2)
+[10900632us] A14 sleep: lid pin 0 to 0, level 1, key level 1, touchpad level 1
+[10900998us] A14 sleep: ready, pins=1 registration=0 screen=1
+[10903744us] A14 power button: ready, place=653 status=10
+[11041448us] BSD root: disk8s1, major 1, minor 15
+[11504214us] A14 audio: speakers offered to macOS=1
+[11637536us] Yoga SMP: up=0xff timer=0xff ipi=0xff sched=1
+[12969741us] A14 audio: microphones rest, headset=0, run 1, step 10 status=0, 68160 frames in 1451 ms, loudest left=768 right=686 of 32768, gaps=0 dropped=51776
+[17760875us] A14 sleep: on
+[23006771us] A14 sleep: idle settings: sleep 1 (sleep prevented by bluetoothd, powerd) displaysleep 1
+[23006827us] A14 backlight: level 716 of 2047 ok=1 after 1 requests, events=8 retries=0 faults=0
+[25973093us] A14 input: keyboard try=0 engine=1 fw=00000303 off=0 hid=1 power=1 reset=1/1 map=1 status=08000081 fail=0/0 faults=0
+[25989646us] A14 input: touchpad try=0 engine=1 fw=00000303 off=0 hid=1 power=1 reset=1/1 map=1 status=08000081 fail=0/0 faults=0
+[26429597us] A14 heat: before the first word the EC had 57 C, fan 3276 rpm, board 48/42/46 C
+[26908473us] A14 ports: mark=0 go=1
+[26991599us] A14 ports: USB-A start=0 fast=0 0 id=33313130 version=3139302a cap=1100020 params=4000340 control=101000 general=4
+[27003238us] A14 ports: USB-A driver=1
+[27006858us] A14 ports: USB-C 2 start=0 fast=6 0 id=33313130 version=3139312a cap=1100020 params=2000340 control=101000 general=d
+[27008205us] A14 ports: USB-C 2 driver=1
+[27638932us] A14 GPU clock: 83% low, 6% at 825 MHz, 9% at 1107 MHz, changes=7 temperature=513 failed=0 acd=0
+[34447537us] A14 heat: fan 3363 rpm, told 69, board 51/43/48
+[39298607us] A14 battery: 71% external=0 charging=0 full=0, 11883 mV -1932 mA 117 min, 3877 of 5422 mAh (new 6030), 62 cycles, 3066/100 C, raw 1 2 0
+[39740154us] A14 wifi: 7 Received EE event: MISSION MODE
+[40242214us] A14 bluetooth: mark=0 go=1
+[40434009us] A14 shift: 2,-1 waited 22 s, dark=0 changed=1239 of 1536, before at most 77, a look takes up to 186 us
+[42163312us] A14 bluetooth: start 0, chip product=13 soc=400c1211 rom=201 patch=38e6 firmware "BTFW.HSP.2.1.0-00660-USB_UART_PATCHZ-6" baud=3000000 sent=163223 received=346 commands=664 timeouts=0
+[47641248us] A14 surface lock: 61 locks, 2 while the GPU worked, 0 waited for it (0 ms, longest 0 us), vague=0 found=61 unknown=0 unfinished=0 spared=0
+[47641276us] A14 GPU clock: 57% low, 39% at 825 MHz, 3% at 1107 MHz, changes=23 temperature=576 failed=0 acd=0
+[48481299us] A14 heat: fan 3796 rpm, told 67, board 54/45/52
+[55905214us] A14 NVMe: mark=0 go=1, read-only
+[58019269us] A14 NVMe: link step=0 stopped clock=0 state=11 speed=3 lanes=4
+[58331572us] A14 NVMe: controller step=0 refusal=0 version=10400 status=1
+[58331663us] A14 NVMe: ready=1 disk=1 polling=0
+[69476515us] A14 battery: at 68009 ms left=44810 mWh rate=-23253 mW external=0 charging=0
+[70906871us] A14 camera: mark=0 go=1
+[70906990us] A14 camera: found, light=241/0 reset=801/0 gcc=80000000/80000000 supplies=1
+[70906992us] A14 camera: next: the camera's voltage (MXC, low)
+[71210069us] A14 camera: voltage mxc.lvl address=300a0 at least 64: level 2 (64) sent=1
+[71210071us] A14 camera: MXC wanted by 1, done=1
+[71230816us] A14 camera: next: the camera's clocks and power domain
+[71531271us] A14 camera: clocks: light=241/0 reset=801/0 clock pin=1 domain=f822f800/04070000 ahb=00000001 axi=00000001 cci=00000001 mclk=80000000 sources=0/0/0/0
+[71531281us] A14 camera: clocks failed at=0 rung=0 asked=1 gcc=00000001/00000001
+[71531282us] A14 camera: next: the control bus
+[71832316us] A14 camera: bus version=10070000 started=1
+[71832318us] A14 camera: next: the sensor's power, with the light
+[72140965us] A14 camera: supply ldom3 1800 mV address=40b00
+[72147784us] A14 camera: supply ldob7 2800 mV address=41800
+[72157555us] A14 camera: sensor on: light=200/3 reset=1a00/3 clock pin=1c4 domain=f822f800/04070000 ahb=00000001 axi=00000001 cci=00000001 mclk=00000001 sources=0/0/0/0
+[72157557us] A14 camera: sensor power failed at=0
+[72159616us] A14 camera: sensor id=5602 error=0 events=00001000 answered=1 (an OV02C10 says 5602)
+[72159678us] A14 camera: next: the receiver's supplies
+[72166574us] A14 bluetooth: mark cleared=0
+[72467256us] A14 camera: supply ldoc2 880 mV address=42700
+[72474090us] A14 camera: supply ldoc1 1200 mV address=41b00
+[72479112us] A14 camera: next: the picture path's PLLs, clocks and power domain
+[72780358us] A14 camera: picture clocks failed at=0 supplied=1 pll0=e0000005/1/00008407 pll3=e0000005/1/00000407 domain=f822f800/04070000 gcc=00200001/00200001
+[72780378us] A14 camera: picture clocks 1 0 1 1 1 1 1 1 1 1 sources 300 20e 107 302 107 600
+[72780380us] A14 camera: next: the receiver, the decoder and the writer
+[73086018us] A14 camera: receiver=40010000 decoder=30000000 wrapper=00000001 writer=30000002
+[73089686us] A14 camera: memory: streams=0/0/0/0 buffer=1 at 99800000, kept back 16 MB
+[73091208us] A14 camera: next: pictures from the sensor into memory, with exposure and colour
+[77203376us] A14 camera: ran 3000 ms: pictures=103 late=0 strayed=0, sensor error=0 stopped=1, decoder reset=1 packets=113036 crc errors=0 stream=00e11ff8
+[77203379us] A14 camera: exposure: lines=2320 gain=248/16 steps=3 settled=1 at picture 16, level=180 of 959, top=49 of 1000, bus errors=0
+[77203383us] A14 camera: colour: 6 pictures, 19353 us each, slowest 19996 us, balance red=315 green=256 blue=594 lift=256 of 256 shade=0 floor=4 grain=8, levels and exposure took at most 2482 us
+[77236762us] A14 camera: arrived: whole buffers=3 of 3, behind them bytes=0
+[80574480us] A14 heat: fan 4138 rpm, told 68, board 56/46/54
+[85906721us] A14 CPU: speeds: mark=0 go=1
+[85908811us] A14 CPU: cluster 0: result=0 flags=6a000000 speeds=12 dropped=0 rest=0 us, word=18830154 bell=0 0 0
+[85908814us] A14 CPU: cluster 0 MHz: 710=0 806=1 998=2 1190=3 1440=4 1670=5 1920=6 2188=7 2611=8 2707=9 2976=a 3244=b
+[85911233us] A14 CPU: cluster 1: result=0 flags=6a000000 speeds=13 dropped=2 rest=0 us, word=1883015c bell=0 0 0
+[85911237us] A14 CPU: cluster 1 MHz: 710=0 806=1 998=2 1190=3 1440=4 1670=5 1920=6 2188=7 2611=8 2707=9 2976=a 3244=d 3417=e
+[85911268us] A14 CPU: cluster 0: 111 s, resting 0% (deep 0%), clock 3244 MHz, 0% lowest 100% highest, now 3244, changes=0 lowered=0 refused=0 limit=0 saver=1, rests=0 deep=0
+[85911271us] A14 CPU: cluster 1: 111 s, resting 0% (deep 0%), clock 3417 MHz, 0% lowest 100% highest, now 3417, changes=0 lowered=0 refused=0 limit=0 saver=1, rests=1 deep=0
+[85911274us] A14 CPU: cluster 0 woken per s: timer=24440 other core=7379 device=40 nothing=1, rests under 100 us=30291
+[85911276us] A14 CPU: cluster 1 woken per s: timer=6171 other core=2959 device=0 nothing=2, rests under 100 us=8008
+[87647217us] A14 GPU clock: 26% low, 24% at 825 MHz, 49% at 1107 MHz, changes=30 temperature=596 failed=0 acd=0
+[95668604us] A14 battery: 71% external=1 charging=1 full=0, 11829 mV 2132 mA -1 min, 3844 of 5422 mAh (new 6030), 62 cycles, 3066/100 C, raw 2 5 2
+[95912300us] A14 CPU: cluster 0: 10 s, resting 43% (deep 0%), clock 3083 MHz, 0% lowest 74% highest, now 3244, changes=127 lowered=7 refused=0 limit=0 saver=0, rests=307709 deep=0
+[95912305us] A14 CPU: cluster 1: 10 s, resting 61% (deep 0%), clock 3033 MHz, 0% lowest 54% highest, now 3417, changes=287 lowered=92 refused=0 limit=0 saver=0, rests=142286 deep=0
+[95912309us] A14 CPU: cluster 0 woken per s: timer=22232 other core=8468 device=65 nothing=0, rests under 100 us=27886
+[95915054us] A14 CPU: deep rest: mark=0 go=1
+[95915060us] A14 CPU: PSCI rest features=3, deep rest on
+[114673260us] A14 heat: fan 3789 rpm, told 61, board 55/46/53
+[120916028us] A14 video: mark=0 wanted=1 go=1
+[120938159us] A14 video: qcvss8380_pa.mbn: whole=1 fits=1
+[120938161us] A14 video: next: the decoder's voltage (MXC, low), clocks and power domains
+[121264121us] A14 video: power on failed at step=0 (0: none) asked=1
+[121264123us] A14 video: next: the translation in the SMMU
+[121595170us] A14 video: translation: tables=0 (16 pages) bank=71 picked=0 on=0 stream 1940=0, bank found=3574314 kept=27, banks on=1, 71/40/5 read 27/35be211e/17d06102
+[121595173us] A14 video: translation: read back tables=d9d46000/470008 attributes=1f300 sizes=803520/38072 kind=1 own=0
+[121595175us] A14 video: next: the program is started and told to go on
+[122001128us] A14 video: round 0: answer=4 ready=0, SMMU refused=0 kind=0 stream=0 address=0, translation refused=0 kind=0 address=0, written=0/0/0 note=0
+[122001178us] A14 video: round 0: status=4 interrupts=0, later translation refused=0 kind=0 address=0, note "................................................", debug "................................................"
+[122017351us] A14 video: round 0: queues at 25800000, stopped=0/0, stream 0 through=-1
+[122017357us] A14 video: next: the program is started and told to go on
+[122445502us] A14 video: round 1: answer=4 ready=0, SMMU refused=0 kind=0 stream=0 address=0, translation refused=0 kind=0 address=0, written=0/0/0 note=0
+[122445524us] A14 video: round 1: status=4 interrupts=0, later translation refused=0 kind=0 address=0, note "................................................", debug "................................................"
+[122451396us] A14 video: round 1: queues at dfc00000, stopped=0/0, stream 0 through=-1
+[122451398us] A14 video: qcvss8380_pa.mbn ready=0 streams=1
+[122451417us] A14 video: next: the decoder's power and voltage, off
+[122751538us] A14 video: off, domains down=3 (3: both)
+[124700989us] A14 heat: fan 3455 rpm, told 55, board 52/45/51
+[124779836us] A14 video: test ended, mark cleared=0
+[127655136us] A14 GPU clock: 35% low, 12% at 825 MHz, 52% at 1107 MHz, changes=22 temperature=532 failed=0 acd=0
+[131656541us] A14 GPU clock: 100% low, 0% at 825 MHz, 0% at 1107 MHz, changes=0 temperature=564 failed=0 acd=0
+[147659809us] A14 GPU clock: 87% low, 10% at 825 MHz, 2% at 1107 MHz, changes=5 temperature=493 failed=0 acd=0
+[155993622us] A14 battery: at 154526 ms left=44606 mWh rate=3183 mW external=1 charging=1
+[189224597us] A14 audio: sound runs, headphones=0, run 1, step 10 status=0, left=2f 0 right=2f 0 bus=20406, pieces=0 of 0 gaps=0 dropped=0 level=-60 bus starts=1
+[199084188us] A14 audio: sound runs, headphones=0, run 2, step 10 status=0, left=2f 0 right=2f 0 bus=20406, pieces=343 of 343 gaps=2 dropped=0 level=-14 bus starts=1
+[447356451us] A14 battery: 71% external=0 charging=0 full=0, 12281 mV -77 mA -1 min, 3838 of 5422 mAh (new 6030), 62 cycles, 3053/100 C, raw 1 2 0
+[480789126us] A14 shift: 1,-1 waited 260 s, dark=0 changed=387 of 1536, before at most 418, a look takes up to 236 us
+[507653345us] A14 battery: 70% external=0 charging=0 full=0, 12031 mV -990 mA 483 min, 3820 of 5422 mAh (new 6030), 62 cycles, 3052/100 C, raw 1 2 0
+[521837221us] A14 heat: fan 2913 rpm, told 47, board 44/40/43
+[582563923us] A14 battery: 70% external=1 charging=1 full=0, 12001 mV 1295 mA -1 min, 3793 of 5422 mAh (new 6030), 62 cycles, 3051/100 C, raw 2 5 2
+[807700563us] Yoga Data: save 121446, 15286 MB used, 24649 MB free, 2 MB waiting, 3228 saves (average 40 ms, longest 2395 ms), 2064 MB and 37244 maps written, failed 0, read errors 0
