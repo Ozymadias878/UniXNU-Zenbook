@@ -148,6 +148,8 @@ struct TouchFrame {
     unsigned count = 0;
     bool button = false;
     uint16_t scan = 0;     // the device's clock, in 0.1 ms
+    uint16_t palms = 0;    // a bit for the ID of each contact on the pad that the pad takes for a palm
+    bool noTap = false;    // this touch must not look like a tap, even when it is short
 };
 
 // report starts at its ID.
@@ -157,6 +159,8 @@ inline bool readTouches(const TouchpadLayout &l, const uint8_t *report, uint32_t
     ++report;
     --length;
     out.count = 0;
+    out.palms = 0;
+    out.noTap = false;
     out.button = l.button.read(report, length);
     out.scan = uint16_t(l.scan.read(report, length));
     uint32_t used = l.count.read(report, length);
@@ -164,7 +168,11 @@ inline bool readTouches(const TouchpadLayout &l, const uint8_t *report, uint32_t
     for (uint32_t i = 0; i < used; ++i) {
         const TouchpadLayout::Slot &s = l.slot[i];
         // Without the confidence bit the pad itself takes the contact for a palm.
-        if (!s.tip.read(report, length) || (s.confidence.bits && !s.confidence.read(report, length))) continue;
+        if (!s.tip.read(report, length)) continue;
+        if (s.confidence.bits && !s.confidence.read(report, length)) {
+            out.palms |= uint16_t(1u << (s.id.read(report, length) & 15));
+            continue;
+        }
         TouchFrame::Touch &t = out.touch[out.count++];
         t.id = uint8_t(s.id.read(report, length));
         t.x = int32_t(uint64_t(s.x.read(report, length)) * l.width / l.maxX);
@@ -173,10 +181,35 @@ inline bool readTouches(const TouchpadLayout &l, const uint8_t *report, uint32_t
     return true;
 }
 
+// Which of the fingers is the thumb, or -1. Apple's pads say it, this one does not, and macOS needs it for the pinches with four fingers and to scroll beside a resting thumb.
+// Beside one or two fingers a thumb rests far below them. With more it lies below the line through the others, and near the middle of the hand if it is close: a little finger can be as low, but only at the end of the row.
+inline int thumbOf(const TouchFrame::Touch *t, uint32_t count)
+{
+    if (count < 2) return -1;
+    uint32_t low = 0;
+    for (uint32_t i = 1; i < count; ++i) if (t[i].y > t[low].y) low = i;
+    int64_t x = 0, y = 0, xx = 0, xy = 0;
+    int32_t next = INT32_MIN, left = INT32_MAX, right = INT32_MIN;
+    const int64_t n = count - 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (i == low) continue;
+        x += t[i].x; y += t[i].y; xx += int64_t(t[i].x) * t[i].x; xy += int64_t(t[i].x) * t[i].y;
+        if (t[i].y > next) next = t[i].y;
+        if (t[i].x < left) left = t[i].x;
+        if (t[i].x > right) right = t[i].x;
+    }
+    const int32_t below = t[low].y - next;
+    if (count < 4) return below >= 2500 ? int(low) : -1;
+    if (right - left < 1000) return -1;   // a hand from the side
+    const int64_t line = (y + (n * xy - x * y) * (n * t[low].x - x) / (n * xx - x * x)) / n, under = t[low].y - line;
+    const bool inside = t[low].x >= left - 800 && t[low].x <= right + 800;
+    return (below >= 2000 && under >= 2000) || (inside && below >= 800 && under >= 800) ? int(low) : -1;
+}
+
 // The trackpad's side: the feature reports that macOS reads, and the input report 0x31 of a Magic Trackpad on Bluetooth.
 class TrackpadFrames {
-    struct Finger { bool down = false; uint8_t id = 0; int32_t x = 0, y = 0; } fingers[kMaxTouches];
-    uint32_t clock = 0, sent = 0;    // 0.1 ms
+    struct Finger { bool down = false; uint8_t id = 0; int32_t x = 0, y = 0; bool thumb = false; } fingers[kMaxTouches];
+    uint32_t clock = 0, sent = 0, landed = 0;    // 0.1 ms
     uint64_t lastUs = 0;
     uint16_t lastScan = 0;
     bool button = false, touching = false;
@@ -194,7 +227,7 @@ class TrackpadFrames {
         const Finger &finger = fingers[slot];
         const int32_t x = MinX + int32_t(int64_t(finger.x) * (MaxX - MinX) / int32_t(width)),
                       y = MaxY - int32_t(int64_t(finger.y) * (MaxY - MinY) / int32_t(height));
-        const uint32_t type = state == None ? 0 : 2 + slot % 4;   // index finger to little finger
+        const uint32_t type = state == None ? 0 : finger.thumb ? 1 : 2 + slot % 4;   // thumb, or index finger to little finger
         const uint32_t word = (uint32_t(x) & 0x1fff) | (uint32_t(y) & 0x1fff) << 13 | type << 26 | uint32_t(state) << 29;
         const bool on = state == Make || state == Touching;
         f[0] = uint8_t(word); f[1] = uint8_t(word >> 8); f[2] = uint8_t(word >> 16); f[3] = uint8_t(word >> 24);
@@ -264,8 +297,14 @@ public:
                     for (unsigned k = 0; k < kMaxTouches && at < 0; ++k) if (!fingers[k].down && !seen[k]) { at = int(k); made[k] = change = true; }
                 if (at < 0) continue;
                 seen[at] = true;
-                fingers[at] = Finger{true, t.id, t.x, t.y};
+                fingers[at] = Finger{true, t.id, t.x, t.y, !made[at] && fingers[at].thumb};
+                if (made[at]) landed = clock;
             }
+        // A hand lands within a few frames. After that each finger keeps what it is.
+        if (frame.count && clock - landed < 1000) {
+            const int thumb = thumbOf(frame.touch, frame.count);
+            for (Finger &f : fingers) f.thumb = f.down && thumb >= 0 && f.id == frame.touch[thumb].id;
+        }
         for (unsigned k = 0; k < kMaxTouches; ++k) if (fingers[k].down && !seen[k]) change = true;
         if (!change && !frame.count) return;
         if (!change && clock - sent < kInterval) { ++skipped; return; }
@@ -295,14 +334,67 @@ public:
     }
 };
 
+// Palms that brush the pad while someone types. The pad does not mark them, so the time of the last key decides. A contact that lands
+// while someone types does not exist for macOS, and a press then is none. When the typing stops, a contact that landed after the last
+// key, or that moves on purpose, becomes a finger, but never a tap. A finger that was there before the key goes on pointing.
+class TypingGuard {
+    struct Contact { bool down, hidden, noTap, resting; int32_t x, y; uint64_t landedUs; } contacts[16] = {};
+    bool button = false, noPress = false;
+public:
+    static constexpr uint64_t kKeyUs = 200000, kTypingUs = 500000, kPauseUs = 1000000;   // after one key, after several, between them
+    static constexpr int32_t kOnPurpose = 1000;                                          // 0.01 mm
+    uint32_t touches = 0, presses = 0;                                                   // that macOS did not get
+
+    void filter(TouchFrame &f, uint64_t us, uint64_t keyUs, bool typing) {
+        // A key newer than this report counts as now.
+        const uint64_t since = !keyUs ? ~0ull : us > keyUs ? us - keyUs : 0;
+        const bool busy = since < (typing ? kTypingUs : kKeyUs);
+        if (f.button && !button) {
+            noPress = since < kKeyUs || (busy && !f.count);
+            bool finger = !busy;
+            for (unsigned i = 0; i < f.count; ++i) {
+                const Contact &c = contacts[f.touch[i].id & 15];
+                finger |= c.down && !c.hidden;
+            }
+            noPress |= !finger;
+            presses += noPress;
+        }
+        button = f.button;
+        if (noPress) f.button = false;
+
+        uint16_t here = 0;
+        unsigned kept = 0;
+        for (unsigned i = 0; i < f.count; ++i) {
+            const TouchFrame::Touch t = f.touch[i];
+            Contact &c = contacts[t.id & 15];
+            here |= uint16_t(1u << (t.id & 15));
+            if (!c.down) {
+                c = {true, busy, false, false, t.x, t.y, us};
+                touches += busy;
+            }
+            c.noTap |= busy || (keyUs && keyUs >= c.landedUs);
+            if (c.hidden && !busy) {
+                if (!c.resting) { c.resting = true; c.x = t.x; c.y = t.y; }
+                const int64_t dx = t.x - c.x, dy = t.y - c.y;
+                if (keyUs < c.landedUs || dx * dx + dy * dy > int64_t(kOnPurpose) * kOnPurpose) c.hidden = false;
+            } else if (busy) c.resting = false;
+            if (c.hidden) continue;
+            f.noTap |= c.noTap;
+            f.touch[kept++] = t;
+        }
+        f.count = kept;
+        for (unsigned k = 0; k < 16; ++k) if (!(here >> k & 1)) contacts[k].down = false;
+    }
+};
+
 // What the trackpad sees of a press. A plain mouse carries the button, and the motion while it is down. To the trackpad the fingers
 // lie still with its button down, then go on from where they lay. macOS clicks for a tap, and a quick press looks like one, so a touch
-// with a press in it stays down until it is too old for that. A finger that lands meanwhile, as in a double click, continues it.
+// with a press in it stays down until it is too old for that. So does one that the pad has taken for a finger first and for a palm then. A finger that lands meanwhile, as in a double click, continues it.
 class HeldTouches {
     struct Finger { enum : uint8_t { Up, Down, Left } state; uint8_t id; int32_t x, y, dx, dy; } fingers[kMaxTouches] = {};
     uint64_t landedUs = 0;
     uint16_t lastScan = 0;
-    bool pressed = false, held = false;    // the button in the last report, and whether it was down in this touch
+    bool pressed = false, held = false;    // the button in the last report, and whether this touch must not look like a tap
     const int32_t width, height;
 
     // Where the trackpad has the finger: still, or moving with it. At the edge it follows as soon as the finger turns around.
@@ -325,6 +417,7 @@ class HeldTouches {
 
 public:
     static constexpr uint64_t kTapUs = 500000;   // macOS takes no touch this long for a tap
+    uint32_t palms = 0;                          // fingers that became palms
 
     HeldTouches(uint32_t w, uint32_t h) : width(int32_t(w)), height(int32_t(h)) {}
     void reset() {
@@ -336,7 +429,9 @@ public:
         for (const Finger &f : fingers) touching |= f.state != Finger::Up;
         if (!touching) { landedUs = us; held = false; }
         const bool still = now.button || pressed;
-        held |= now.button;
+        held |= now.button || now.noTap;
+        for (const Finger &f : fingers)
+            if (f.state == Finger::Down && now.palms >> (f.id & 15) & 1) { held = true; ++palms; }
         for (unsigned pass = 0; pass < 3; ++pass)    // the fingers it knows, then a place that a finger left, then a free one
             for (unsigned i = 0; i < now.count; ++i) {
                 const TouchFrame::Touch &t = now.touch[i];
@@ -379,6 +474,34 @@ public:
     }
 };
 
+// Which button a press is: the choices of Settings > Trackpad. On a Mac the recognizer decides that, but for this pad a plain mouse has
+// the button. A thumb that presses while another finger points is no second finger: it lies well below the others.
+struct ClickRule {
+    enum Corner : uint8_t { NoCorner = 0, LeftCorner = 1, RightCorner = 2 };     // the values of TrackpadCornerSecondaryClick
+    static constexpr int32_t kThumbBelow = 2500;     // 0.01 mm; two fingers side by side are about 15 mm apart in height at most
+    bool two = true;                                 // TrackpadRightClick: a press with two fingers
+    uint8_t corner = NoCorner;
+    int32_t width = 0, height = 0;
+
+    uint8_t button(const TouchFrame &f) const {
+        const TouchFrame::Touch *low = nullptr;
+        int32_t next = -1;                           // the lowest of the others
+        for (unsigned i = 0; i < f.count; ++i) {
+            const TouchFrame::Touch &t = f.touch[i];
+            if (!low || t.y > low->y) {
+                if (low) next = low->y;
+                low = &t;
+            } else if (t.y > next) next = t.y;
+        }
+        const unsigned fingers = f.count >= 2 && low->y - next > kThumbBelow ? f.count - 1 : f.count;
+        if (fingers >= 2) return two ? 2 : 1;
+        const bool bottom = low && height && low->y > height * 2 / 3;
+        if (bottom && corner == RightCorner && low->x > width * 2 / 3) return 2;
+        if (bottom && corner == LeftCorner && low->x < width / 3) return 2;
+        return 1;
+    }
+};
+
 // A plain mouse with 16-bit motion at 400 counts per inch and a wheel.
 class TouchMouse {
     int64_t x = 0, y = 0, scroll = 0;     // in 1/65536 of a count
@@ -399,6 +522,7 @@ class TouchMouse {
     }
 
 public:
+    ClickRule rule;
     static constexpr uint32_t kReport = 7, kIntervalUs = 7500;
     static constexpr uint8_t descriptor[] = {
         0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00,
@@ -406,7 +530,7 @@ public:
         0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06,
         0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0};
 
-    // One finger moves the pointer, two scroll. A press is the right button when two fingers rest on the pad.
+    // One finger moves the pointer, two scroll. The rule says which button a press is.
     void touches(const TouchFrame &now) {
         bool same = now.count == last.count;
         for (unsigned i = 0; i < now.count && same; ++i) same = before(now.touch[i].id) != nullptr;
@@ -424,7 +548,7 @@ public:
                 y += int64_t(dy) * 65536 * 400 / 2540;
             } else if (now.count == 2) scroll -= int64_t(sum) * 65536 / 2 / 250;    // a wheel step for every 2.5 mm
         }
-        if (now.button != last.button) buttons = !now.button ? 0 : now.count >= 2 ? 2 : 1;
+        if (now.button != last.button) buttons = now.button ? rule.button(now) : 0;
         last = now;
     }
     // A report of the pad's own mouse mode, from its ID on.

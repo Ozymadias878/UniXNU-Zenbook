@@ -48,24 +48,31 @@ struct Drive {
     uint64_t writes = 0;
     std::function<void()> onWrite;  // runs once, before the next write
     uint32_t misread = 0;       // this block comes back wrong once
+    long untilAway = -1;        // transfers and syncs until the drive is gone for a moment: the cache is lost, and the request itself works
+    uint32_t restarts = 0;
 
+    void lose() {
+        for (auto &[block, data] : cache)
+            for (unsigned sector = 0; sector < 8; ++sector)
+                if (random() & 1) memcpy(media[block].data() + sector * 512, data.data() + sector * 512, 512);
+        cache.clear();
+    }
     bool answers() {
+        if (untilAway >= 0 && !untilAway--) lose(), ++restarts;
         if (untilFailure > 0) --untilFailure;
         else if (!untilFailure) dead = true;
         return !dead;
     }
     void powerLoss() {
-        for (auto &[block, data] : cache)
-            for (unsigned sector = 0; sector < 8; ++sector)
-                if (random() & 1) memcpy(media[block].data() + sector * 512, data.data() + sector * 512, 512);
-        cache.clear();
+        lose();
         dead = false;
-        untilFailure = -1;
+        untilFailure = untilAway = -1;
     }
 } drive;
 static std::mutex usb;     // the transport takes one request at a time
 static std::atomic<uint64_t> now;
 uint64_t yogaStoreNow() { return ++now; }
+uint32_t yogaStoreRestarts() { return drive.restarts; }
 bool yogaStoreOpen(uint32_t &blocks, bool &enabled) {
     blocks = drive.media.size();
     enabled = drive.enabled;
@@ -259,14 +266,17 @@ static void fuzz(unsigned seedNumber) {
         } else if (what < 85) {
             // The drive can fail on the way. What it said is committed must be.
             if (random() % 3 == 0) drive.untilFailure = random() % 60;
+            else if (random() % 3 == 0) drive.untilAway = random() % 60;
+            const uint32_t torn = store->torn;
             const bool ok = store->commit();
-            assert(ok || drive.dead);
+            assert(ok || drive.dead || store->torn > torn);
             if (ok) model.committed();
             if (!drive.dead) drive.untilFailure = -1;
+            drive.untilAway = -1;
             account(*store);
             if (!ok && random() % 2) {
                 drive.dead = false;     // it recovers, with what it had
-                drive.untilFailure = -1;
+                drive.untilFailure = drive.untilAway = -1;
                 assert(store->commit());
                 model.committed();
                 account(*store);

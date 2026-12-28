@@ -61,6 +61,64 @@ sources += [ROOT / 'kits/AdrenoPM4/AdrenoPM4.c']
 sources += [ROOT / 'drivers/Adreno740' / name for name in ADRENO_CPP]
 sources += [DEVICE / 'package/yoga-usb/YogaAdrenoRuntime.cpp']
 
+# The GPU goes off in a sleep (package/yoga-usb/A14GpuRest.h). This starts it again with the driver's own recovery, under its lock, with no
+# job to blame.
+RESUME = """extern "C" IOReturn native_adreno_resume(void)
+{
+    if(!g.lock || !g.submit || !g.restart)return kIOReturnNotReady;
+    IOLockLock(g.lock);
+    waitRetireIdleLocked();
+    NativeAdrenoRecovery result{};
+    const IOReturn status=g.submit->recover(g.restart,g.restart_cookie,&g.clock,&result,0);
+    if(status)g.status.noteFault();
+    else g.status.noteSuspend();
+    publishSharedStatus();
+    IOLockUnlock(g.lock);
+    fencePass(true);
+    return status;
+}
+"""
+publish = ROOT / 'drivers/Adreno740/NativeAdrenoPublish.cpp'
+marker = "/* msm's hangcheck timer: "
+text = publish.read_text()
+if text.count(marker) != 1:
+    sys.exit('NativeAdrenoPublish.cpp has changed: no place for native_adreno_resume')
+patched = out / 'NativeAdrenoPublish.cpp'
+patched.write_text(text.replace(marker, RESUME + marker))
+sources[sources.index(publish)] = patched
+
+# A14SurfaceLock.h waits for every job that may write its picture, so also for one that did not say in full what it writes. A submission has
+# room for 40 buffers. tools/build-gpu-addon.py puts the written ones first when there are more, and sets bit 7 of the reasons when all of
+# them fit. Such a job is left out here if none of them is the picture (bit 5 of the flags). For the log: the reasons from bit 8 on (bit 17 for
+# too many targets), and bit 4 when the list names the picture. The display asks with three addresses and gets the old answer.
+WHY = """            if(first_pa) {
+                const uint32_t why=job.manifest.reasons&0x1ff;
+                bool named=false,sure=job.vm && why==(1u<<4|1u<<7);
+                for(uint32_t k=0;job.vm && k<job.manifest.count && k<NativeAdrenoAbiMaxManifestLegacyAccesses;++k) {
+                    if(!(job.manifest.entries[k].access&2u))continue;
+                    NativeAdrenoWriteTarget w{};
+                    if(!job.vm->describeSurfaceTarget(job.manifest.entries[k].vm_handle,&w))sure=false;
+                    else if(w.first_pa==first_pa) {named=true;break;}
+                }
+                if(!named && sure && !mid_pa && !last_pa) {
+                    info->flags|=1u<<5;
+                    continue;
+                }
+                info->flags|=(why?why:job.manifest.has_manifest?1u<<9:1u<<6)<<8;
+                if(named)info->flags|=1u<<4;
+            }
+"""
+submit = ROOT / 'drivers/Adreno740/NativeAdrenoSubmit.cpp'
+marker = """            match=true;
+            info->flags|=(1u<<0);
+"""
+text = submit.read_text()
+if text.count(marker) != 1:
+    sys.exit('NativeAdrenoSubmit.cpp has changed: no place for the reasons of a surface lock')
+patched = out / 'NativeAdrenoSubmit.cpp'
+patched.write_text(text.replace(marker, WHY + marker))
+sources[sources.index(submit)] = patched
+
 trace_hash = hashlib.sha256()
 for path in sorted((ROOT / 'drivers/Adreno740').glob('Native*')):
     if path.is_file():

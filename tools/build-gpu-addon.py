@@ -363,6 +363,76 @@ def patch_nativemetal_for_x145(nm: Path) -> None:
         '    nm_v2_note_texture(desc, fmt, (isDepthStencil || tiledColor) ? NM_LAYOUT_TILED_6_3 : NM_LAYOUT_LINEAR, "own");\n'
         '    if (isDepthStencil || tiledColor) {\n        // D1-P0.3: Tiled 6_3 depth/stencil mip pyramids',
     )
+    # 10. Colour passes with a few large draws go through tile memory. The driver draws passes of more than 4 tiles straight into memory,
+    # because each tile repeats the draws. On X1-45 see-through layers over a whole picture then wait for memory: 9.9 GPixel/s against 26.2
+    # through tile memory, and 6.2 against 9.9 for one layer (a14-usb-49). With depth or many vertices
+    # the repeats cost more than they save (triangles 678 against 82 M/s), so those stay as they are. A pass that loads its picture stays too:
+    # tile memory would have to read all of it for a small change. NATIVE_METAL_X145_TILES=0 or the boot argument a14-gpu-tiles=0 turn it off.
+    replace_once(emitter_path, '#include <unistd.h>\n',
+                 '#include <unistd.h>\n#if defined(__APPLE__)\n#include <sys/sysctl.h>\n#endif\n')
+    replace_once(
+        emitter_path,
+        'bool vsc_gmem_tiled_1x_enabled() {\n',
+        'bool x145_tiles_enabled() {\n'
+        '    static const bool enabled = []() {\n'
+        '        const char *env = std::getenv("NATIVE_METAL_X145_TILES");\n'
+        '        if (env && env[0] != \'\\0\') return env[0] != \'0\';\n'
+        '#if defined(__APPLE__)\n'
+        '        char args[1024] = {};\n'
+        '        size_t size = sizeof(args) - 1u;\n'
+        '        if (sysctlbyname("kern.bootargs", args, &size, nullptr, 0) == 0 && std::strstr(args, "a14-gpu-tiles=0")) return false;\n'
+        '#endif\n'
+        '        return true;\n'
+        '    }();\n'
+        '    return enabled;\n'
+        '}\n\n'
+        '// Whether the pass at `begin` is one colour picture, made anew by a few draws with few vertices.\n'
+        'bool x145_pass_wants_tiles(uint32_t chip_id, const NmRenderPassBeginPayload &rp, const NmCommandRecord *commands, uint32_t begin, uint32_t end) {\n'
+        '    if (chip_id != NM_ADRENO_X145_CHIP_ID || !x145_tiles_enabled()) return false;\n'
+        '    if (rp.sample_count > 1u || rp.has_depth_stencil || rp.color_count != 1u) return false;\n'
+        '    const auto &color = rp.colors[0];\n'
+        '    if (color.pixel_format == NM_FMT_NONE || color.va == 0ULL || color.load_action == NM_LOAD_ACTION_LOAD ||\n'
+        '        color.store_action != NM_STORE_ACTION_STORE) return false;\n'
+        '    uint32_t draws = 0u;\n'
+        '    uint64_t vertices = 0ULL;\n'
+        '    for (uint32_t j = begin + 1u; j < end; ++j) {\n'
+        '        const auto &c = commands[j];\n'
+        '        switch (c.opcode) {\n'
+        '            case NM_CMD_DRAW_PRIMITIVES:\n'
+        '            case NM_CMD_DRAW_INDEXED_PRIMITIVES: {\n'
+        '                const bool indexed = c.opcode == NM_CMD_DRAW_INDEXED_PRIMITIVES;\n'
+        '                const uint64_t count = indexed ? (c.inline_args[2] & 0xFFFFFFFFu) : c.inline_args[1] >> 32;\n'
+        '                const uint64_t instances = indexed ? (c.inline_args[2] >> 32) : c.inline_args[2] & 0xFFFFFFFFu;\n'
+        '                vertices += count * (instances ? instances : 1u);\n'
+        '                if (++draws > 256u || vertices > 1024ULL) return false;\n'
+        '                break;\n'
+        '            }\n'
+        '            case NM_CMD_BARRIER:\n'
+        '            case NM_CMD_SET_VISIBILITY_RESULT:\n'
+        '            case NM_CMD_DRAW_PRIMITIVES_INDIRECT:\n'
+        '            case NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT: return false;\n'
+        '            default: break;\n'
+        '        }\n'
+        '    }\n'
+        '    return draws != 0u;\n'
+        '}\n\n'
+        'bool vsc_gmem_tiled_1x_enabled() {\n',
+    )
+    text = emitter_path.read_text()
+    for name, end in (('sPreferGmemTiled1xEarly', 'gmem_end_ci'), ('sPreferGmemTiled1x', 'cur_end_ci')):
+        old = (f'static const bool {name} = []() {{\n'
+               '                            const char *e = getenv("NATIVE_METAL_PREFER_GMEM_1X");\n'
+               "                            return e && e[0] != '\\0' && e[0] != '0';\n"
+               '                        }();\n')
+        new = (old.replace(name, 'envPreferTiles' + ('Early' if name.endswith('Early') else '')) +
+               f'                        const bool {name} = envPreferTiles{"Early" if name.endswith("Early") else ""} ||\n'
+               f'                            x145_pass_wants_tiles(limits.chip_id, rp, commands, ci, {end});\n')
+        if new in text:
+            continue
+        if text.count(old) != 1:
+            raise SystemExit(f'Expected 1 match in {emitter_path} for {name}')
+        text = text.replace(old, new)
+    emitter_path.write_text(text)
     sysmem = nm / 'cpp/pm4-a740/src/sysmem_3d.cpp'
     # OpenGL's depths reach the viewport as macOS's OpenGL renderer wants them mapped: a depth of 0.25 came back as 0.625 = 0.25 / 2 + 0.5
     # (tools/gpu-check gl, a14-usb-12), so the viewport's near and far already hold the step from -1...1 to 0...1.
@@ -591,6 +661,74 @@ def patch_nativemetal_for_x145(nm: Path) -> None:
     # A depth attachment has to be tiled, so a linear surface is no use for one.
     replace_once(mm, '    if (fmt == NM_FMT_NONE || nm_v2_is_bc_format(fmt) != 0u) {\n        return nil;\n    }\n    const uint32_t bpp = nm_v2_bytes_per_pixel(fmt);\n    const NSUInteger bpr = [self requiredLinearTextureBytesPerRowForDescriptor:desc];\n    const uint64_t rows',
                  '    if (fmt == NM_FMT_NONE || nm_v2_is_bc_format(fmt) != 0u || nm_v2_is_depth_stencil_format(fmt)) {\n        return nil;\n    }\n    const uint32_t bpp = nm_v2_bytes_per_pixel(fmt);\n    const NSUInteger bpr = [self requiredLinearTextureBytesPerRowForDescriptor:desc];\n    const uint64_t rows')
+    # An app's shader source goes to Apple's compiler service first, as on a Mac. The driver ran Apple's compiler inside the app, and when that
+    # crashes (libGPUCompilerImplLazy, address 8) the app is gone with it. The driver's own way stays for WindowServer, for programs whose
+    # sandbox keeps them from the service, and with NATIVE_METAL_COMPILE_INSIDE=1.
+    replace_once(
+        mm,
+        '- (id<MTLLibrary>)_nmV2WrapAppleLibrary:(id)mtlLib sourceName:(const char *)srcName error:(NSError **)error {\n',
+        '// What the answer of Apple\'s compiler service means.\n'
+        'enum class NMV2ServiceAnswer { SourceIsWrong, Unreachable, Died };\n'
+        'static NMV2ServiceAnswer nm_v2_service_answer(const char *text) {\n'
+        '    if (!text) return NMV2ServiceAnswer::Unreachable;\n'
+        '    // Apple\'s compiler names the line of a mistake: "program_source:3:5: error: ...".\n'
+        '    if (strstr(text, "program_source")) return NMV2ServiceAnswer::SourceIsWrong;\n'
+        '    // It was there and went away over this source, also when tried again. Inside the app the same source would take the app along.\n'
+        '    if (strstr(text, "XPC_ERROR_CONNECTION_INTERRUPTED")) return NMV2ServiceAnswer::Died;\n'
+        '    if (strstr(text, "XPC_ERROR") || strstr(text, "service") || !strstr(text, "error: ")) return NMV2ServiceAnswer::Unreachable;\n'
+        '    return NMV2ServiceAnswer::SourceIsWrong;\n'
+        '}\n'
+        'static std::atomic<bool> sNMV2ServiceUsable{true};\n'
+        'static bool nm_v2_use_compiler_service(void) {\n'
+        '    static const bool wanted = []() {\n'
+        '        const char *inside = getenv("NATIVE_METAL_COMPILE_INSIDE"), *prog = getprogname();\n'
+        '        return !(inside && inside[0] == \'1\') && !(prog && strcmp(prog, "WindowServer") == 0);\n'
+        '    }();\n'
+        '    return wanted && sNMV2ServiceUsable.load(std::memory_order_relaxed);\n'
+        '}\n\n'
+        '- (id<MTLLibrary>)_nmV2WrapAppleLibrary:(id)mtlLib sourceName:(const char *)srcName error:(NSError **)error {\n',
+    )
+    replace_once(
+        mm,
+        '        NSString *warnings = nil;\n        NSString *failure = nil;\n        const char *optStr = compileArgs.UTF8String ?: "";\n',
+        '        NSString *warnings = nil;\n        NSString *failure = nil;\n'
+        '        NSData *metallib = nil;\n'
+        '        Class serviceCls = nm_v2_use_compiler_service() ? nm_v2_device_superclass() : Nil;\n'
+        '        if (serviceCls && class_respondsToSelector(serviceCls, @selector(newLibraryWithSource:options:error:))) {\n'
+        '            MTLCompileOptions *serviceOptions = options;\n'
+        '            if (!serviceOptions) {\n'
+        '                // The language that nm_v2_msl_compile_args takes for a caller without options.\n'
+        '                serviceOptions = [MTLCompileOptions new];\n'
+        '                serviceOptions.languageVersion = MTLLanguageVersion3_1;\n'
+        '            }\n'
+        '            NSError *serviceError = nil;\n'
+        '            struct objc_super serviceSup = { self, serviceCls };\n'
+        '            id appleLib = CFBridgingRelease(\n'
+        '                ((void *(*)(struct objc_super *, SEL, NSString *, MTLCompileOptions *, NSError **))objc_msgSendSuper)(\n'
+        '                    &serviceSup, @selector(newLibraryWithSource:options:error:), source, serviceOptions, &serviceError));\n'
+        '            if (appleLib) {\n'
+        '                NSError *wrapError = nil;\n'
+        '                if (id<MTLLibrary> wrapped = [self _nmV2WrapAppleLibrary:appleLib sourceName:"newLibraryWithSource:" error:&wrapError]) {\n'
+        '                    if ([wrapped isKindOfClass:[NMV2Library class]]) metallib = ((NMV2Library *)wrapped)->_metallibData;\n'
+        '                }\n'
+        '            } else {\n'
+        '                const NMV2ServiceAnswer answer = nm_v2_service_answer(serviceError.localizedDescription.UTF8String);\n'
+        '                if (answer != NMV2ServiceAnswer::Unreachable) {\n'
+        '                    nm_v2_oslog_err("newLibraryWithSource failed (compiler service): %.240s", serviceError.localizedDescription.UTF8String ?: "");\n'
+        '                    if (error) *error = serviceError;\n'
+        '                    return nil;\n'
+        '                }\n'
+        '                sNMV2ServiceUsable.store(false, std::memory_order_relaxed);\n'
+        '                nm_v2_diag_logf("compiler service not reachable, compiling inside: %.200s", serviceError.localizedDescription.UTF8String ?: "nil");\n'
+        '            }\n'
+        '        }\n'
+        '        const char *optStr = compileArgs.UTF8String ?: "";\n',
+    )
+    replace_once(
+        mm,
+        '        static std::mutex sPcmInitLock;\n        NSData *metallib = nil;\n        if (!sPcmReady.load(std::memory_order_acquire)) {\n',
+        '        static std::mutex sPcmInitLock;\n        if (metallib) {\n            // The service has done it.\n        } else if (!sPcmReady.load(std::memory_order_acquire)) {\n',
+    )
     descriptors = nm / 'cpp/pm4-a740/src/descriptors_a740.cpp'
     replace_once(
         descriptors,
@@ -697,6 +835,513 @@ def patch_nativemetal_for_x145(nm: Path) -> None:
         '    #[test]\n    fn stage_b_run9_followup_regressions',
     )
     print('Patched UniXNU/NativeMetal for Adreno X1-45 (0x43030c00 / Mesa 0xffff43030c00)', flush=True)
+
+
+def finish_pictures(nm: Path) -> None:
+    """A picture that the CPU copies out of a texture is complete.
+
+    Two photos of Photo Booth (1440x960, a14-usb-65) were black above a ragged line: Core Image copied the picture row by row while the
+    GPU still drew it. Which wait ended early is not known. So getBytes: waits by itself for the jobs that use the texture, looks once
+    more after the copy, and says in the log what it found; and a wait that the kernel refuses is tried again before it counts as a fault.
+    """
+    ffi = nm / 'rust/native-metal-v2-ffi/src/lib.rs'
+    replace_once(
+        ffi,
+        '#[unsafe(no_mangle)]\npub extern "C" fn nm_v2_device_set_priority(\n',
+        """/// Waits for fences that the kernel refused, not counting those that ran out of time: how many, and its last answer.
+static WAIT_REFUSALS: AtomicU64 = AtomicU64::new(0);
+static WAIT_LAST_REFUSAL: AtomicU64 = AtomicU64::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nm_v2_wait_refusals(out_last: *mut u32) -> u64 {
+    if !out_last.is_null() {
+        unsafe { *out_last = WAIT_LAST_REFUSAL.load(Ordering::Relaxed) as u32 };
+    }
+    WAIT_REFUSALS.load(Ordering::Relaxed)
+}
+
+/// Waits until the GPU is done with every job that uses this resource or the one it is a view of. `out_fence` is the last such job that was
+/// not finished yet, 0 if there was none.
+#[unsafe(no_mangle)]
+pub extern "C" fn nm_v2_resource_wait_gpu(
+    dev: *mut NmV2Device,
+    token_id: u64,
+    token_generation: u32,
+    token_kind: u16,
+    token_flags: u16,
+    timeout_ns: u64,
+    out_fence: *mut u64,
+) -> i32 {
+    guard_ffi(|| {
+        if !out_fence.is_null() {
+            unsafe { *out_fence = 0 };
+        }
+        if dev.is_null() || token_id == 0 {
+            return NM_V2_ERR_INVALID_ARG;
+        }
+        let mut last = 0u64;
+        {
+            let d = unsafe { &*dev };
+            let Ok(mut g) = d.inner.lock() else {
+                return NM_V2_ERR_FAULT;
+            };
+            g.poll_status_page_retire();
+            let tok = token_from_raw(token_id, token_generation, token_kind, token_flags);
+            for t in [tok, g.root_bo_token(tok)] {
+                if let Ok(res) = g.registry.get_live(t) {
+                    res.last_use_fences.for_each_fence(|f| last = last.max(f.value));
+                }
+            }
+        }
+        if last == 0 {
+            return NM_V2_OK;
+        }
+        if !out_fence.is_null() {
+            unsafe { *out_fence = last };
+        }
+        nm_v2_wait_fence(dev, last, timeout_ns)
+    })
+}
+
+/// Drops what the CPU's caches hold of a resource, whatever the driver believes about them.
+#[unsafe(no_mangle)]
+pub extern "C" fn nm_v2_resource_refresh_cpu_view(
+    dev: *mut NmV2Device,
+    token_id: u64,
+    token_generation: u32,
+    token_kind: u16,
+    token_flags: u16,
+) -> i32 {
+    guard_ffi(|| {
+        if dev.is_null() || token_id == 0 {
+            return NM_V2_ERR_INVALID_ARG;
+        }
+        let d = unsafe { &*dev };
+        let Ok(mut g) = d.inner.lock() else {
+            return NM_V2_ERR_FAULT;
+        };
+        let root = g.root_bo_token(token_from_raw(token_id, token_generation, token_kind, token_flags));
+        match g.backend.make_cpu_visible(root) {
+            Ok(()) => NM_V2_OK,
+            Err(_) => NM_V2_ERR_BACKEND,
+        }
+    })
+}
+
+/// The kernel's wait for a fence, tried again for up to 100 ms when it answers anything but "done" or "time ran out" while the GPU is fine.
+#[cfg(all(target_os = "macos", not(test), not(feature = "host-mock")))]
+fn wait_fence_patiently(
+    d: &NmV2Device,
+    connect: backend_xnu_adreno::transport::iokit::IoConnect,
+    selector: u32,
+    fence_value: u64,
+    timeout_ns: u64,
+) -> Result<(), backend_xnu_adreno::XnuAdrenoError> {
+    let began = std::time::Instant::now();
+    loop {
+        let left = timeout_ns.saturating_sub(began.elapsed().as_nanos() as u64);
+        let err = match backend_xnu_adreno::transport::iokit::wait_fence_tunnel_raw(connect, selector, fence_value, left) {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        let backend_xnu_adreno::XnuAdrenoError::IoKitError { status, .. } = &err else {
+            return Err(err);
+        };
+        if *status == K_IORETURN_TIMEOUT {
+            return Err(err);
+        }
+        WAIT_LAST_REFUSAL.store(u64::from(*status as u32), Ordering::Relaxed);
+        WAIT_REFUSALS.fetch_add(1, Ordering::Relaxed);
+        let page = d
+            .status_page_ptr
+            .and_then(|p| XnuAdrenoBackend::<ActiveTransport>::peek_status_page_retired(p));
+        match page {
+            Some((flags, submitted, retired, _)) if (flags & backend_xnu_adreno::abi::status_page::FLAG_POISONED) == 0 => {
+                let f = fence_value as u32;
+                if (submitted.wrapping_sub(f) as i32) >= 0 && (retired.wrapping_sub(f) as i32) >= 0 {
+                    return Ok(());
+                }
+            }
+            _ => return Err(err),
+        }
+        if began.elapsed() >= std::time::Duration::from_millis(100) {
+            return Err(err);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nm_v2_device_set_priority(
+""",
+    )
+    replace_once(
+        ffi,
+        '                    match backend_xnu_adreno::transport::iokit::wait_fence_tunnel_raw(\n'
+        '                        connect,\n'
+        '                        selector,\n'
+        '                        fence_value,\n'
+        '                        timeout_ns,\n'
+        '                    ) {\n'
+        '                        Ok(()) => {\n'
+        '                            if let Some(sp_ptr) = d.status_page_ptr {\n',
+        '                    match wait_fence_patiently(d, connect, selector, fence_value, timeout_ns) {\n'
+        '                        Ok(()) => {\n'
+        '                            if let Some(sp_ptr) = d.status_page_ptr {\n',
+    )
+    replace_once(
+        ffi,
+        '    #[test]\n    fn stage_b_run9_followup_regressions',
+        """    #[test]
+    fn wait_for_the_jobs_of_a_resource() {
+        let mock = backend_xnu_adreno::transport::MockXnuTransport::default();
+        let dev = device_create_with_backend(XnuAdrenoBackend::new(mock, 1).expect("connect mock backend"));
+        let mut res = NmV2ResourceInfo::default();
+        assert_eq!(
+            nm_v2_resource_alloc(dev, ResourceKind::Buffer as u16, 4096, 4096, PixelFormat::None as u16, 4096, 1, 4096, 0, &mut res),
+            NM_V2_OK
+        );
+        let wait = |fence: &mut u64| {
+            nm_v2_resource_wait_gpu(dev, res.token_id, res.token_generation, res.token_kind, res.token_flags, 1_000_000_000, fence)
+        };
+        let mut fence = 7u64;
+        assert_eq!(wait(&mut fence), NM_V2_OK);
+        assert_eq!(fence, 0, "no job uses it");
+        assert_eq!(
+            nm_v2_resource_refresh_cpu_view(dev, res.token_id, res.token_generation, res.token_kind, res.token_flags),
+            NM_V2_OK
+        );
+        // A job on it that the driver has submitted and not seen finished.
+        let as_gen = unsafe { (*dev).inner.lock().unwrap().backend.address_space_generation() };
+        let job = NmFenceToken::new(BackendKind::XnuAdreno as u32, 0, as_gen, 5);
+        {
+            let mut g = unsafe { (*dev).inner.lock().unwrap() };
+            let mut leases = metal_plan::resource::ResourceLeaseSet::default();
+            leases.insert_no_tx(token_from_raw(res.token_id, res.token_generation, res.token_kind, res.token_flags), 2);
+            g.registry.acquire_leases(&leases, job).unwrap();
+        }
+        let _ = wait(&mut fence);
+        assert_eq!(fence, 5, "the job that uses it");
+        nm_v2_device_destroy(dev);
+    }
+
+    #[test]
+    fn stage_b_run9_followup_regressions""",
+    )
+    replace_once(
+        nm / 'objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h',
+        'int32_t nm_v2_device_wait_idle(NmV2Device *dev, uint64_t timeout_ns);\n',
+        'int32_t nm_v2_device_wait_idle(NmV2Device *dev, uint64_t timeout_ns);\n'
+        'uint64_t nm_v2_wait_refusals(uint32_t *out_last);\n'
+        'int32_t nm_v2_resource_wait_gpu(NmV2Device *dev, uint64_t token_id, uint32_t token_generation, uint16_t token_kind,\n'
+        '                                uint16_t token_flags, uint64_t timeout_ns, uint64_t *out_fence);\n'
+        'int32_t nm_v2_resource_refresh_cpu_view(NmV2Device *dev, uint64_t token_id, uint32_t token_generation, uint16_t token_kind,\n'
+        '                                        uint16_t token_flags);\n',
+    )
+    mm = nm / 'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm'
+    # Command buffers that an app has committed and the driver has not handed to the GPU yet. One that waits for an event is not counted: the
+    # app may be about to send that event itself.
+    replace_once(mm, '    std::atomic<uint64_t> _diagInlineSubmitCount;\n',
+                 '    std::atomic<uint64_t> _diagInlineSubmitCount;\n    std::atomic<uint32_t> _committedNotSubmitted;\n')
+    replace_once(mm, '    _diagInlineSubmitCount.store(0ULL, std::memory_order_relaxed);\n',
+                 '    _diagInlineSubmitCount.store(0ULL, std::memory_order_relaxed);\n'
+                 '    _committedNotSubmitted.store(0u, std::memory_order_relaxed);\n')
+    replace_once(mm, '    BOOL _waitFlagAtCommit;\n', '    BOOL _waitFlagAtCommit;\n    BOOL _countedNotSubmitted;\n')
+    replace_once(mm, '        cb->_committedFlag = YES;\n        newlyCommitted = YES;\n',
+                 '        cb->_committedFlag = YES;\n        newlyCommitted = YES;\n'
+                 '        if (commitSt && !cb->_waitFlagAtCommit) {\n'
+                 '            cb->_countedNotSubmitted = YES;\n'
+                 '            commitSt->_committedNotSubmitted.fetch_add(1u, std::memory_order_acq_rel);\n'
+                 '        }\n')
+    replace_once(
+        mm,
+        '    NMV2DeviceState *st = nm_v2_state(_device);\n    uint64_t submittedFence = 0;\n    uint64_t lastAsyncSegFence = 0;\n',
+        '    NMV2DeviceState *st = nm_v2_state(_device);\n'
+        '    struct SubmittedScope {   // However this method ends, the command buffer is no longer one that waits to be submitted.\n'
+        '        NMV2CommandBuffer *cb;\n'
+        '        ~SubmittedScope() {\n'
+        '            if (!cb->_countedNotSubmitted) return;\n'
+        '            cb->_countedNotSubmitted = NO;\n'
+        '            if (NMV2DeviceState *state = cb->_deviceState) state->_committedNotSubmitted.fetch_sub(1u, std::memory_order_acq_rel);\n'
+        '        }\n'
+        '    } submittedScope{self};\n'
+        '    uint64_t submittedFence = 0;\n    uint64_t lastAsyncSegFence = 0;\n',
+    )
+    replace_once(
+        mm,
+        '- (void)getBytes:(void *)pixelBytes\n'
+        '     bytesPerRow:(NSUInteger)bytesPerRow\n'
+        '   bytesPerImage:(NSUInteger)bytesPerImage\n'
+        '      fromRegion:(MTLRegion)region\n'
+        '     mipmapLevel:(NSUInteger)level\n'
+        '           slice:(NSUInteger)slice {\n'
+        '    if (_desc && _desc.sampleCount > 1) {\n',
+        """// The GPU is done with a texture before the CPU copies it. Apps wait for their command buffer themselves, so this finds nothing to wait for
+// unless such a wait ended too early; then it says so.
+static void nm_v2_wait_for_drawing(NMV2Texture *tex, NSUInteger width, NSUInteger height) {
+    static std::atomic<uint32_t> sLines{0u}, sInVain{0u};
+    NMV2DeviceState *st = nm_v2_state(tex->_device);
+    NmV2Device *dev = nm_v2_dev_ptr(tex->_device, tex->_backendBox);
+    if (!dev || tex->_res.token_id == 0) return;
+    const uint64_t began = nm_v2_uptime_ns();
+    const uint32_t queued = st ? st->_committedNotSubmitted.load(std::memory_order_acquire) : 0u;
+    if (queued != 0u && tNMV2ActiveSubmitQueue == nullptr && sInVain.load(std::memory_order_relaxed) < 4u) {
+        while (st->_committedNotSubmitted.load(std::memory_order_acquire) != 0u) {
+            if (nm_v2_uptime_ns() - began > 50000000ULL) {
+                sInVain.fetch_add(1u, std::memory_order_relaxed);
+                break;
+            }
+            usleep(200);
+        }
+    }
+    uint64_t fence = 0;
+    const int32_t rc = nm_v2_resource_wait_gpu(dev, tex->_res.token_id, tex->_res.token_generation, tex->_res.token_kind,
+                                               tex->_res.token_flags, 2000000000ULL, &fence);
+    const uint64_t waited = (nm_v2_uptime_ns() - began) / 1000ULL;
+    if (rc == NM_V2_OK && (fence == 0 || waited < 200ULL) && queued == 0u) return;
+    if (sLines.fetch_add(1u, std::memory_order_relaxed) >= 12u) return;
+    uint32_t last = 0;
+    const uint64_t refusals = nm_v2_wait_refusals(&last);
+    nm_v2_oslog_err("getBytes %lux%lu came before its drawing was done: waited %llu us for job %llu, rc=%d, not submitted=%u, refused waits=%llu last=%x",
+                    (unsigned long)width, (unsigned long)height, (unsigned long long)waited,
+                    (unsigned long long)fence, rc, queued, (unsigned long long)refusals, last);
+}
+// Whether a copied picture is what the texture holds now, looked at in eight places of every eighth row.
+static BOOL nm_v2_copy_is_current(const uint8_t *from, uint64_t fromPitch, const uint8_t *to, uint64_t toPitch, size_t rowBytes, size_t rows) {
+    for (size_t y = 0; y < rows; y += 8) {
+        for (size_t i = 0; i < 8; ++i) {
+            const size_t x = ((rowBytes - 16) * i / 7) & ~(size_t)15;
+            if (memcmp(from + y * fromPitch + x, to + y * toPitch + x, 16) != 0) return NO;
+        }
+    }
+    return YES;
+}
+- (void)getBytes:(void *)pixelBytes
+     bytesPerRow:(NSUInteger)bytesPerRow
+   bytesPerImage:(NSUInteger)bytesPerImage
+      fromRegion:(MTLRegion)region
+     mipmapLevel:(NSUInteger)level
+           slice:(NSUInteger)slice {
+    if (_desc && _desc.sampleCount > 1) {
+""",
+    )
+    replace_once(
+        mm,
+        '    const NSUInteger dstImageStride = bytesPerImage ? bytesPerImage : (dstStride * copyBy);\n'
+        '    if (_iosurfaceShadowRoot) {\n'
+        '        // #510: Read directly from the real IOSurface',
+        '    const NSUInteger dstImageStride = bytesPerImage ? bytesPerImage : (dstStride * copyBy);\n'
+        '    nm_v2_wait_for_drawing(self, region.size.width, region.size.height);\n'
+        '    if (_iosurfaceShadowRoot) {\n'
+        '        // #510: Read directly from the real IOSurface',
+    )
+    old = ('        (const uint8_t *)_res.cpu_ptr, _res.size_bytes, srcStartOff, (uint64_t)srcPitch, texSliceStride, 0ULL,\n'
+           '        NO, (size_t)copyRow, (size_t)copyBy, (size_t)region.size.depth);\n'
+           '    if (backingSurf) {\n')
+    replace_once(
+        mm,
+        old,
+        old.replace(
+            '    if (backingSurf) {\n',
+            """    // A large picture that the GPU drew: look again, and copy again for as long as it still changes.
+    if (region.size.depth == 1 && copyRow >= 1024u && copyBy >= 256u && _desc &&
+        (_desc.usage & (MTLTextureUsageRenderTarget | MTLTextureUsageShaderWrite)) != 0 &&
+        srcStartOff + (uint64_t)srcPitch * (uint64_t)(copyBy - 1u) + (uint64_t)copyRow <= (uint64_t)_res.size_bytes) {
+        NmV2Device *lookDev = nm_v2_dev_ptr(_device, _backendBox);
+        const uint8_t *now = (const uint8_t *)_res.cpu_ptr + srcStartOff;
+        uint32_t copies = 1u;
+        for (; lookDev && copies < 20u; ++copies) {
+            (void)nm_v2_resource_refresh_cpu_view(lookDev, _res.token_id, _res.token_generation, _res.token_kind, _res.token_flags);
+            if (nm_v2_copy_is_current(now, srcPitch, (const uint8_t *)pixelBytes, dstStride, copyRow, copyBy)) break;
+            usleep(2000);
+            (void)nm_v2_copy_2d_rows_safe(
+                (uint8_t *)pixelBytes, UINT64_MAX, 0ULL, (uint64_t)dstStride, (uint64_t)dstImageStride, 0ULL,
+                (const uint8_t *)_res.cpu_ptr, _res.size_bytes, srcStartOff, (uint64_t)srcPitch, texSliceStride, 0ULL,
+                NO, (size_t)copyRow, (size_t)copyBy, (size_t)region.size.depth);
+        }
+        static std::atomic<uint32_t> sLines{0u};
+        if (copies > 1u && sLines.fetch_add(1u, std::memory_order_relaxed) < 12u) {
+            nm_v2_oslog_err("getBytes %lux%lu changed while it was copied, copied %u times", (unsigned long)region.size.width,
+                            (unsigned long)region.size.height, copies);
+        }
+    }
+    if (backingSurf) {
+""",
+        ),
+    )
+
+
+def report_lost_functions(nm: Path) -> None:
+    """Core Image gets its program, and the driver says and keeps what it could not make.
+
+    a14-usb-65 recorded green videos: for each frame Core Image asked for the program that writes the frame ("combine_420") and got nothing,
+    without a reason. This was written to find out why; the cause was the length of its name (keep_long_names). What stays: a ciKernelMain
+    that fails is handed out uncompiled, and the pipeline compiles it, as for functions that wait for
+    linked ones. Each loss is logged with a counter of its own (the driver's other messages end after 96 per program), an error always has a
+    text, and the first two libraries of a program are kept as a file for the next look.
+    """
+    mm = nm / 'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm'
+    # The lines that only describe surfaces used up the 96 that a program gets, and Photo Booth's refusals were never written.
+    replace_once(
+        mm,
+        '    static std::atomic<uint32_t> sOsLogCount{0};\n    const uint32_t seq = sOsLogCount.fetch_add(1u, std::memory_order_relaxed);\n'
+        '    if (seq >= 96u || !fmt) return;\n',
+        '    if (!fmt) return;\n    static std::atomic<uint32_t> sOsLogCount{0}, sSurfaces{0};\n'
+        '    const bool surface = strncmp(fmt, "target ", 7) == 0 || strncmp(fmt, "iosurface_", 10) == 0;\n'
+        '    const uint32_t seq = (surface ? sSurfaces : sOsLogCount).fetch_add(1u, std::memory_order_relaxed);\n'
+        '    if (seq >= (surface ? 24u : 96u)) return;\n',
+    )
+    header = ('- (id<MTLFunction>)newFunctionWithName:(NSString *)functionName\n'
+              '                        constantValues:(MTLFunctionConstantValues *)constantValues\n'
+              '                                 error:(NSError **)error {\n'
+              '    if (!functionName) {\n')
+    replace_once(mm, '@implementation NMV2Library\n', r"""// Keeps a library from which a function could not be made. Returns the file's name, or an empty text.
+static NSString *nm_v2_keep_library(NSData *library, uint32_t number) {
+    if (!library || library.length == 0 || library.length > (4u << 20)) return @"";
+    NSString *name = [NSString stringWithFormat:@"lost-%s-%d-%u.metallib", getprogname() ?: "program", (int)getpid(), number];
+    for (NSString *dir in @[ @"/private/var/tmp/NativeAdrenoMetal.cache", NSTemporaryDirectory() ?: @"/tmp" ]) {
+        NSString *path = [dir stringByAppendingPathComponent:name];
+        if ([library writeToFile:path atomically:NO]) return path;
+    }
+    return @"";
+}
+
+// Not through nm_v2_oslog_err: that one falls silent after 96 lines.
+static void nm_v2_note_lost_function(NSString *name, NSData *library, NSUInteger constants, NSError *why, const char *what) {
+    static std::atomic<uint32_t> sLost{0};
+    const uint32_t number = sLost.fetch_add(1u, std::memory_order_relaxed);
+    if (number >= 24u) return;
+    NSString *kept = number < 2u ? nm_v2_keep_library(library, number) : @"";
+    char line[768];
+    const int n = snprintf(line, sizeof(line), "NMV2ERR pid=%d seq=lost%u: function %.120s of a library of %lu bytes with %lu constants: %.360s; %s%s%s\n",
+                           (int)getpid(), number, name.UTF8String ?: "?", (unsigned long)library.length, (unsigned long)constants,
+                           why.localizedDescription.UTF8String ?: "no reason given", what, kept.length ? ", kept as " : "", kept.lastPathComponent.UTF8String ?: "");
+    if (n <= 0) return;
+    os_log_error(nm_v2_os_log(), "%{public}s", line);
+    const int fd = open("/private/var/tmp/NativeAdrenoMetal.cache/nmv2-err.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd >= 0) {
+        (void)!write(fd, line, std::min((size_t)n, sizeof(line) - 1u));
+        close(fd);
+    }
+}
+
+@implementation NMV2Library
+""")
+    replace_once(mm, header, r"""- (id<MTLFunction>)newFunctionWithName:(NSString *)functionName
+                        constantValues:(MTLFunctionConstantValues *)constantValues
+                                 error:(NSError **)error {
+    NSError *why = nil;
+    if (id<MTLFunction> made = [self _nmV2MakeFunctionNamed:functionName constantValues:constantValues error:&why]) return made;
+    if (!why) why = nm_make_library_error(MTLLibraryErrorCompileFailure, @"the driver gave no reason");
+    if (error) *error = why;
+    // Programs ask for functions that may not exist.
+    NMV2Function *proto = functionName ? _functions[functionName] : nil;
+    if (!proto) return nil;
+    const NSUInteger constants = proto->_declaredFunctionConstantIndices.count;
+#if NM_V2_HAS_AIR_COMPILER
+    if ([functionName isEqualToString:@"ciKernelMain"] && _metallibData.length > 0) {
+        NMV2Function *later = [[NMV2Function alloc] init];
+        later->_device = _device;
+        later->_parentLibrary = self;
+        later->_name = [proto->_name copy];
+        later->_functionType = proto->_functionType;
+        later->_metallibData = _metallibData;
+        later->_dependentLibraries = proto->_dependentLibraries;
+        later->_constantValuesSnapshot = constantValues ? [constantValues copy] : nil;
+        memcpy(later->_bitCodeHash, proto->_bitCodeHash, 32);
+        [later _copyFunctionConstantMetadataFrom:proto];
+        nm_v2_note_lost_function(functionName, _metallibData, constants, why, "left to the pipeline");
+        if (error) *error = nil;
+        return later;
+    }
+#endif
+    nm_v2_note_lost_function(functionName, _metallibData, constants, why, "refused");
+    return nil;
+}
+- (id<MTLFunction>)_nmV2MakeFunctionNamed:(NSString *)functionName
+                           constantValues:(MTLFunctionConstantValues *)constantValues
+                                    error:(NSError **)error {
+    if (!functionName) {
+""")
+
+
+def list_written_buffers_first(nm: Path) -> None:
+    """A submission with more buffers than its list holds says at least all that it writes.
+
+    The kernel takes 40 buffers with their use. With more the list was cut anywhere, so nobody could tell what the job writes, and a program
+    that reads a picture waited for it in any case (package/yoga-usb/A14SurfaceLock.h). Video calls did that for most camera pictures.
+    """
+    adreno = nm / 'rust/backend-xnu-adreno/src'
+    replace_once(
+        adreno / 'abi.rs',
+        '    pub const REASON_TOO_MANY_ACCESSES: u32 = 1 << 4;',
+        '    pub const REASON_WRITES_LISTED: u32 = 1 << 7; // too many, but the written ones come first and are all there\n'
+        '    pub const REASON_TOO_MANY_ACCESSES: u32 = 1 << 4;',
+    )
+    replace_once(
+        adreno / 'lib.rs',
+        '            let send_count = if resolved_imports.len() > max_entries {\n'
+        '                complete = false;\n'
+        '                reasons |= manifest_flags::REASON_TOO_MANY_ACCESSES;\n',
+        '            let send_count = if resolved_imports.len() > max_entries {\n'
+        '                complete = false;\n'
+        '                reasons |= manifest_flags::REASON_TOO_MANY_ACCESSES;\n'
+        '                resolved_imports.sort_by_key(|e| !e.2);\n'
+        '                if !resolved_imports[max_entries].2 {\n'
+        '                    reasons |= manifest_flags::REASON_WRITES_LISTED;\n'
+        '                }\n',
+    )
+
+
+def keep_long_names(nm: Path) -> None:
+    """A function's name is kept whole, however long it is.
+
+    The list of a library's functions had room for 255 characters of a name. Core Image names the program for a video frame after all of its
+    steps, "ci_ci_combine_420_affine_colormatrix_...", 397 characters for the four copies of an enlarged picture. The library was built, but
+    held the program under the cut name, so newFunctionWithName: found nothing, and the frame stayed empty, which shows as green.
+    """
+    replace_once(
+        nm / 'cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h',
+        'typedef struct NmAirFunctionDesc {\n    char     name[256];\n',
+        'typedef struct NmAirFunctionDesc {\n    const char *name;       /* whole, in the block that nm_air_metallib_free_functions frees */\n',
+    )
+    cabi = nm / 'cpp/air-to-nir/src/air_to_nir_cabi.cpp'
+    replace_once(
+        cabi,
+        '    auto *arr = static_cast<NmAirFunctionDesc *>(\n'
+        '        std::calloc(arc.functions.size(), sizeof(NmAirFunctionDesc)));\n'
+        '    if (!arr) return NM_AIR_ERR_OUT_OF_MEMORY;\n',
+        '    size_t name_bytes = 0;\n'
+        '    for (const auto &f : arc.functions) name_bytes += f.name.size() + 1u;\n'
+        '    auto *arr = static_cast<NmAirFunctionDesc *>(\n'
+        '        std::calloc(1, arc.functions.size() * sizeof(NmAirFunctionDesc) + name_bytes));\n'
+        '    if (!arr) return NM_AIR_ERR_OUT_OF_MEMORY;\n'
+        '    char *name = reinterpret_cast<char *>(arr + arc.functions.size());\n',
+    )
+    replace_once(
+        cabi,
+        '        std::snprintf(arr[i].name, sizeof(arr[i].name), "%s", f.name.c_str());\n',
+        '        std::memcpy(name, f.name.c_str(), f.name.size() + 1u);\n'
+        '        arr[i].name = name;\n'
+        '        name += f.name.size() + 1u;\n',
+    )
+    # A program that asks without a place for the reason only sees "nothing", and so did the log.
+    replace_once(
+        nm / 'objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm',
+        '    if (!functionName) return nil;\n    NMV2Function *proto = _functions[functionName];\n    if (!proto) return nil;\n'
+        '    if (proto->_ir3Bytecode.length > 0) return proto;\n',
+        '    if (!functionName) return nil;\n    NMV2Function *proto = _functions[functionName];\n'
+        '    if (!proto) {\n'
+        '        static std::atomic<uint32_t> sMissing{0};\n'
+        '        if (sMissing.fetch_add(1u, std::memory_order_relaxed) < 4u) {\n'
+        '            NSString *why = [NSString stringWithFormat:@"no such function, %lu characters asked for, %lu functions here",\n'
+        '                                                       (unsigned long)functionName.length, (unsigned long)_functions.count];\n'
+        '            nm_v2_note_lost_function(functionName, _metallibData, 0, nm_make_library_error(MTLLibraryErrorFunctionNotFound, why), "refused");\n'
+        '        }\n'
+        '        return nil;\n'
+        '    }\n'
+        '    if (proto->_ir3Bytecode.length > 0) return proto;\n',
+    )
 
 
 def verified_cdhash(path: Path) -> str:
@@ -817,6 +1462,10 @@ def main():
     nm_src = tree / '.cache/gpu-reference/NativeMetal'
     checkout(nm_src, NATIVEMETAL_PIN)
     patch_nativemetal_for_x145(nm_src)
+    finish_pictures(nm_src)
+    report_lost_functions(nm_src)
+    keep_long_names(nm_src)
+    list_written_buffers_first(nm_src)
 
     # 3. Build Rust native-metal-v2-ffi for arm64e-apple-darwin (zero Vulkan/Turnip).
     cargo_path = shutil.which('cargo') or str(Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo')) / 'bin/cargo')

@@ -33,6 +33,17 @@ public:
     // to get there take turns, eight rounds each, and the one that worked is kept: the processor writes no log of the charging, which takes a
     // good part of that time; the same and it is kept awake; it writes all of the log; the same and it is asked for the log all the time.
     static constexpr uint32_t kChargerPort = 1, kLoopMs = 2500, kWayRounds = 8, kWays = 4;
+    // In a14-usb-49 a charger was only ever accepted in its first talk after it was plugged in, never after it had started over, whatever the
+    // way, and that first talk is the one the log never had. So the processor writes its log while the port is empty and for a charger's first
+    // rounds, and fresh() says once that a charger is new, for reading that log closely. After those rounds the ways take turns as before.
+    static constexpr uint32_t kFreshRounds = 2;
+    // a14-usb-54 asked the battery without a pause during a new charger's first rounds, to slow the firmware's bus to the chip: no help.
+
+    // A dock or a screen that takes DisplayPort on the second USB-C port, from "how to use the lines": the pins (3 and 5 all four lanes, 4 and 6 two
+    // of them and USB 3), kScreen when it says that a screen is there, the way up, and from bit 8 on a number that grows with each message. 0
+    // without one. A14Hdmi.cpp reads it.
+    static constexpr uint32_t kScreen = 0x40, kScreenTurned = 0x80;
+    uint32_t screen = 0, screens = 0;
 
     PortStatus port[kPorts] = {};
     bool known[kPorts] = {}, missing[kPorts] = {};
@@ -55,6 +66,7 @@ public:
         if (came) {
             came = false;
             loops = loops && now - loopAt < kLoopMs ? loops + 1 : 1;
+            if (loops == 1) isFresh = true;
             loopAt = now;
         }
         if (stirred) {
@@ -69,6 +81,12 @@ public:
     uint32_t way() const { return (first + (loops ? (loops - 1) / kWayRounds : 0)) % kWays; }
     static bool verbose(uint32_t way) { return way >= 2; }              // the processor writes its log
     bool looping(uint32_t now) const { return loops && now - loopAt < kLoopMs; }
+    bool logs() const { return loops <= kFreshRounds || verbose(way()); }
+    bool fresh() {
+        const bool is = isFresh;
+        isFresh = false;
+        return is;
+    }
     bool awake(uint32_t now) const { return way() == 1 && looping(now); }
     bool load(uint32_t now) const { return way() == 3 && looping(now); }
 
@@ -80,6 +98,12 @@ public:
         loops = 0;
         return true;
     }
+
+    // Asks the processor to talk to docks and screens about video. Its firmware does that only once these four are on together: connected, the
+    // partner changed, the power's direction, the kind of power (0x5804 in ppm_proccess_immediate_command of qcadsp8380.mbn). We had left out
+    // the partner, so no dock was ever asked. Waits for something that takes power, so that a start and the drive's port see no difference.
+    void wantVideo() { video = true; }
+    bool videoAsked() const { return videoSent; }
 
     // The message to send now, as a number of bytes in out[kMostBytes / 4], or 0. now counts in ms.
     A14_PORT_RARE uint32_t next(uint32_t now, uint32_t *out) {
@@ -107,6 +131,7 @@ public:
             }
         }
         if (since && now - since < kGapMs) return 0;
+        if (step == kIdle && video && !videoSent) step = kEnable;
         if (step == kIdle) {
             // At least 3 s between two rounds.
             if (rounds && now - asked < (due ? kRestMs : kAgainMs)) return 0;
@@ -125,8 +150,9 @@ public:
         }
         for (uint32_t i = 3; i < kMostBytes / 4; ++i) out[i] = 0;
         waiting = out[2] = kWrite;
-        // Tell about: a command is done, the charger, the kind of power, its direction, connected.
-        out[3 + 2] = step == kEnable ? 5 | 1u << 16 | 1u << 17 | 1u << 18 | 1u << 28 | 1u << 30 :
+        // Tell about: a command is done, the charger, the kind of power, its direction, connected; for video also the partner.
+        if (step == kEnable) videoSent = video;
+        out[3 + 2] = step == kEnable ? 5 | 1u << 16 | 1u << 17 | 1u << 18 | 1u << 28 | 1u << 30 | (video ? 1u << 27 : 0) :
                      step == kStatus ? 0x12 | (at + 1) << 16 :
                      4 | 1u << 17 | (cci & 0xfe ? 1u << 16 : 0);
         return 12 + room + 4;
@@ -138,6 +164,12 @@ public:
             ++lines;
             stirred = true;
             if (data[12] < kPorts) toldDone |= 1u << data[12];
+            if (data[12] == kChargerPort && bytes >= 24) {
+                const uint32_t pins = data[20] & 0x3f;
+                const bool there = word(data, 2) >> 16 == 0xff01 && data[14] >= 2 && data[13] < 2 && pins;
+                screens += there;
+                screen = there ? pins | (data[20] & kScreen) | (data[13] ? kScreenTurned : 0) | screens << 8 : 0;
+            }
             if (data[12] == kChargerPort) {
                 if (data[14]) came = true;
                 else loops = 0;                                           // nothing is in the port
@@ -182,7 +214,7 @@ public:
         uint32_t changed = 0;
         const bool bad = is >> 30 & 1 || is >> 25 & 1;
         if (step == kStatus) {
-            if (bad) missing[at] = true;
+            if (bad) missing[at] = !known[at];                          // one that has answered before is asked again in the next round
             else {
                 const PortStatus now = {{word(memory, 4), word(memory, 5), word(memory, 6)}};
                 // The lower half says what changed since the last question.
@@ -190,6 +222,7 @@ public:
                                   !((now.word[2] ^ port[at].word[2]) & 3);
                 if (!same) changed = at + 1;
                 port[at] = now;
+                if (at == kChargerPort && now.gives()) wantVideo();
                 known[at] = true;
             }
             while (++at < kPorts && missing[at]) {}
@@ -199,10 +232,26 @@ public:
         return changed;
     }
 
+    // Whether this message says how to use a port's lines and differs from the last one for that port, for the log. The same one comes about once
+    // a second with a charger that isn't accepted. A screen or a dock with one has the vendor ff01 and its pins and "plugged in" in byte 20.
+    A14_PORT_RARE bool differs(const uint8_t *data, uint32_t bytes) {
+        if (bytes < 24 || word(data, 0) != kLines || (word(data, 2) & 0xff) != kLinesNews || data[12] >= kPorts) return false;
+        uint32_t *old = said[data[12]];
+        const uint32_t is[4] = {word(data, 2), word(data, 3), word(data, 4), word(data, 5)};
+        bool other = false;
+        for (uint32_t i = 0; i < 4; ++i) {
+            other |= old[i] != is[i];
+            old[i] = is[i];
+        }
+        return other;
+    }
+
 private:
+    uint32_t said[kPorts][4] = {};
     enum Step : uint32_t { kFirst, kEnable, kStatus, kThanks, kIdle, kStopped };
     uint32_t step = kFirst, after = kIdle, waiting = 0, since = 0, asked = 0, looks = 0, room = 0, at = 0, listening = 0, toldDone = 0;
-    bool due = true, stirred = false, quickNow = false, came = false;
+    bool video = false, videoSent = false;
+    bool due = true, stirred = false, quickNow = false, came = false, isFresh = false;
     uint32_t stirredAt = 0, quickAt = 0, loopAt = 0;
 
     // A command that failed is left out; the next round starts anew.

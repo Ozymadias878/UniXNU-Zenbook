@@ -7,7 +7,8 @@
 //
 // Bus: uint32_t display(uint32_t reg), void display(uint32_t reg, uint32_t value)   the controller, from 0xae01000
 //      uint32_t clocks(uint32_t reg)                                                its clock controller, from 0xaf00000
-//      uint64_t now()   nanoseconds;   void sleep(uint32_t us);   void say(const char *format, ...)
+//      uint64_t now()   nanoseconds;   void sleep(uint32_t us);
+//      void pause(uint32_t us)   without giving the core away;   void say(const char *format, ...)
 #pragma once
 #include <stdint.h>
 
@@ -22,6 +23,7 @@ struct Beam {
     uint32_t output = 0, total = 0, first = 0, height = 0, lineNs = 0;
     uint32_t leastUs = 2000, mostUs = 6000;        // what copies take
     uint32_t stuck = 0;
+    uint32_t oversleptUs = 0;                      // how late a sleep ends, at worst
     // For the log.
     uint32_t waits = 0, waitedUs = 0, missed = 0, early = 0, late = 0;
     uint64_t begun = 0;                            // what refreshBegan said last
@@ -95,6 +97,26 @@ struct Beam {
         if (at >= open && at <= close) return 0;
         return (open + 1 + total - at) % total;
     }
+    // The time in which a copy may begin. A picture of the panel's own size is copied in less than half a millisecond, and the panel rests for
+    // another half between two refreshes, so there it is shorter than a sleep may be late. Then the sleep ends early, and the rest is watched.
+    uint32_t openUs() const {
+        const uint32_t closed = rowsToWait(0);
+        return closed ? uint32_t(uint64_t(total - closed) * lineNs / 1000) : 0;
+    }
+    void sleepRows(uint32_t rows) {
+        const uint32_t us = uint32_t(uint64_t(rows) * lineNs / 1000) + 1, open = openUs();
+        const uint32_t spare = oversleptUs * 2 < open ? 0 : oversleptUs < 1500 ? oversleptUs + 100 : 1600;
+        uint64_t before = bus.now();
+        const uint64_t until = before + uint64_t(us) * 1000;
+        if (us > spare) {
+            bus.sleep(us - spare);
+            const uint64_t now = bus.now(), slept = (now - before) / 1000;
+            const uint32_t over = slept > us - spare ? uint32_t(slept - (us - spare)) : 0;
+            oversleptUs = over > oversleptUs ? over : oversleptUs - (oversleptUs - over) / 64;
+            before = now;
+        }
+        for (; spare && before < until; before = bus.now()) bus.pause(20);
+    }
     // Returns when a copy may begin, with the place of the reader.
     uint32_t wait() {
         if (!on) return 0;
@@ -104,7 +126,7 @@ struct Beam {
             const uint32_t rows = rowsToWait(at);
             if (!rows) break;
             if (tries == 4) { ++missed; break; }
-            bus.sleep(uint32_t(uint64_t(rows) * lineNs / 1000) + 1);
+            sleepRows(rows);
             const uint32_t then = place();
             stuck = then == at ? stuck + 1 : 0;
             if (stuck == 8) {
@@ -124,7 +146,7 @@ struct Beam {
         const uint32_t rows = uint32_t(uint64_t(us) * 1000 / lineNs);
         if (at < height && rows < height - at) ++early;            // overtook the reader
         if (rows > total - at + height) ++late;                    // the next refresh overtook it
-        leastUs = us < leastUs ? us : leastUs + (us - leastUs) / 16;
+        leastUs = us < leastUs ? us : leastUs + (us - leastUs + 255) / 256;   // the clocks of the cores change, so a fast copy may follow slow ones
         mostUs = us > mostUs ? us : mostUs - (mostUs - us) / 64;
     }
 };

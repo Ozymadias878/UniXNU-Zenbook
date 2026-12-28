@@ -74,6 +74,16 @@ int main()
         {false, Bytes{3, 0x40, 0, 4, 1, 2, 3, 4}},      // sound
         {true, command(0x0406, {0x40, 0, 0x13})},
         {true, command(0x2014, {0xff, 0xff, 0xff, 0xff, 7})},
+        // A call: macOS asks for its sound, two pieces go out, three come in, one of them damaged.
+        {true, command(0x0428, {0x40, 0, 0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 0x0a, 0, 0x60, 0, 1, 0xc8, 3})},
+        {true, command(0x043d, Bytes{0x40, 0} + fill(0, 8) + Bytes{2} + fill(0, 39) + Bytes{0, 0, 0, 0, 0x0d, 0, 0xc8, 3, 2})},
+        {false, event(0x2c, Bytes{0, 0x81, 0} + address + Bytes{2, 12, 4, 60, 0, 60, 0, 2})},
+        {true, Bytes{3, 0x81, 0, 4} + fill(0x5a, 4)},
+        {false, Bytes{3, 0x81, 0, 4} + fill(0x5a, 4)},
+        {false, Bytes{3, 0x81, 0x10, 4} + fill(0x5a, 4)},
+        {true, Bytes{3, 0x81, 0, 4} + fill(0x5a, 4)},
+        {false, Bytes{3, 0x81, 0, 4} + fill(0x5a, 4)},
+        {false, event(0x05, {0, 0x81, 0, 0x13})},
     };
     const std::vector<std::string> expected = {
         "link: mac: connect (LE) list=0 own type=1 peer type=1 modes=1 scan=96/48 interval=24-40 latency=0 timeout=42",
@@ -104,6 +114,11 @@ int main()
         "link: chip: command 2043 failed, status=12",
         "link: mac: disconnect 40, reason 13",
         "link: mac: LE may use 35 channels",
+        "link: mac: call sound for 40, format=60 packets=3c8",
+        "link: mac: call sound for 40, coding=2 way=0/0 packets=3c8",
+        "link: chip: call sound status=00 handle=81 kind=2 interval=12 pieces=60/60 coding=2",
+        "link: chip: disconnected 81 status=00 reason=13; asked mac=0 device=0, sent by itself=0, last question=00 answered=1",
+        "link: call sound was 2 pieces from the mac, 3 from the device, 1 of them damaged",
     };
     std::mt19937 random(1);
     for (unsigned most : {1u, 2u, 3u, 7u, 16u, 100u, 2048u}) {
@@ -125,7 +140,7 @@ int main()
             lines.erase(lines.begin() + long(i));
             ++firsts;
         }
-        CHECK(firsts == 6);
+        CHECK(firsts == 8);
         for (size_t i = 0; i < lines.size() || i < expected.size(); ++i) {
             const std::string is = i < lines.size() ? lines[i] : "", want = i < expected.size() ? expected[i] : "";
             if (is != want) { std::printf("line %zu\n is   %s\n want %s\n", i, is.c_str(), want.c_str()); return 1; }
@@ -136,15 +151,16 @@ int main()
     std::vector<std::string> lines;
     a14::BtTrace<Say> trace(Say{&lines});
     for (unsigned round = 0; round < 300000; ++round) {
-        Bytes b(random() % 24);
+        Bytes b(random() % 72);
         for (uint8_t &x : b) x = uint8_t(random());
-        static constexpr uint16_t kOps[] = {0x0406, 0x042b, 0x0434, 0x200d, 0x2043, 0x2011, 0x2013, 0x202d, 0x2032};
+        static constexpr uint16_t kOps[] = {0x0406, 0x042b, 0x0434, 0x200d, 0x2043, 0x2011, 0x2013, 0x202d, 0x2032, 0x0428, 0x0429, 0x043d, 0x043e, 0x042a};
         static constexpr uint16_t kChannels[] = {1, 4, 5, 6, 7};
         Bytes packet;
-        switch (random() % 4) {
-        case 0: packet = command(kOps[random() % 9], b); break;
+        switch (random() % 5) {
+        case 0: packet = command(kOps[random() % 14], b); break;
         case 1: packet = event(uint8_t(random() % 0x60), b); break;
         case 2: packet = acl(uint16_t(random()), kChannels[random() % 5], b); break;
+        case 3: packet = Bytes{3, uint8_t(random()), uint8_t(random()), uint8_t(b.size())} + b; break;
         default: b.insert(b.begin(), uint8_t(random() % 0x2a)); packet = event(0x3e, b); break;
         }
         if (round == 200000) trace.reset();

@@ -1,0 +1,897 @@
+diff --git a/docs/reference/boot-configuration.md b/docs/reference/boot-configuration.md
+index 558372e..5a676a4 100644
+--- a/docs/reference/boot-configuration.md
++++ b/docs/reference/boot-configuration.md
+@@ -42,6 +42,7 @@ theme = "default"
+ | `fallback_timeout` | 10 | Timeout when no input device exists |
+ | `connect_all` | true | Calls `ConnectController` on every handle |
+ | `default` | first entry | Entry id or index |
++| `remember` | false | The entry that was booted last is the default. Stored in the UEFI variable `UniXNULastEntry`, written only when it changes |
+ 
+ ### [ui]
+ 
+@@ -50,6 +51,7 @@ theme = "default"
+ | `title` | `UniXNU` | Menu title |
+ | `scale` | 0 | Glyph scale. 0 selects automatically |
+ | `logo` | true | Draws the logo |
++| `details` | true | Version, configuration path, entry types and driver counts, in the default theme's landscape layout |
+ | `layout` | `auto` | `auto`, `landscape` or `portrait` |
+ | `portrait_below` | 800 | With `auto`, portrait when width / height times 1000 is below this value |
+ | `console` | `auto` | `auto`, `graphics`, `text` or `none` |
+@@ -74,6 +76,7 @@ enabled = true
+ | `path` | required | File path or `fv:<GUID>` |
+ | `args` | | Load options |
+ | `connect` | true | Connects controllers after the driver starts |
++| `entry` | | Entry id. The driver starts when that entry boots, not before the menu, and an XNU loader it installs is removed when the entry returns |
+ | `enabled` | true | `false` skips the entry |
+ 
+ A kit driver uses `file` instead of `path`.
+@@ -174,13 +177,16 @@ enabled = true
+ | `confirm` | Question shown before the entry boots. The entry never boots by countdown |
+ | `confirm_titles` | Optional choice titles. Requires `confirm` and `confirm_args` |
+ | `confirm_args` | One argument string per choice. The chosen string is appended to `args` |
+-| `action` | `reset`, `shutdown`, `exit` or `tools` for `action` entries |
++| `action` | `reset`, `shutdown`, `exit`, `tools` or `boot-next` for `action` entries |
++| `volume` | `usb` looks for `path` on USB storage when an `efi` entry boots, so the drive can be plugged in while the menu is shown |
+ | `enabled` | `false` skips the entry |
+ 
+ An entry with `confirm` boots only when Enter is pressed. Without choices, any other key cancels, and a machine without an input device cancels. With `confirm_titles`, Up and Down step through the choices and Cancel is selected first. The chosen `confirm_args` entry is appended to a copy of the entry's `args`.
+ 
+ When the default entry requires confirmation, the countdown falls back to the first entry that does not.
+ 
++`boot-next` finds the firmware's own active boot option for the file `path`, stores its number in `BootNext` and resets the machine. The file must exist on the partition that the option names. Use it for Windows: the TPM then measures the same boot path as without UniXNU. BitLocker asks for its recovery key when another program starts `bootmgfw.efi`.
++
+ The built-in configuration has `exit`, `reset`, `shutdown` and `tools` entries. `tools` opens a second-level menu listing the installed menu plugins. When no file is found, removable loaders are added in front of them.
+ 
+ ### [entry.chosen]
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Boot.c b/package/UniXNUPkg/Library/UniXNULib/Boot.c
+index 4b1e737..4122d8a 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Boot.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Boot.c
+@@ -25,6 +25,12 @@ RunAction (
+       UniXNULog ("action: shutdown");
+       gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+       break;
++    case UniXNUActionBootNext:
++      if (Entry->Path == NULL) {
++        return EFI_INVALID_PARAMETER;
++      }
++
++      return UniXNUBootNext (Entry->Path);
+     case UniXNUActionExit:
+       UniXNULog ("action: exit");
+       return EFI_SUCCESS;
+@@ -95,6 +101,40 @@ RunXnu (
+   return Status;
+ }
+ 
++//
++// An entry's own loader goes away when the entry comes back. Otherwise a boot manager on a rescue drive, started next, would
++// find this drive's loader first and hand its kernel to it.
++//
++STATIC
++VOID
++RetireLoader (
++  IN UNIXNU_CONFIG  *Config,
++  IN CONST CHAR8    *EntryId
++  )
++{
++  EFI_HANDLE  *Handles;
++  UINTN       Count;
++  UINTN       Index;
++  VOID        *Loader;
++
++  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gUniXNULoaderProtocolGuid, NULL, &Count, &Handles))) {
++    return;
++  }
++
++  for (Index = 0; Index < Count; Index++) {
++    if (!EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gUniXNULoaderProtocolGuid, &Loader))) {
++      gBS->UninstallProtocolInterface (Handles[Index], &gUniXNULoaderProtocolGuid, Loader);
++    }
++  }
++
++  FreePool (Handles);
++  for (Index = 0; Index < Config->DriverCount; Index++) {
++    if ((Config->Drivers[Index].EntryId != NULL) && (AsciiStrCmp (Config->Drivers[Index].EntryId, EntryId) == 0)) {
++      Config->Drivers[Index].Started = FALSE;
++    }
++  }
++}
++
+ EFI_STATUS
+ UniXNUBootEntry (
+   IN EFI_HANDLE  ImageHandle,
+@@ -114,6 +154,7 @@ UniXNUBootEntry (
+   UINTN                      ExitDataSize;
+   CHAR16                     *ExitData;
+   VOID                       *FirmwareFdt;
++  UNIXNU_INJECT_STATS        Stats;
+ 
+   UniXNULog ("boot: entry '%a' (%s)", (Entry->Id != NULL) ? Entry->Id : "?", Entry->Title);
+ 
+@@ -126,6 +167,26 @@ UniXNUBootEntry (
+     return RunAction (Entry);
+   }
+ 
++  if (Entry->OnUsb) {
++    //
++    // Looked up now and not at the start, so that the drive can be plugged in while the menu is shown.
++    //
++    UniXNUConnectAll ();
++    Entry->Volume = UniXNUFindUsbVolume (Config->Volume, Entry->Path);
++    if (Entry->Volume == NULL) {
++      UniXNULog ("boot: no USB drive has %s", Entry->Path);
++      return EFI_NO_MEDIA;
++    }
++  }
++
++  ZeroMem (&Stats, sizeof (Stats));
++  if (Entry->Id != NULL) {
++    UniXNUInjectDrivers (ImageHandle, Config, Entry->Id, &Stats);
++    if (Stats.DriversFailed != 0) {
++      return EFI_LOAD_ERROR;
++    }
++  }
++
+   Fdt          = NULL;
+   FdtSize      = 0;
+   Initrd       = NULL;
+@@ -163,6 +224,10 @@ UniXNUBootEntry (
+ 
+   if (Entry->Type == UniXNUEntryXnu) {
+     Status = RunXnu (Config, Entry, Fdt, FdtSize, Initrd, InitrdSize);
++    if (Stats.DriversLoaded != 0) {
++      RetireLoader (Config, Entry->Id);
++    }
++
+     goto Done;
+   }
+ 
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Config.c b/package/UniXNUPkg/Library/UniXNULib/Config.c
+index 59db487..3778634 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Config.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Config.c
+@@ -578,6 +578,7 @@ AddDriver (
+   Driver->Args    = UniXNUAsciiToUnicode (TomlGetString (Table, "args", NULL));
+   Driver->Connect = TomlGetBoolean (Table, "connect", TRUE);
+   Driver->Origin  = AsciiDup (Origin);
++  Driver->EntryId = AsciiDup (TomlGetString (Table, "entry", NULL));
+ }
+ 
+ STATIC
+@@ -1113,6 +1114,7 @@ AddEntry (
+   CONST CHAR8  *Type;
+   CONST CHAR8  *Action;
+   CONST CHAR8  *Path;
++  CONST CHAR8  *Volume;
+   TOML_NODE    *List;
+   TOML_NODE    *Item;
+   CHAR8        Origin[64];
+@@ -1150,6 +1152,8 @@ AddEntry (
+       Entry->Action = UniXNUActionExit;
+     } else if (AsciiStrCmp (Action, "tools") == 0) {
+       Entry->Action = UniXNUActionTools;
++    } else if (AsciiStrCmp (Action, "boot-next") == 0) {
++      Entry->Action = UniXNUActionBootNext;
+     } else {
+       ConfigError (Config, "%a: unknown action '%a'", Origin, Action);
+     }
+@@ -1158,10 +1162,19 @@ AddEntry (
+   }
+ 
+   Path = TomlGetString (Table, "path", NULL);
+-  if ((Entry->Type != UniXNUEntryAction) && (Path == NULL)) {
++  if (((Entry->Type != UniXNUEntryAction) || (Entry->Action == UniXNUActionBootNext)) && (Path == NULL)) {
+     ConfigError (Config, "%a: needs 'path'", Origin);
+   }
+ 
++  Volume = TomlGetString (Table, "volume", NULL);
++  if (Volume != NULL) {
++    if ((Entry->Type == UniXNUEntryEfi) && (AsciiStrCmp (Volume, "usb") == 0)) {
++      Entry->OnUsb = TRUE;
++    } else {
++      ConfigError (Config, "%a: volume must be 'usb', with type efi", Origin);
++    }
++  }
++
+   Entry->Path   = MakePath (UNIXNU_CONFIG_DIR, Path);
+   Entry->Args   = UniXNUAsciiToUnicode (TomlGetString (Table, "args", NULL));
+   Entry->Confirm = UniXNUAsciiToUnicode (TomlGetString (Table, "confirm", NULL));
+@@ -1390,11 +1403,13 @@ ApplyRoot (
+   Config->RotateSeconds   = (UINTN)MAX (0, TomlGetInteger (Boot, "rotate", 0));
+   Config->FallbackTimeout = (UINTN)MAX (1, TomlGetInteger (Boot, "fallback_timeout", 10));
+   Config->ConnectAll      = TomlGetBoolean (Boot, "connect_all", TRUE);
++  Config->Remember        = TomlGetBoolean (Boot, "remember", FALSE);
+ 
+   Ui              = TomlGet (Root, "ui");
+   Config->Title   = UniXNUAsciiToUnicode (TomlGetString (Ui, "title", "UniXNU"));
+   Config->Scale   = (UINTN)MAX (0, TomlGetInteger (Ui, "scale", 0));
+   Config->ShowLogo = TomlGetBoolean (Ui, "logo", TRUE);
++  Config->ShowDetails = TomlGetBoolean (Ui, "details", TRUE);
+   Layout          = TomlGetString (Ui, "layout", "auto");
+   if (AsciiStrCmp (Layout, "landscape") == 0) {
+     Config->Layout = UniXNULayoutLandscape;
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Firmware.c b/package/UniXNUPkg/Library/UniXNULib/Firmware.c
+new file mode 100644
+index 0000000..96fefe9
+--- /dev/null
++++ b/package/UniXNUPkg/Library/UniXNULib/Firmware.c
+@@ -0,0 +1,409 @@
++/** @file
++  The firmware's own boot options, volumes on USB storage, and the entry
++  that was booted last.
++
++  Copyright (c) 2026, UniXNU contributors. All rights reserved.
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#include "Internal.h"
++
++#include <Guid/GlobalVariable.h>
++
++#define LAST_ENTRY_VARIABLE  L"UniXNULastEntry"
++#define LAST_ENTRY_SIZE      64
++
++STATIC
++VOID *
++ReadVariable (
++  IN  CONST CHAR16  *Name,
++  IN  EFI_GUID      *Guid,
++  OUT UINTN         *Size
++  )
++{
++  VOID  *Data;
++
++  Data  = NULL;
++  *Size = 0;
++  if (EFI_ERROR (GetVariable2 (Name, Guid, &Data, Size))) {
++    return NULL;
++  }
++
++  return Data;
++}
++
++//
++// The partition node of a device path, or NULL without a GPT partition.
++//
++STATIC
++HARDDRIVE_DEVICE_PATH *
++GptNode (
++  IN EFI_DEVICE_PATH_PROTOCOL  *Path
++  )
++{
++  HARDDRIVE_DEVICE_PATH  *Disk;
++
++  for ( ; (Path != NULL) && !IsDevicePathEnd (Path); Path = NextDevicePathNode (Path)) {
++    if ((DevicePathType (Path) == MEDIA_DEVICE_PATH) && (DevicePathSubType (Path) == MEDIA_HARDDRIVE_DP) &&
++        (DevicePathNodeLength (Path) == sizeof (HARDDRIVE_DEVICE_PATH)))
++    {
++      Disk = (HARDDRIVE_DEVICE_PATH *)Path;
++      if (Disk->SignatureType == SIGNATURE_TYPE_GUID) {
++        return Disk;
++      }
++    }
++  }
++
++  return NULL;
++}
++
++//
++// TRUE when the file nodes of a device path spell File.
++//
++STATIC
++BOOLEAN
++PathNamesFile (
++  IN EFI_DEVICE_PATH_PROTOCOL  *Path,
++  IN CONST CHAR16              *File
++  )
++{
++  CHAR16  Name[256];
++  CHAR16  *Part;
++  UINTN   Used;
++  UINTN   Index;
++  UINTN   Length;
++
++  Used = 0;
++  for ( ; !IsDevicePathEnd (Path); Path = NextDevicePathNode (Path)) {
++    if ((DevicePathType (Path) != MEDIA_DEVICE_PATH) || (DevicePathSubType (Path) != MEDIA_FILEPATH_DP)) {
++      continue;
++    }
++
++    Part   = (CHAR16 *)((UINT8 *)Path + sizeof (EFI_DEVICE_PATH_PROTOCOL));
++    Length = (DevicePathNodeLength (Path) - sizeof (EFI_DEVICE_PATH_PROTOCOL)) / sizeof (CHAR16);
++    for (Index = 0; Index < Length; Index++) {
++      CHAR16  Char = ReadUnaligned16 ((UINT16 *)&Part[Index]);
++
++      if (Char == L'\0') {
++        break;
++      }
++
++      //
++      // A path may be split over several nodes, with or without separators at the seam.
++      //
++      if ((Index == 0) && (Char != L'\\') && ((Used == 0) || (Name[Used - 1] != L'\\'))) {
++        if (Used + 1 >= ARRAY_SIZE (Name)) {
++          return FALSE;
++        }
++
++        Name[Used++] = L'\\';
++      }
++
++      if ((Char == L'\\') && (Used > 0) && (Name[Used - 1] == L'\\')) {
++        continue;
++      }
++
++      if (Used + 1 >= ARRAY_SIZE (Name)) {
++        return FALSE;
++      }
++
++      Name[Used++] = Char;
++    }
++  }
++
++  Name[Used] = L'\0';
++  return (BOOLEAN)(UniXNUStriCmp (Name, File) == 0);
++}
++
++//
++// TRUE when a volume that is present now is the partition Disk and has File.
++//
++STATIC
++BOOLEAN
++PartitionHasFile (
++  IN HARDDRIVE_DEVICE_PATH  *Disk,
++  IN CONST CHAR16           *File
++  )
++{
++  EFI_HANDLE             *Handles;
++  UINTN                  Count;
++  UINTN                  Index;
++  HARDDRIVE_DEVICE_PATH  *Volume;
++  BOOLEAN                Found;
++
++  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles))) {
++    return FALSE;
++  }
++
++  Found = FALSE;
++  for (Index = 0; (Index < Count) && !Found; Index++) {
++    Volume = GptNode (DevicePathFromHandle (Handles[Index]));
++    Found  = (BOOLEAN)((Volume != NULL) &&
++                       (CompareMem (Volume->Signature, Disk->Signature, sizeof (Disk->Signature)) == 0) &&
++                       UniXNUFileExists (Handles[Index], File));
++  }
++
++  FreePool (Handles);
++  return Found;
++}
++
++//
++// TRUE when Boot<Number> is active, names File, and that file is there. Every
++// length comes from a variable, so each is checked against the variable's size.
++//
++STATIC
++BOOLEAN
++OptionStartsFile (
++  IN UINT16        Number,
++  IN CONST CHAR16  *File
++  )
++{
++  CHAR16                    Name[sizeof ("Boot####")];
++  UINT8                     *Data;
++  UINTN                     Size;
++  UINTN                     Offset;
++  UINTN                     PathSize;
++  EFI_DEVICE_PATH_PROTOCOL  *Path;
++  HARDDRIVE_DEVICE_PATH     *Disk;
++  BOOLEAN                   Match;
++
++  UnicodeSPrint (Name, sizeof (Name), L"Boot%04X", Number);
++  Data = ReadVariable (Name, &gEfiGlobalVariableGuid, &Size);
++  if (Data == NULL) {
++    return FALSE;
++  }
++
++  Match = FALSE;
++  Path  = NULL;
++  if ((Size < sizeof (UINT32) + sizeof (UINT16)) || ((ReadUnaligned32 ((UINT32 *)Data) & LOAD_OPTION_ACTIVE) == 0)) {
++    goto Done;
++  }
++
++  PathSize = ReadUnaligned16 ((UINT16 *)(Data + sizeof (UINT32)));
++  Offset   = sizeof (UINT32) + sizeof (UINT16);
++  while ((Offset + sizeof (CHAR16) <= Size) && (ReadUnaligned16 ((UINT16 *)(Data + Offset)) != 0)) {
++    Offset += sizeof (CHAR16);
++  }
++
++  Offset += sizeof (CHAR16);
++  if ((Offset > Size) || (PathSize > Size - Offset)) {
++    goto Done;
++  }
++
++  Path = AllocateCopyPool (PathSize, Data + Offset);
++  if ((Path == NULL) || !IsDevicePathValid (Path, PathSize)) {
++    goto Done;
++  }
++
++  Disk  = GptNode (Path);
++  Match = (BOOLEAN)((Disk != NULL) && PathNamesFile (Path, File) && PartitionHasFile (Disk, File));
++
++Done:
++  if (Path != NULL) {
++    FreePool (Path);
++  }
++
++  FreePool (Data);
++  return Match;
++}
++
++EFI_STATUS
++UniXNUBootNext (
++  IN CONST CHAR16  *Path
++  )
++{
++  EFI_STATUS  Status;
++  UINT16      *Order;
++  UINT16      *Check;
++  UINT16      *Before;
++  UINTN       Size;
++  UINTN       BeforeSize;
++  UINTN       Index;
++  UINTN       Number;
++  BOOLEAN     Found;
++
++  //
++  // The options of BootOrder in their order, then the rest by number: Windows' own entry can be left out of the order.
++  //
++  Found  = FALSE;
++  Number = 0;
++  Order  = ReadVariable (EFI_BOOT_ORDER_VARIABLE_NAME, &gEfiGlobalVariableGuid, &Size);
++  for (Index = 0; (Order != NULL) && (Index < Size / sizeof (UINT16)) && !Found; Index++) {
++    Number = Order[Index];
++    Found  = OptionStartsFile ((UINT16)Number, Path);
++  }
++
++  if (Order != NULL) {
++    FreePool (Order);
++  }
++
++  for (Index = 0; (Index < 0x100) && !Found; Index++) {
++    Number = Index;
++    Found  = OptionStartsFile ((UINT16)Number, Path);
++  }
++
++  if (!Found) {
++    UniXNULog ("boot-next: no usable boot option for %s", Path);
++    return EFI_NOT_FOUND;
++  }
++
++  Before = ReadVariable (EFI_BOOT_NEXT_VARIABLE_NAME, &gEfiGlobalVariableGuid, &BeforeSize);
++  Order  = AllocatePool (sizeof (UINT16));
++  if (Order == NULL) {
++    Status = EFI_OUT_OF_RESOURCES;
++    goto Done;
++  }
++
++  *Order = (UINT16)Number;
++  Status = gRT->SetVariable (
++                  EFI_BOOT_NEXT_VARIABLE_NAME,
++                  &gEfiGlobalVariableGuid,
++                  EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
++                  sizeof (UINT16),
++                  Order
++                  );
++  FreePool (Order);
++  if (EFI_ERROR (Status)) {
++    UniXNULog ("boot-next: cannot set BootNext: %r", Status);
++    goto Done;
++  }
++
++  Check = ReadVariable (EFI_BOOT_NEXT_VARIABLE_NAME, &gEfiGlobalVariableGuid, &Size);
++  if ((Check != NULL) && (Size == sizeof (UINT16)) && (*Check == Number)) {
++    UniXNULog ("boot-next: Boot%04X for %s, restarting", (UINT32)Number, Path);
++    //
++    // Cold, so that the TPM starts over too.
++    //
++    gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
++  }
++
++  if (Check != NULL) {
++    FreePool (Check);
++  }
++
++  UniXNULog ("boot-next: BootNext did not stay, or the restart failed");
++  gRT->SetVariable (
++         EFI_BOOT_NEXT_VARIABLE_NAME,
++         &gEfiGlobalVariableGuid,
++         EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
++         (Before != NULL) ? BeforeSize : 0,
++         Before
++         );
++  Status = EFI_DEVICE_ERROR;
++
++Done:
++  if (Before != NULL) {
++    FreePool (Before);
++  }
++
++  return Status;
++}
++
++EFI_HANDLE
++UniXNUFindUsbVolume (
++  IN EFI_HANDLE    Exclude OPTIONAL,
++  IN CONST CHAR16  *Path
++  )
++{
++  EFI_HANDLE                *Handles;
++  EFI_HANDLE                Found;
++  UINTN                     Count;
++  UINTN                     Index;
++  EFI_DEVICE_PATH_PROTOCOL  *Node;
++
++  if ((Path == NULL) ||
++      EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles)))
++  {
++    return NULL;
++  }
++
++  Found = NULL;
++  for (Index = 0; (Index < Count) && (Found == NULL); Index++) {
++    if (Handles[Index] == Exclude) {
++      continue;
++    }
++
++    for (Node = DevicePathFromHandle (Handles[Index]); (Node != NULL) && !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
++      if ((DevicePathType (Node) == MESSAGING_DEVICE_PATH) && (DevicePathSubType (Node) == MSG_USB_DP)) {
++        if (UniXNUFileExists (Handles[Index], Path)) {
++          Found = Handles[Index];
++        }
++
++        break;
++      }
++    }
++  }
++
++  FreePool (Handles);
++  return Found;
++}
++
++VOID
++UniXNURecallEntry (
++  IN OUT UNIXNU_CONFIG  *Config
++  )
++{
++  CHAR8  *Id;
++  UINTN  Size;
++  UINTN  Index;
++
++  Id = ReadVariable (LAST_ENTRY_VARIABLE, &gUniXNUVariableGuid, &Size);
++  if (Id == NULL) {
++    return;
++  }
++
++  if ((Size > 1) && (Size <= LAST_ENTRY_SIZE) && (Id[Size - 1] == '\0')) {
++    for (Index = 0; Index < Config->EntryCount; Index++) {
++      if ((Config->Entries[Index].Id != NULL) && (Config->Entries[Index].Confirm == NULL) &&
++          (AsciiStrCmp (Config->Entries[Index].Id, Id) == 0))
++      {
++        Config->DefaultIndex = Index;
++        UniXNULog ("menu: last booted '%a', now the default", Id);
++        break;
++      }
++    }
++  }
++
++  FreePool (Id);
++}
++
++VOID
++UniXNURememberEntry (
++  IN UNIXNU_ENTRY  *Entry
++  )
++{
++  EFI_STATUS  Status;
++  VOID        *Old;
++  UINTN       OldSize;
++  UINTN       Size;
++
++  //
++  // Restarting, shutting down and starting a rescue drive say nothing about the next start.
++  //
++  if ((Entry->Id == NULL) || Entry->OnUsb ||
++      ((Entry->Type == UniXNUEntryAction) && (Entry->Action != UniXNUActionBootNext)))
++  {
++    return;
++  }
++
++  Size = AsciiStrSize (Entry->Id);
++  if (Size > LAST_ENTRY_SIZE) {
++    return;
++  }
++
++  Old = ReadVariable (LAST_ENTRY_VARIABLE, &gUniXNUVariableGuid, &OldSize);
++  if ((Old == NULL) || (OldSize != Size) || (CompareMem (Old, Entry->Id, Size) != 0)) {
++    Status = gRT->SetVariable (
++                    LAST_ENTRY_VARIABLE,
++                    &gUniXNUVariableGuid,
++                    EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
++                    Size,
++                    Entry->Id
++                    );
++    UniXNULog ("menu: remember '%a': %r", Entry->Id, Status);
++  }
++
++  if (Old != NULL) {
++    FreePool (Old);
++  }
++}
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Inject.c b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+index 08f07b8..71c8ffa 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Inject.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Inject.c
+@@ -68,6 +68,7 @@ VOID
+ UniXNUInjectDrivers (
+   IN  EFI_HANDLE       ImageHandle,
+   IN  UNIXNU_CONFIG        *Config,
++  IN  CONST CHAR8          *EntryId OPTIONAL,
+   OUT UNIXNU_INJECT_STATS  *Stats
+   )
+ {
+@@ -82,6 +83,13 @@ UniXNUInjectDrivers (
+   NeedConnect = FALSE;
+   for (Index = 0; Index < Config->DriverCount; Index++) {
+     Driver = &Config->Drivers[Index];
++    if (Driver->Started ||
++        ((Driver->EntryId == NULL) != (EntryId == NULL)) ||
++        ((EntryId != NULL) && (AsciiStrCmp (Driver->EntryId, EntryId) != 0)))
++    {
++      continue;
++    }
++
+     Path   = UniXNUResolveImagePath (Driver->Volume, Driver->File);
+     if (Path == NULL) {
+       UniXNULog ("driver %s (%a): cannot resolve path", Driver->File, Driver->Origin);
+@@ -122,6 +130,7 @@ UniXNUInjectDrivers (
+     }
+ 
+     UniXNULog ("driver %s (%a): started", Driver->File, Driver->Origin);
++    Driver->Started = TRUE;
+     Stats->DriversLoaded++;
+     NeedConnect = NeedConnect || Driver->Connect;
+   }
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Internal.h b/package/UniXNUPkg/Library/UniXNULib/Internal.h
+index e3a1220..c0b8055 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Internal.h
++++ b/package/UniXNUPkg/Library/UniXNULib/Internal.h
+@@ -158,6 +158,8 @@ typedef struct {
+   CHAR16        *Args;
+   BOOLEAN       Connect;
+   CHAR8         *Origin;
++  CHAR8         *EntryId;  ///< Start only when this entry boots; NULL = before the menu.
++  BOOLEAN       Started;
+ } UNIXNU_DRIVER;
+ 
+ typedef struct {
+@@ -203,7 +205,8 @@ typedef enum {
+   UniXNUActionReset,
+   UniXNUActionShutdown,
+   UniXNUActionExit,
+-  UniXNUActionTools
++  UniXNUActionTools,
++  UniXNUActionBootNext       ///< Restart into the firmware's own boot option for Path.
+ } UNIXNU_ACTION;
+ 
+ typedef struct {
+@@ -212,6 +215,7 @@ typedef struct {
+   UNIXNU_ENTRY_TYPE    Type;
+   UNIXNU_ACTION        Action;
+   EFI_HANDLE       Volume;      ///< Volume for Path/Dtb/Initrd.
++  BOOLEAN          OnUsb;       ///< Volume is looked up on USB storage when the entry boots.
+   CHAR16           *Path;       ///< "\\EFI\\x.efi" or "fv:<GUID>".
+   CHAR16           *Args;
+   CHAR16           *Confirm;    ///< NULL, or the question shown before this entry boots (it never boots by countdown).
+@@ -267,6 +271,7 @@ typedef struct {
+   UINTN          RotateSeconds;    ///< Idle highlight rotation step, 0 = off.
+   UINTN          FallbackTimeout;  ///< Used when Timeout < 0 and no input exists.
+   BOOLEAN        ConnectAll;       ///< ConnectController all handles after drivers.
++  BOOLEAN        Remember;         ///< The last booted entry is the next default.
+   //
+   // [ui]
+   //
+@@ -274,6 +279,7 @@ typedef struct {
+   CHAR16         *Title;
+   UINTN          Scale;            ///< 0 = automatic.
+   BOOLEAN        ShowLogo;
++  BOOLEAN        ShowDetails;      ///< Version, config path, entry types and driver counts (default theme, landscape).
+   UNIXNU_LAYOUT      Layout;
+   UINTN          PortraitBelow;    ///< Auto threshold, width/height in thousandths.
+   UNIXNU_THEME       Theme;
+@@ -377,6 +383,50 @@ UniXNUResolveImagePath (
+   IN CONST CHAR16  *Path
+   );
+ 
++// ---------------------------------------------------------------------------
++// The firmware's boot options and the remembered entry (Firmware.c)
++// ---------------------------------------------------------------------------
++
++/**
++  Restart the machine into the firmware's own boot option for the file Path.
++
++  The next start then measures the same boot path into the TPM as a start
++  without UniXNU. An OS whose disk key is sealed to those measurements
++  (BitLocker) would ask for its recovery key if UniXNU started its loader.
++
++  Only returns on failure, with BootNext as it was before.
++**/
++EFI_STATUS
++UniXNUBootNext (
++  IN CONST CHAR16  *Path
++  );
++
++/**
++  The first volume on USB storage, other than Exclude, that has the file Path.
++**/
++EFI_HANDLE
++UniXNUFindUsbVolume (
++  IN EFI_HANDLE    Exclude OPTIONAL,
++  IN CONST CHAR16  *Path
++  );
++
++/**
++  Make the entry that was booted last the default. Keeps the default when
++  nothing is stored, the entry is gone, or it asks for confirmation.
++**/
++VOID
++UniXNURecallEntry (
++  IN OUT UNIXNU_CONFIG  *Config
++  );
++
++/**
++  Store the entry as the next default. Writes only when it changes.
++**/
++VOID
++UniXNURememberEntry (
++  IN UNIXNU_ENTRY  *Entry
++  );
++
+ // ---------------------------------------------------------------------------
+ // Injection (Inject.c)
+ // ---------------------------------------------------------------------------
+@@ -400,6 +450,7 @@ VOID
+ UniXNUInjectDrivers (
+   IN  EFI_HANDLE       ImageHandle,
+   IN  UNIXNU_CONFIG        *Config,
++  IN  CONST CHAR8          *EntryId OPTIONAL,
+   OUT UNIXNU_INJECT_STATS  *Stats
+   );
+ 
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Main.c b/package/UniXNUPkg/Library/UniXNULib/Main.c
+index c54a57a..5ec7376 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Main.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Main.c
+@@ -96,6 +96,10 @@ UniXNURun (
+     (UINT32)Config.KitsSkipped
+     );
+ 
++  if (Config.Remember) {
++    UniXNURecallEntry (&Config);
++  }
++
+   UniXNUPublishSlices (&Config);
+ 
+   //
+@@ -103,20 +107,22 @@ UniXNURun (
+   // the input device the menu needs.
+   //
+   ZeroMem (&Stats, sizeof (Stats));
+-  UniXNUInjectDrivers (ImageHandle, &Config, &Stats);
++  UniXNUInjectDrivers (ImageHandle, &Config, NULL, &Stats);
+   UniXNUInjectAcpi (&Config, &Stats);
+ 
+   UniXNUUiInit (&Config, &Ui);
+ 
+-  UnicodeSPrint (
+-    Ui.Info,
+-    sizeof (Ui.Info),
+-    L"drivers %u loaded / %u failed    kits %u    acpi %u",
+-    (UINT32)Stats.DriversLoaded,
+-    (UINT32)Stats.DriversFailed,
+-    (UINT32)Config.KitsLoaded,
+-    (UINT32)Stats.AcpiInstalled
+-    );
++  if (Config.ShowDetails) {
++    UnicodeSPrint (
++      Ui.Info,
++      sizeof (Ui.Info),
++      L"drivers %u loaded / %u failed    kits %u    acpi %u",
++      (UINT32)Stats.DriversLoaded,
++      (UINT32)Stats.DriversFailed,
++      (UINT32)Config.KitsLoaded,
++      (UINT32)Stats.AcpiInstalled
++      );
++  }
+ 
+   Countdown = TRUE;
+   for ( ; ;) {
+@@ -154,6 +160,10 @@ UniXNURun (
+       continue;
+     }
+ 
++    if (Config.Remember) {
++      UniXNURememberEntry (Entry);
++    }
++
+     Status = UniXNUBootEntry (ImageHandle, &Config, &BootCopy);
+     if ((Entry->Type == UniXNUEntryAction) && (Entry->Action == UniXNUActionExit)) {
+       return EFI_SUCCESS;
+@@ -163,7 +173,14 @@ UniXNURun (
+     // The payload returned or failed: back to the menu, without the
+     // countdown so a broken default cannot loop on a machine with input.
+     //
+-    UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"'%s' returned: %r", Entry->Title, Status);
++    if (Entry->OnUsb && (Status == EFI_NO_MEDIA)) {
++      UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"No USB drive to start from. Plug it in and choose '%s' again.", Entry->Title);
++    } else if ((Entry->Action == UniXNUActionBootNext) && (Status == EFI_NOT_FOUND)) {
++      UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"The firmware has no boot option for '%s'. Use its own boot menu.", Entry->Title);
++    } else {
++      UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"'%s' returned: %r", Entry->Title, Status);
++    }
++
+     UniXNULog ("menu: entry %u returned %r", (UINT32)Index, Status);
+     gBS->SetWatchdogTimer (0, 0, 0, NULL);
+     Countdown = FALSE;
+diff --git a/package/UniXNUPkg/Library/UniXNULib/Ui.c b/package/UniXNUPkg/Library/UniXNULib/Ui.c
+index 30cbb96..dc6c941 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/Ui.c
++++ b/package/UniXNUPkg/Library/UniXNULib/Ui.c
+@@ -791,9 +791,12 @@ UniXNUUiDrawFrame (
+     Y += Ch * 2 + Ch / 2;
+   }
+ 
+-  UnicodeSPrint (Line, sizeof (Line), L"version %a  |  %s", UNIXNU_VERSION_STRING, Config->SourceLabel);
+-  DrawCentered (Ui, Y, Line, Ui->Scale, mDim);
+-  Y += Ch + Ch / 2;
++  if (Config->ShowDetails) {
++    UnicodeSPrint (Line, sizeof (Line), L"version %a  |  %s", UNIXNU_VERSION_STRING, Config->SourceLabel);
++    DrawCentered (Ui, Y, Line, Ui->Scale, mDim);
++    Y += Ch + Ch / 2;
++  }
++
+   Ui->ContentTop = Y;
+ 
+   //
+@@ -880,7 +883,7 @@ UniXNUUiDrawEntry (
+   Y   = Ui->MenuTop + Index * Ui->RowHeight;
+   Pad = (Ui->RowHeight - Ch) / 2;
+   Bg  = Selected ? mAccent : mRow;
+-  Tag = TypeTag (Entry);
++  Tag = Config->ShowDetails ? TypeTag (Entry) : L"";
+ 
+   //
+   // Leave a one-scale-unit gap between rows.
+diff --git a/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf b/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
+index 2128590..720ffa9 100644
+--- a/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
++++ b/package/UniXNUPkg/Library/UniXNULib/UniXNULib.inf
+@@ -17,6 +17,7 @@
+   Internal.h
+   Boot.c
+   Config.c
++  Firmware.c
+   Font.c
+   FontOcLike.c
+   Inject.c
+@@ -49,9 +50,11 @@
+ 
+ [Guids]
+   gEfiFileInfoGuid                ## CONSUMES
++  gEfiGlobalVariableGuid          ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
+   gFdtTableGuid                   ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
+   gLinuxEfiInitrdMediaGuid        ## SOMETIMES_PRODUCES
+   gUniXNUBlockSliceGuid        ## SOMETIMES_PRODUCES
++  gUniXNUVariableGuid          ## SOMETIMES_CONSUMES ## SOMETIMES_PRODUCES
+ 
+ [Protocols]
+   gEfiAcpiTableProtocolGuid         ## SOMETIMES_CONSUMES

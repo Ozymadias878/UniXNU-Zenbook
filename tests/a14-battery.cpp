@@ -2,6 +2,7 @@
 // g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -I package/yoga-usb tests/a14-battery.cpp && ./a.out
 #include "A14Battery.h"
 #include "A14PortTalk.h"
+#include "A14PdChip.h"
 #include "A14ChargeLog.h"
 #include <string>
 #include "QcomGlink.c"
@@ -38,7 +39,7 @@ static bool take(BatteryTalk &t, uint32_t now, const std::vector<uint8_t> &b) { 
 
 // The USB-C part of the audio processor: UCSI memory of version 2.1 or 1.2, two ports.
 struct Ports {
-    uint32_t cci = 0, commands[256] = {}, bad = 0, polls = 0, listens = 0, dones = 0;
+    uint32_t cci = 0, commands[256] = {}, bad = 0, polls = 0, listens = 0, dones = 0, tells = 0, broken = 0;
     bool old = false, enabled = false;
     Words status[2] = {{0, 0, 0}, {0, 0, 0}}, in = {0, 0, 0};
     std::vector<uint8_t> take(const uint32_t *q, uint32_t size) {
@@ -63,7 +64,12 @@ struct Ports {
         ++commands[what];
         polls = 0;
         cci = 1u << 31;
-        if (what == 5) enabled = true;
+        if (what == 0x12 && command >> 16 == 2 && broken) {             // one bad answer doesn't end the questions about a port
+            --broken;
+            cci |= 1u << 30;
+            return bytes({32779, 1, 0x12, 0});
+        }
+        if (what == 5) enabled = true, tells = command >> 16;
         else if (what == 4) cci = 1u << 29;
         else if (what == 0x12 && enabled) {
             const uint32_t n = command >> 16;
@@ -104,8 +110,59 @@ static void hear(void *us, QcomGlinkChannel *, const uint8_t *data, uint32_t len
     u->readings += u->talk.answer(u->now, data, length);
 }
 
+// An arbiter with two buses: 3 places on the first, then the second with the chips of devices 7 and 10 (both parts), a repeater, and
+// device 11, whose power delivery part does not answer and which has no Type-C part.
+struct FakeArbiter {
+    uint32_t ids[10] = {0x013, 0x015, 0x117, 0x717, 0x715, 0xa17, 0xafd, 0xa15, 0xb17, 0xa17};
+    uint8_t reg40[10] = {0, 0, 0, 5, 0, 1, 0, 0, 0, 9}, attached = 0;
+    uint32_t asked[10] = {}, reads = 0;
+    uint32_t read(uint32_t a) {
+        if (a == 0x0c400000) return 7u << 28;
+        if (a == 0x0c400004) return 3;
+        if (a == 0x0c400008) return 7;
+        if (a >= 0x0c402000 && a < 0x0c402028) return ids[(a - 0x0c402000) / 4] << 8;
+        if (a >= 0x0c432000 && a < 0x0c43201c) return 4;                               // by place on the second bus
+        const uint32_t place = (a - 0x0c440000) / 0x20, what = (a - 0x0c440000) % 0x20, reg = asked[place] >> 4 & 0xff;
+        if (what == 8) return place == 8 ? 4 : 1;                                     // device 11: denied
+        if (what != 0x18) return 0;
+        ++reads;
+        return reg == 0x40 ? reg40[place] : reg == 0x0b ? attached : reg;
+    }
+    void write(uint32_t a, uint32_t v) { asked[(a - 0x0c440000) / 0x20] = v; }
+    void delay(uint32_t) {}
+};
+
 int main()
 {
+    {
+        using Chips = a14::PdChips<FakeArbiter>;
+        FakeArbiter arbiter;
+        Chips chips(arbiter);
+        CHECK(chips.find() == 3 && chips.device[0] == 7 && chips.device[1] == 10 && chips.device[2] == 11);   // not the first bus's, each once
+        CHECK(chips.place[1][0] == 5 && chips.place[1][1] == 7 && chips.has[0][1] && !chips.has[2][1] && chips.owner[1] == 4);
+        uint32_t said = 0;
+        Chips::Reading seen[3];
+        const auto say = [&](uint32_t device, const Chips::Reading &r) { seen[device == 7 ? 0 : device == 10 ? 1 : 2] = r; ++said; };
+        chips.look(say);
+        CHECK(said == 3 && seen[0].byte[0] == 5 && seen[1].byte[0] == 1 && seen[1].byte[5] == 0x4c && seen[1].byte[6] == 6 && !seen[1].failed);
+        CHECK(seen[2].failed == 0x3ff && seen[2].why == 4);                 // all of it, and the Type-C part was never there
+        chips.look(say);
+        CHECK(said == 3);                                                   // nothing changed
+        arbiter.attached = 0x21;                                            // a plug: both chips' Type-C parts say so
+        chips.look(say);
+        CHECK(said == 5 && seen[1].byte[9] == 0x21);
+        const uint32_t reads = arbiter.reads;
+        chips.look(say);
+        CHECK(arbiter.reads == reads + 20 && chips.failures[2] == 3);       // the chip that never answers is left alone now
+        chips.mark();                                                       // a port was announced: everything that is read is printed
+        chips.look(say);
+        CHECK(said == 7);
+        chips.look(say);
+        CHECK(said == 7);
+        arbiter.reg40[5] = 0;
+        chips.look(say);
+        CHECK(said == 8 && seen[1].byte[0] == 0 && chips.lines == 8);
+    }
     uint32_t q[BatteryTalk::kMost];
     // The order of the questions, and what they say.
     BatteryTalk t;
@@ -180,6 +237,19 @@ int main()
     CHECK(!low.step(220000, e));
     e.external = false;
     CHECK(!low.step(230000, e) && !low.step(240000, e) && low.step(250000, e));
+    // Still awake at 1 percent: three readings and a voltage that fits, and only once. Sleep is asked for as before.
+    LowBattery last;
+    e.percent = 1;
+    e.millivolts = 12400;
+    for (uint32_t now = 0; now < 300000; now += 10000) CHECK(last.step(now, e) != LowBattery::ShutDown);
+    e.millivolts = 0;
+    for (uint32_t now = 300000; now < 600000; now += 10000) CHECK(last.step(now, e) != LowBattery::ShutDown);
+    e.millivolts = 10100;
+    CHECK(last.step(600000, e) != LowBattery::ShutDown && last.step(610000, e) != LowBattery::ShutDown && last.step(620000, e) == LowBattery::ShutDown);
+    for (uint32_t now = 630000; now < 900000; now += 10000) CHECK(last.step(now, e) != LowBattery::ShutDown);
+    e.percent = 3;
+    last = {};
+    for (uint32_t now = 0; now < 300000; now += 10000) CHECK(last.step(now, e) != LowBattery::ShutDown);
     e.percent = 4;
     for (uint32_t now = 400000; now < 900000; now += 10000) CHECK(!low.step(now, e));
 
@@ -240,6 +310,19 @@ int main()
         CHECK((changes == std::vector<uint32_t>{1, 2}) && ports.port[0].gives() && ports.port[0].partner() == 2 && !ports.port[1].connected());
         CHECK(ports.version == (old ? 0x120 : 0x210) && ports.missing[2] && !ports.failed && !ports.lost);
         CHECK(p.listens == 1 && !p.dones);
+        // A dock with a screen, as in a14-usb-68: DisplayPort without a screen yet, with one, the plug turned over, the screen off, and unplugged.
+        {
+            a14::PortTalk dock;
+            const auto say = [&](uint32_t vendor, uint32_t port, uint32_t kind, uint32_t pins) {
+                (void)dock.answer(bytes({32780, 2, vendor << 16 | 0x16, port, kind, pins, 0, 0}).data(), 32);
+                return dock.screen;
+            };
+            CHECK(!say(0xff00, 0x10001, 0xff000000, 0) && say(0xff01, 0x30001, 0xff012109, 4) == 0x104);
+            CHECK(say(0xff01, 0x30001, 0xff012109, 0x44) == 0x244 && say(0xff01, 0x30001, 0xff012109, 0xc4) == 0x344);
+            CHECK(say(0xff01, 0x10001, 0xff012109, 0x44) == 0 && say(0xff01, 0x30101, 0xff012109, 0x44) == 0x4c4);
+            CHECK(say(0xff01, 0x30100, 0xff012109, 0x44) == 0x4c4);         // the drive's port changes nothing
+            CHECK(!say(0xff01, 0x201, 0xff010000, 0) && !say(0xff01, 0x201, 0xff010000, 0x44));
+        }
         // Port 1 gets a charger: the lines are news, and each gets one "done".
         (void)ports.answer(bytes({32780, 2, 0x413c0016, 0x00000001, 0, 0, 0, 0}).data(), 32);
         (void)ports.answer(bytes({32780, 2, 0x16, 0x000000ff, 0, 0, 0, 0}).data(), 32);
@@ -253,7 +336,26 @@ int main()
         for (uint32_t i = 0; i < 256; ++i) CHECK(i == 4 || i == 5 || i == 0x12 || !p.commands[i]);
         ports.restart();
         run(ports, p, now, 345000, changes);
-        CHECK(p.commands[5] == 2);
+        CHECK(p.commands[5] == 2 && p.tells == 0x5007 && !ports.videoAsked());
+        // A dock in place of the charger, after one answer that failed: the talk about video is asked for once, and again after a restart.
+        p.broken = 1;
+        p.status[1] = {0x4000 | 1u << 19 | 1u << 20 | 3u << 16 | 2u << 29, 0, 0};
+        run(ports, p, now, 420000, changes);
+        CHECK(!p.broken && ports.port[1].gives() && ports.videoAsked() && p.commands[5] == 3 && p.tells == 0x5807 && (p.tells & 0x5804) == 0x5804);
+        const uint32_t before = p.commands[0x12];
+        ports.restart();
+        run(ports, p, now, 520000, changes);
+        CHECK(p.commands[5] == 4 && p.tells == 0x5807 && p.commands[0x12] > before && !p.bad);
+    }
+    // A USB device on the port does the same, also before the first question.
+    {
+        a14::PortTalk ports;
+        Ports p;
+        std::vector<uint32_t> changes;
+        uint32_t now = 0;
+        ports.wantVideo();
+        run(ports, p, now, 20000, changes);
+        CHECK(p.commands[5] == 1 && p.tells == 0x5807 && ports.videoAsked() && !p.bad);
     }
     // Quick answers: for 4 s after a port's message, 75 s at most, and again after a calm time or five minutes.
     {
@@ -289,13 +391,16 @@ int main()
         run(ports, p, now, 10000, changes);
         for (uint32_t i = 0; i < 20; ++i) (void)ports.answer(drive.data(), 32);
         CHECK(ports.quick(now) && !ports.loops && !ports.way() && !ports.looping(now) && !ports.fed());
+        CHECK(ports.logs() && !ports.fresh());                              // the log is on while the port is empty
         (void)ports.answer(in.data(), 32);
         CHECK(ports.quick(now) && ports.loops == 1 && ports.looping(now) && !ports.looping(now + 2500) && !ports.awake(now) && !ports.load(now));
+        CHECK(ports.logs() && ports.fresh() && !ports.fresh());             // a new charger, said once
         run(ports, p, now, 20000, changes);
         for (uint32_t round = 1; round <= 45; ++round) {
             (void)ports.answer(in.data(), 32);
             (void)ports.quick(now);
             CHECK(ports.loops == round && ports.way() == (round - 1) / 8 % 4);
+            CHECK(ports.logs() == (round <= 2 || a14::PortTalk::verbose(ports.way())) && ports.fresh() == (round == 1));   // new again after 10 s
             awake += ports.awake(now + 1000), load += ports.load(now + 1000), verbose += a14::PortTalk::verbose(ports.way());
             run(ports, p, now, now + 1040, changes);
         }
@@ -304,10 +409,10 @@ int main()
         // Taken out and put in again.
         (void)ports.answer(out.data(), 32);
         (void)ports.quick(now);
-        CHECK(!ports.loops && ports.way() == 1);
+        CHECK(!ports.loops && ports.way() == 1 && ports.logs() && !ports.fresh());
         (void)ports.answer(in.data(), 32);
         (void)ports.quick(now);
-        CHECK(ports.way() == 1 && ports.awake(now));
+        CHECK(ports.way() == 1 && ports.awake(now) && ports.logs() && ports.fresh());
         (void)ports.answer(out.data(), 32);
         CHECK(!ports.loops && ports.way() == 1 && !ports.fed());
         run(ports, p, now, now + 10000, changes);
@@ -332,6 +437,45 @@ int main()
     }
 
     // The charging part's log: lines, one question a second, an end to the text, and another round after a change.
+    // The log of a dock: once it is connected and takes power, only the talk about video, for 12 s, also without room for the rest. Not for a charger.
+    for (const char *direction : {"1", "0"}) {
+        a14::ChargeLog log;
+        uint32_t w[8], asked = 0, stamp = 1;
+        std::vector<std::string> lines;
+        const auto say = [&](const char *line) { lines.push_back(line); };
+        const auto hear = [&](const std::string &s) {
+            char time[24];
+            std::snprintf(time, sizeof time, "0x%016X: ", stamp++);
+            auto b = bytes({32778, 1, 0x18});
+            const std::string t = time + s;
+            b.insert(b.end(), t.begin(), t.end());
+            b.push_back(0);
+            log.answer(b.data(), uint32_t(b.size()), say);
+        };
+        CHECK(log.next(0, w, true, false, true) == 8 && log.next(60000, w, true, false, true) == 0 && log.close(60000));
+        CHECK(log.next(60000, w, true, false, true) == 4);
+        hear(std::string("Info: lpm: ConnectStatus=1:PowerOpMode=4:PowerDirection=") + direction + ":Battery");
+        CHECK(log.dock(60001) == (*direction == '1'));
+        while (log.printed < a14::ChargeLog::kStartText + a14::ChargeLog::kCloseText) hear(std::string(150, 'x'));
+        lines.clear();
+        for (uint32_t now = 60040; now < 90000; now += 10) if (log.next(now, w, true, false, true)) {
+            ++asked;
+            hear("Info: nothing of interest");
+            hear("Info: pe: VDM Discover SVIDs");
+        }
+        if (*direction == '1') CHECK(asked > 250 && asked <= 300 && lines.size() == asked && lines[0].find("VDM") != std::string::npos);
+        else CHECK(!asked && lines.empty());
+        // Endless talk ends as well.
+        for (uint32_t i = 0; i < 40; ++i) {
+            const uint32_t now = 100000 + i * 20000;
+            log.look(now);
+            for (uint32_t j = 0; j < 20000; j += 40) if (log.next(now + j, w, true, false, true)) hear("Info: VDM ConnectStatus=1:PowerDirection=" + std::string(direction) + ":" + std::string(120, 'v'));
+        }
+        uint32_t text = 0;
+        for (const auto &line : lines) text += uint32_t(line.size());
+        CHECK(text < a14::ChargeLog::kMostText + a14::ChargeLog::kCloseText + (a14::ChargeLog::kMostDocks + 1) * a14::ChargeLog::kDockText);
+    }
+
     {
         a14::ChargeLog log;
         uint32_t w[8], asked = 0;
@@ -367,7 +511,7 @@ int main()
         CHECK(log.printed < a14::ChargeLog::kMostText + 8192 && !log.next(700000, w, true, false, true));
     }
 
-    // The same log closely: 25 questions a second for two rounds of a charger, once at most, and no line twice.
+    // The same log closely: 25 questions a second for two rounds of a charger, eight times at most, and no line twice.
     {
         a14::ChargeLog log;
         uint32_t w[8], asked = 0;
@@ -387,7 +531,9 @@ int main()
         for (uint32_t now = 100000; now < 120000; now += 5) asked += log.next(now, w, true, false, true) != 0;
         CHECK(asked == 55);
         const std::string much(8000, 'y');
-        CHECK(!log.close(200000) && !log.next(102300, w, true, false, true));
+        CHECK(!log.next(102300, w, true, false, true));
+        for (uint32_t i = 1; i < a14::ChargeLog::kMostClose; ++i) CHECK(log.close(200000 + 10000 * i));
+        CHECK(!log.close(400000));
         // Nothing is asked while it should write nothing. To keep it busy, one question after the other, without printing.
         const auto done = bytes({32778, 1, 0x19, 0});
         CHECK(log.next(300000, w, false, false, true) == 8 && !w[4] && !w[5] && !w[6]);
@@ -423,6 +569,17 @@ int main()
         (void)take(t, round, b);
         CHECK(t.reading.percent >= 0 && t.reading.percent <= 100 && std::strlen(t.model) < sizeof t.model);
         (void)t.next(round, q);
+    }
+    {
+        // The log gets a port's lines when they change: a charger over and over, a screen, its "plugged in", another port, and nothing else.
+        a14::PortTalk ports;
+        const auto charger = bytes({32780, 2, 0xff000016, 0x10001, 0xff000000, 0, 0, 0}), screen = bytes({32780, 2, 0xff010016, 0x20001, 0xff010000, 0x04, 0, 0}),
+                   plugged = bytes({32780, 2, 0xff010016, 0x20001, 0xff010000, 0x44, 0, 0}), drive = bytes({32780, 2, 0xff000016, 0x10100, 0xff000000, 0, 0, 0}),
+                   odd = bytes({32780, 2, 0xff000016, 0x10009, 0, 0, 0, 0}), done = bytes({32780, 1, 0x15, 0});
+        const auto differs = [&](const auto &m) { return ports.differs(m.data(), uint32_t(m.size())); };
+        CHECK(differs(charger) && !differs(charger) && differs(screen) && differs(plugged) && !differs(plugged));
+        CHECK(differs(drive) && !differs(plugged) && !differs(drive) && differs(charger));
+        CHECK(!differs(odd) && !differs(done));
     }
     std::puts("A14 battery PASS");
 }

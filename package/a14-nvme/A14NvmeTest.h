@@ -15,7 +15,7 @@ void testDone(void *target, void *, IOReturn status, UInt64 actual)
     auto *t = static_cast<TestRead *>(target);
     uint32_t bad = status != kIOReturnSuccess || actual != t->bytes;
     const auto *words = static_cast<const uint64_t *>(t->buffer->getBytesNoCopy());
-    const uint64_t first = t->block * (drive.nvme->disk.blockBytes / 512);
+    const uint64_t first = t->block * (drive.shown.blockBytes / 512);
     for (uint32_t i = 0; !bad && i < t->bytes / 512; ++i) bad = words[64 * i] != kTestMark || words[64 * i + 1] != first + i || words[64 * i + 63] != ~(first + i);
     if (bad) IOLog("A14 NVMe test: block=%llu bytes=%u status=%x actual=%llu WRONG\n", t->block, t->bytes, status, actual);
     __atomic_fetch_add(&testBad, bad, __ATOMIC_RELAXED);
@@ -26,8 +26,8 @@ void testDone(void *target, void *, IOReturn status, UInt64 actual)
 // Reads `count` pieces of the marked partition. True when all came, and right.
 A14_RARE bool testReads(TestRead *reads, uint32_t count)
 {
-    const uint32_t size = drive.nvme->disk.blockBytes;
-    const uint64_t from = drive.nvme->disk.blocks / 4, span = drive.nvme->disk.blocks / 2;
+    const uint32_t size = drive.shown.blockBytes;
+    const uint64_t from = drive.shown.blocks / 4, span = drive.shown.blocks / 2;
     static uint32_t random = 12345;
     uint32_t refused = 0;
     uint64_t bytes = 0;
@@ -61,8 +61,8 @@ A14_RARE void nvmeTest(void *, wait_result_t)
     IOSleep(5000);
     IOMedia *whole = nullptr;
     const uint32_t media = tellMedia(&whole);
-    const uint32_t size = drive.nvme->disk.blockBytes;
-    const uint64_t from = drive.nvme->disk.blocks / 4;
+    const uint32_t size = drive.shown.blockBytes;
+    const uint64_t from = drive.shown.blocks / 4;
     auto *reads = static_cast<TestRead *>(IOMallocZeroData(sizeof(TestRead) * kTestAtOnce));
     for (uint32_t i = 0; i < kTestAtOnce; ++i) reads[i].buffer = IOBufferMemoryDescriptor::withCapacity(kTestMost, kIODirectionIn);
     bool good = testReads(reads, kTestReads) && !drive.polling && !drive.repairs;
@@ -71,6 +71,12 @@ A14_RARE void nvmeTest(void *, wait_result_t)
     drive.bus.write(a14::kNvmeControl, 0);
     IOLockUnlock(drive.lock);
     good = testReads(reads, 60) && drive.repairs == 1 && good;
+    // The drive goes off when nobody reads for 15 s, and comes back for the next reads.
+    const uint32_t rests = drive.rests;
+    IOSleep(27000);
+    const bool rested = drive.resting && drive.rests == rests + 1;
+    good = testReads(reads, 60) && rested && !drive.resting && drive.rises == drive.rests && good;
+    IOLog("A14 NVMe test: off=%u, on again times=%u\n", unsigned(rested), drive.rises);
 
     // Now everything that would change the drive.
     auto *data = IOBufferMemoryDescriptor::withCapacity(4096, kIODirectionOut);
@@ -80,7 +86,7 @@ A14_RARE void nvmeTest(void *, wait_result_t)
     completion.action = testDone;
     IOBlockStorageDeviceExtent extent = {from, 8};
     const IOReturn direct = drive.disk->doAsyncReadWrite(data, from, 4096 / size, nullptr, &completion);
-    const IOReturn unmap = drive.disk->doUnmap(&extent, 1, 0), format = drive.disk->doFormatMedia(drive.nvme->disk.blocks * size);
+    const IOReturn unmap = drive.disk->doUnmap(&extent, 1, 0), format = drive.disk->doFormatMedia(drive.shown.blocks * size);
     IOReturn asked = kIOReturnError;
     bool opened = false;
     if (whole) {

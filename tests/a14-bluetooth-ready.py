@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""a14-bluetooth-ready.py BLUETOOTHD: is a new LE link ready after the device's features reply, whatever both sides can do?
+"""a14-bluetooth-ready.py BLUETOOTHD: is a new LE link ready after the device's features reply, whatever both sides can do? And how long may
+the rest of a packet take?
 
-BLUETOOTHD is the arm64e program that build-userland.py made with patches/qcabluetooth/link-ready.patch. Its own handlers run in Unicorn
-(pip install unicorn). Without the patch the link stays unready when both sides have longer packets or 2M, until the chip sends an event."""
+BLUETOOTHD is the arm64e program that build-userland.py made with the patches in patches/qcabluetooth. Its own handlers run in Unicorn
+(pip install unicorn). Without link-ready.patch the link stays unready when both sides have longer packets or 2M, until the chip sends an
+event. Without packet-timer.patch the controller is reset when the second part of a packet is not taken within a second."""
 from pathlib import Path
 import itertools
 import struct
@@ -19,7 +21,9 @@ LINK, STACK, END = 0x8000000, 0x7000000, 0x7100000
 STATE, CONNECTED, READY = LINK + 0x84, 2, 7
 # What the handlers call: the link is valid, no logging, nothing to scale, find the link by its handle.
 ANSWERS = {0x1001a3ab4: 1, 0x1000faab0: 0, 0x100237544: 0, 0x1001a3c38: LINK}
-ASSERTION = 0x100285dec
+ASSERTION, MEMMOVE = 0x100285dec, 0x1008ce774
+RECEIVE, RECEIVE_TIMER, RECEIVER = 0x1000d7834, 0x1000d7d10, 0x100badea8
+RECEIVER_STATE, RECEIVER_WANTS, WAITS_FOR_PACKET = 0x7fc, 4, 1
 
 
 def segments(program):
@@ -40,6 +44,7 @@ def segments(program):
 class Link:
     def __init__(self, loaded, controller):
         self.ready = 0
+        self.timers = []
         self.cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM64_MAX)
         for address, length, data in loaded:
@@ -58,6 +63,11 @@ class Link:
         if address == LINK_READY:
             self.ready += 1
             cpu.mem_write(STATE, struct.pack('<I', READY))
+        elif address == RECEIVE_TIMER:
+            self.timers.append(cpu.reg_read(UC_ARM64_REG_X0))
+        elif address == MEMMOVE:
+            to, data, count = (cpu.reg_read(UC_ARM64_REG_X0 + n) for n in range(3))
+            cpu.mem_write(to, bytes(cpu.mem_read(data, count)))
         elif address in ANSWERS:
             cpu.reg_write(UC_ARM64_REG_X0, ANSWERS[address])
         else:
@@ -91,4 +101,15 @@ for ours, theirs in itertools.product(itertools.product((0, 1), repeat=2), repea
         raise SystemExit('FAIL: ready twice')
 if waits:
     raise SystemExit(f'FAIL: {waits} of 16 kinds of link wait for an event')
+# The first five bytes of a Command Complete event that is eight bytes long. The timer counts tenths of a second.
+receiver = Link(loaded, bytes(2))
+receiver.cpu.mem_write(RECEIVER, struct.pack('<Q', LINK))
+receiver.cpu.mem_write(LINK + RECEIVER_STATE, struct.pack('<I', WAITS_FOR_PACKET))
+receiver.cpu.mem_write(LINK + RECEIVER_WANTS, struct.pack('<H', 5))
+receiver.cpu.mem_write(LINK + 0x2000, bytes.fromhex('040e050100'))
+receiver.call(RECEIVE, LINK + 0x2000, 5)
+if receiver.cpu.reg_read(UC_ARM64_REG_X0) != 3 or len(receiver.timers) != 1:
+    raise SystemExit('FAIL: the daemon does not read the packet in two steps')
+if receiver.timers[0] < 50:
+    raise SystemExit(f'FAIL: {receiver.timers[0] / 10} s for the rest of a packet')
 print('a14-bluetooth-ready: PASS')

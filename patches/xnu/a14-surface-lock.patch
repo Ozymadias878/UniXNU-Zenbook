@@ -1,0 +1,29 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -6678,6 +6678,15 @@
+ 	return kIOReturnSuccess;
+ }
+ 
++/*
++ * On a Mac, IOSurfaceLock waits until the GPU has finished the picture: IOSurface asks the GPU driver through a device cache, which the driver
++ * for the Adreno GPU does not have. The display driver sets this instead (package/yoga-usb/A14SurfaceLock.h). IOSurfaceLock is IOSurface's trap 2.
++ */
++enum { kA14SurfaceLockTrap = 2 };
++extern "C" {
++void (* volatile a14_surface_lock)(OSObject *client, uint32_t surface, uint32_t options);
++}
++
+ kern_return_t
+ iokit_user_client_trap(struct iokit_user_client_trap_args *args)
+ {
+@@ -6722,6 +6731,10 @@
+ 				func = trap->func;
+ 
+ 				if (func) {
++					void (*before)(OSObject *, uint32_t, uint32_t) = a14_surface_lock;
++					if (before && args->index == kA14SurfaceLockTrap) {
++						before(target, (uint32_t) (uintptr_t) args->p1, (uint32_t) (uintptr_t) args->p2);
++					}
+ 					result = (target->*func)(args->p1, args->p2, args->p3, args->p4, args->p5, args->p6);
+ 				}
+ 			}

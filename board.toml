@@ -40,6 +40,43 @@ archives = [
   "build-adreno740-accelerator.py",
 ]
 
+# More of macOS's own drivers. They are linked in at build time and none can be loaded later, so one that is not in the profile's list or here is
+# not there. The link step drops the matching rules of a driver that is only here because another one needs it, so the families whose own
+# drivers take part are named too: usb.cdc, IOSkywalkFamily and IOSerialFamily. Each driver waits until its device or its program asks for it.
+# nfs needs parts of XNU that this build does not have, and
+# asking for com.apple.nke.ppp (L2TP) never came back in the emulator.
+[kernel.prelink]
+extra_args = [
+  # Network drives: SMB and WebDAV in Finder, and what macOS mounts by itself (/home).
+  "--root", "com.apple.filesystems.smbfs",
+  "--root", "com.apple.filesystems.webdav",
+  "--root", "com.apple.filesystems.autofs",
+  # Discs and disc images (.iso), and small drives in memory.
+  "--root", "com.apple.filesystems.cd9660",
+  "--root", "com.apple.filesystems.udf",
+  "--root", "com.apple.filesystems.tmpfs",
+  # USB network adapters, and the hotspot of an iPhone on a cable.
+  "--root", "com.apple.driver.usb.networking",
+  "--root", "com.apple.driver.usb.cdc",
+  "--root", "com.apple.iokit.IOSkywalkFamily",
+  "--root", "com.apple.driver.usb.cdc.ecm",
+  "--root", "com.apple.driver.usb.cdc.ncm",
+  "--root", "com.apple.driver.usb.ethernet.asix",
+  "--root", "com.apple.driver.usb.realtek8153patcher",
+  "--root", "com.apple.driver.usb.AppleUSBHostiOSDevice",
+  "--root", "com.apple.macos.driver.AppleUSBEthernetHost",
+  # USB serial devices, headsets and speakers, and card readers.
+  "--root", "com.apple.driver.usb.cdc.acm",
+  "--root", "com.apple.iokit.IOSerialFamily",
+  "--root", "com.apple.driver.AppleUSBAudio",
+  # The driver that the extensions of USB sound apps name. Without it their device never gets any driver.
+  "--root", "com.apple.driver.AppleUSBMergeNub",
+  "--root", "com.apple.driver.AppleUSBCardReader",
+  "--root", "com.apple.iokit.IOSCSIReducedBlockCommandsDevice",
+  # Game controllers.
+  "--root", "com.apple.driver.AppleGameControllerPersonality",
+]
+
 [kernel.embedded_components]
 GopFramebuffer = "build-yoga-display.py"
 SoftwareAES = "build-yoga-display.py"

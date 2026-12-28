@@ -37,7 +37,7 @@ def make(tbd, dst):
 for t, d in (('libSystem.B', 'libSystem'), ('libc++.1', 'libc++'), ('libc++abi', 'libc++abi'), ('libobjc.A', 'libobjc'), ('libz.1', 'libz')):
     p = SDK / 'usr/lib' / (t + '.tbd')
     make(p, OUT / 'lib' / (d + '.dylib'))
-for f in 'Foundation CoreFoundation Metal IOSurface IOKit OSLog QuartzCore CoreGraphics CoreImage'.split():
+for f in 'Foundation CoreFoundation Metal IOSurface IOKit OSLog QuartzCore CoreGraphics CoreImage CoreVideo'.split():
     make(SDK / f'System/Library/Frameworks/{f}.framework/{f}.tbd', OUT / f'fw/{f}.framework/{f}')
 make(SDK / 'System/Library/PrivateFrameworks/IOGPU.framework/IOGPU.tbd', OUT / 'fw/IOGPU.framework/IOGPU')
 # OpenGL's functions (tools/gpu-check) are in a library that its framework only passes on.

@@ -30,7 +30,7 @@ public:
         mac_ = Way{};
         chip_ = Way{};
         connect_.reset();
-        given_ = size_ = 0;
+        given_ = size_ = whole_ = 0;
         until_ = inquiryEnd_ = 0;
         free_ = true;
         inquiry_ = quiet_ = scan_ = scanOff_ = stopInquiry_ = stopScan_ = false;
@@ -81,13 +81,24 @@ public:
         }
     }
 
-    // Answers how many of the bytes were taken. The rest comes again.
+    // Answers how many of the bytes were taken. The rest comes again. macOS gets each packet in one piece: when bluetoothd has read half a packet
+    // and then keeps itself busy for half a second, it takes the rest for lost and resets the chip, with all links.
     __attribute__((minsize)) size_t fromChip(const uint8_t *p, size_t n, uint64_t now)
     {
         size_t i = 0;
         while (deliver() && i < n) {
             if (chip_.left) {
                 size_t take = n - i < chip_.left ? n - i : chip_.left;
+                if (whole_) {
+                    for (size_t k = 0; k < take; ++k) out_[whole_++] = p[i + k];
+                    chip_.left -= uint32_t(take);
+                    i += take;
+                    if (!chip_.left) {
+                        size_ = whole_;
+                        given_ = whole_ = 0;
+                    }
+                    continue;
+                }
                 take = side_.mac(p + i, take);
                 if (!take) break;
                 chip_.left -= uint32_t(take);
@@ -114,6 +125,10 @@ public:
             chip_.left = type == 3 ? chip_.data[3] : u16(chip_.data + 3) & (type == 5 ? 0x3fff : 0xffff);
             chip_.have = 0;
             put(chip_.data, header);
+            if (chip_.left && header + chip_.left <= sizeof out_) {
+                whole_ = header;
+                size_ = 0;
+            }
         }
         return i;
     }
@@ -260,8 +275,8 @@ private:
     Side side_;
     BtConnect connect_;
     Way mac_, chip_;
-    uint8_t out_[264] = {}, scanCommand_[10] = {};
-    size_t given_ = 0, size_ = 0;
+    uint8_t out_[2048] = {}, scanCommand_[10] = {};       // the chip's data packets have up to 1026 bytes
+    size_t given_ = 0, size_ = 0, whole_ = 0;       // whole_: bytes of a packet that is not whole yet
     uint64_t until_ = 0, inquiryEnd_ = 0;
     bool free_ = true;                              // the chip takes another command
     bool inquiry_ = false, quiet_ = false;          // a search runs; macOS believes that one runs

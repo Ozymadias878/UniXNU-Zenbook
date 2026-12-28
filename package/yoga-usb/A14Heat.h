@@ -48,21 +48,25 @@ struct FanStory {
 
 // The highest CPU clock, as a share of the top one, from two limits. The lower one counts.
 // The chip changes its temperature within a second: from 98 degrees fast steps down, and slow ones back up below 92.
-// The board, the EC's first sensor, takes half a minute, and Windows (ACPI, TZ39) keeps it at 62 degrees with half the clock as the least. Fast
-// steps would swing between all and half of the clock there, as in a14-usb-48. So every new reading moves this limit as ACPI's formula does: by
-// how much the board got warmer, and by how far it is from 60. From 63 it goes down as fast as for the chip.
+// The board, the EC's first sensor, takes half a minute, and Windows (ACPI, TZ39) keeps it at 62 degrees with half the clock as the least. Every
+// rule that took steps from there went too far, because the sensor is some seconds behind the heat: a14-usb-48 swung between all and half of the
+// clock, 49 and 54 stayed at half of it for ten seconds after the first ten of full load. So each degree has its level, from 58 degrees on, and a
+// slow trim moves all of them until the board stays near 60. From 63 it goes down as fast as for the chip.
 struct HeatLimit {
     static constexpr unsigned kLeast = 50, kStep = 10;
     static constexpr int kHot = 980, kCool = 920;
     static constexpr int kCareful = 850, kCarefulCool = 790;     // while it is not known whether the fan runs
-    static constexpr int kBoardAim = 60, kBoardHot = 63, kRise = 8, kAway = 2;     // percent for each degree
+    static constexpr int kBoardFrom = 58, kBoardAim = 60, kBoardHot = 63;
+    static constexpr int kFirst = 96, kEach = 6, kLast = 4;      // percent at kBoardFrom, less for each degree more, and less again at the last one
+    static constexpr int kTrim = 20, kTrimUp = 400, kTrimDown = 1200;     // hundredths of a percent; kTrim for each degree and half second
     unsigned percent = 100, chip = 100, body = 100, calm = 0, blind = 0;
-    int before = 0;
+    int trim = 0;
+    bool braked = false;
 
     static unsigned within(int share) { return share < int(kLeast) ? kLeast : share > 100 ? 100 : unsigned(share); }
 
-    // Every half second. board: whole degrees, 0 when unknown. fresh: it was just read.
-    unsigned step(int hottest, int board, bool fanKnown, bool fresh = false) {
+    // Every half second. board: whole degrees, 0 when unknown.
+    unsigned step(int hottest, int board, bool fanKnown) {
         const int hot = fanKnown ? kHot : kCareful, cool = fanKnown ? kCool : kCarefulCool;
         if (hottest == kNoTemperature) {               // blind: the least heat that still works
             calm = 0;
@@ -78,17 +82,27 @@ struct HeatLimit {
         } else calm = 0;
 
         if (!board) {
-            before = 0;
             if (body < 100 && ++blind >= 6) {
                 blind = 0;
                 body = within(int(body) + int(kStep));
             }
         } else {
             blind = 0;
-            if (board >= kBoardHot) body = within(int(body) - int(kStep));
-            else if (fresh && (body < 100 || board >= kBoardAim))
-                body = within(int(body) - (before ? kRise * (board - before) : 0) - kAway * (board - kBoardAim));
-            if (fresh) before = board;
+            trim = body < 100 || board >= kBoardFrom ? trim - kTrim * (board - kBoardAim) : 0;
+            trim = trim > kTrimUp ? kTrimUp : trim < -kTrimDown ? -kTrimDown : trim;
+            if (board >= kBoardHot) {
+                body = within(int(body) - int(kStep));
+                braked = true;
+            } else {
+                const bool last = board == kBoardHot - 1;
+                const unsigned level = board < kBoardFrom ? 100 : within(kFirst - kEach * (board - kBoardFrom) - (last ? kLast : 0) + trim / 100);
+                if (braked && !last) {                              // cool again: straight to the level, not slowly up from half
+                    braked = false;
+                    if (body < level) body = level;
+                }
+                if (level < body) body = level;
+                else if (body < level && !braked) ++body;
+            }
         }
         return percent = chip < body ? chip : body;
     }
@@ -152,6 +166,12 @@ template <class Bus> struct FanController {
         if (!read(kTold, told) || !read(kSpeedLow, low) || !read(kSpeedHigh, high)) return false;
         rpm = uint16_t(low | high << 8);
         for (unsigned i = 0; i < 3; ++i) if (!read(kBoard[i], board[i])) return false;
+        return true;
+    }
+    bool lookAtBoard() {
+        uint8_t now;
+        if (!read(kBoard[0], now)) return false;
+        board[0] = now;
         return true;
     }
     int boardTemperature() const { return board[0] < 120 ? board[0] : 0; }

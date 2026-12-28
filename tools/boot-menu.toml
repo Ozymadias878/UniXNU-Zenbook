@@ -1,0 +1,50 @@
+# The boot menu of an installation on the internal drive. tools/install-internal.ps1 makes \EFI\UniXNU\unixnu.toml on the partition "A14 boot" from it.
+# Not used by the USB drive. The part between the two lines "macOS" and "end" is there once for each installed version: VERSION is the name of its
+# folder, ARGUMENTS are its boot arguments with a14-internal= and the unique ID of the partition "A14 macOS". See docs/boot-menu.md.
+version = 1
+
+[boot]
+timeout = 5
+default = "macos-VERSION"
+remember = true
+
+[kits]
+autoload = false
+
+[ui]
+title = "Zenbook A14"
+details = false
+
+# macOS
+[[driver]]
+path = "Payloads/VERSION/DarwinBoot.efi"
+entry = "macos-VERSION"
+
+[[entry]]
+id = "macos-VERSION"
+title = "macOS"
+type = "xnu"
+path = "Payloads/VERSION/kernel.macho"
+initrd = "Payloads/VERSION/scratch-data.img"
+args = "ARGUMENTS"
+# end
+
+[[entry]]
+id = "windows"
+title = "Windows"
+type = "action"
+action = "boot-next"
+path = "/EFI/Microsoft/Boot/bootmgfw.efi"
+
+[[entry]]
+id = "rescue"
+title = "macOS from the USB drive"
+type = "efi"
+volume = "usb"
+path = "/EFI/BOOT/BOOTAA64.EFI"
+
+[[entry]]
+id = "shutdown"
+title = "Shut down"
+type = "action"
+action = "shutdown"

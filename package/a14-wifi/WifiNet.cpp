@@ -41,6 +41,7 @@ extern "C" {
 #include "WifiScanResult.h"
 #include "WifiScanPolicy.h"
 #include "WifiLink.h"
+#include "WifiAvailable.h"
 #include "ShengPowerPolicy.h"
 static_assert(SHENG_WIFI_SCAN_FREQUENCIES == NW_WIFI_SCAN_FREQUENCIES_MAX, "the frequencies a scan request carries");
 
@@ -154,6 +155,7 @@ lck_grp_t *gGrp;
 lck_mtx_t *gLock;
 bool gPower = true;
 bool gSleepRadioOff;    // off for a sleep: to macOS the radio is still on
+nw_wifi_status gSleepStatus;   // state NW_STA_UP: the network joined before a sleep, which macOS takes for joined until the radio is back
 bool gLinkSuppressed;   // hide the old station snapshot while an explicit disconnect drains
 bool gKeepJoin;         // wifi-aj=2: the unattended test join owns the association; the wireless daemon's disconnects are not carried out
 bool gKeyed;   // the last join used a passphrase
@@ -179,6 +181,9 @@ uint32_t gVirtualIfState[5];
 volatile uint32_t gPowerSaveMode;   // Apple80211 kPowerSave setting (0 disabled, 1 802.11 PS, 2 vendor/max PS, ..., 7 max throughput)
 uint64_t gLastPsScanMs;
 unsigned gScanCursor, gScanning;
+uint32_t gSearches;      // scan requests of the wireless daemon
+unsigned gSearchesSaid;  // log lines about them, counted again after a wake
+uint32_t gWakes;         // times the radio came back after a sleep
 // When the channels were last scanned on the air and since when the link is up (WifiScanPolicy.h), in ms of the clock that counts sleep.
 sheng_wifi_air gAir;
 uint64_t gLinkUpMs;
@@ -237,14 +242,16 @@ void post_association_result() {
     post_event(kEvAssocDone, &event, sizeof event);
   } else post_event(kEvAssocDone, nullptr, 0);
 }
-void disconnect_user() {
+void disconnect_user(bool tell = true) {
   // The unattended test join (wifi-aj=2) keeps its network: the wireless daemon, which did not make this association, asks to
   // leave it within seconds (run108: joined three times, "link lost: reason 3" four times, no address).
   if (gKeepJoin) { log(6, "wifi-net: a disconnect request is not carried out (wifi-aj=2)"); return; }
   const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
   gUserJoin = true; gLinkSuppressed = true; gAssocResult = kAssocFailed;
+  gSleepStatus.state = NW_STA_OFF;
   nw_wifi_disconnect();
   sheng_wifi_wake();
+  if (!tell) return;
   // A requested disconnect suppresses the station's link_lost callback. Notify
   // both BSD and Apple80211 here, before asynchronous firmware teardown completes.
   log(6, "wifi-net: explicit link down");
@@ -255,12 +262,12 @@ int wait_teardown() {
   sheng_wifi_wake();
   // Ioctls run on the requesting process, independently of the station worker.
   // Do not replace its one-slot DISCONNECT request with CONNECT before teardown drains.
-  for (unsigned waited = 0; waited < 2000; waited += 10) {
+  for (unsigned waited = 0; waited < 5000; waited += 10) {   // the chip's restart after a crash takes 2 s
     nw_wifi_status current; nw_wifi_status_get(&current);
     if (current.state < NW_STA_AUTH && !nw_wifi_teardown_pending()) { gLinkSuppressed = false; return 0; }
     IOSleep(10);
   }
-  log(4, "wifi-net: disconnect did not drain within 2000 ms");
+  log(4, "wifi-net: disconnect did not drain within 5000 ms");
   return ETIMEDOUT;
 }
 int drain_disconnect() {
@@ -268,6 +275,7 @@ int drain_disconnect() {
   return wait_teardown();
 }
 void visible_status(nw_wifi_status &st) {
+  if (gSleepStatus.state == NW_STA_UP) { st = gSleepStatus; return; }
   nw_wifi_status_get(&st);
   if (gPower && gLinkSuppressed && st.state < NW_STA_AUTH && !nw_wifi_teardown_pending()) gLinkSuppressed = false;
   if (!gPower || gLinkSuppressed) {
@@ -747,7 +755,8 @@ int apple80211(bool set, apple80211req &rq) {
         if (bad) return EINVAL;
         scanType = names->scan_type; sheng_wifi_scan_multiple_target(names, &ssid, &ssidLength);
       }
-      { static unsigned said; if (said++ < 16) log(6, "wifi-net: scan request: scan type %u, ssid length %u, %d networks held", scanType, ssidLength, nw_wifi_bss_count()); }
+      __atomic_add_fetch(&gSearches, 1u, __ATOMIC_RELAXED);
+      if (gSearchesSaid < 16) { ++gSearchesSaid; log(6, "wifi-net: scan request: scan type %u, ssid length %u, %u channels, %d networks held", scanType, ssidLength, static_cast<unsigned>(frequencies), nw_wifi_bss_count()); }
       // The held results are asked for: the list is read from its start and no scan runs (none held yet: a scan, as for the other types).
       if (scanType == kScanTypeCached && nw_wifi_bss_count() > 0) { gScanCursor = 0; gResultsShown = 24; return 0; }
       // A join under way or a new link keeps the channel: off it the access point's handshake frames and the DHCP answers are missed. On
@@ -807,7 +816,7 @@ int apple80211(bool set, apple80211req &rq) {
       unsigned keyLength = a.key_length;
       if (hasKey && a.key_cipher == 6 && a.key_length == 32) { static const char hex[] = "0123456789abcdef"; for (int i = 0; i < 32; i++) { pass[2 * i] = hex[a.key[i] >> 4]; pass[2 * i + 1] = hex[a.key[i] & 15]; } keyLength = 64; }
       gAssocResult = kAssocPending; gAssocModern = rq.req_len == sizeof(assoc_request27);
-      gUserJoin = true; gLinkSuppressed = false;
+      gUserJoin = true; gLinkSuppressed = false; gSleepStatus.state = NW_STA_OFF;
       __atomic_store_n(&gJoinPending, true, __ATOMIC_RELEASE);
       log(6, "wifi-net: join: layout %u, ssid length %u, bssid given %d, key length %u cipher %u", rq.req_len, a.ssid_length, hasBssid, a.key_length, a.key_cipher);
       gKeyed = hasKey; int r = nw_wifi_connect(a.ssid, a.ssid_length, hasBssid ? a.bssid : nullptr, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
@@ -1000,6 +1009,25 @@ volatile uint32_t sheng_wifi_sleep_off_enabled = 1;
 volatile uint32_t sheng_wifi_sleep_stats[6];
 }
 static bool gSleepM3;
+// After a wake: once the radio is on, tell macOS that the link was lost. Told before the sleep, as a link that was left, macOS did not
+// join again by itself (a14-usb-49).
+static thread_call_t gSleepBack;
+static unsigned gSleepBackTries;
+static void sleep_back(thread_call_param_t, thread_call_param_t) {
+  if (gSleepRadioOff) return;
+  if (gPower && nw_wifi_teardown_pending() && ++gSleepBackTries < 300) {
+    uint64_t at; clock_interval_to_deadline(100, kMillisecondScale, &at);
+    thread_call_enter_delayed(gSleepBack, at);
+    return;
+  }
+  if (gSleepStatus.state == NW_STA_UP) {
+    gSleepStatus.state = NW_STA_OFF;
+    log(6, "wifi-net: link lost in the sleep, radio back after %u ms", gSleepBackTries * 100);
+    post_link_down(true, 3);
+  }
+  gSearchesSaid = 0;
+  __atomic_add_fetch(&gWakes, 1u, __ATOMIC_RELEASE);   // tell_available
+}
 extern "C" void sheng_wifi_sleep_radio(int sleeping) {
   if (sleeping) {
     const uint32_t level = __atomic_load_n(&sheng_wifi_sleep_off_enabled, __ATOMIC_ACQUIRE);
@@ -1007,7 +1035,9 @@ extern "C" void sheng_wifi_sleep_radio(int sleeping) {
     if (!gPower) { sheng_wifi_sleep_stats[2] = sheng_wifi_sleep_stats[2] + 1; return; }
     log(6, "wifi-net: radio off for sleep");
     gSleepRadioOff = true;
-    disconnect_user();
+    nw_wifi_status before; visible_status(before);
+    disconnect_user(before.state != NW_STA_UP);
+    if (before.state == NW_STA_UP) { gSleepStatus = before; post_link(false); }
     nw_wifi_power(0);
     if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(0);
     sheng_wifi_wake();
@@ -1015,8 +1045,8 @@ extern "C" void sheng_wifi_sleep_radio(int sleeping) {
     sheng_wifi_sleep_stats[0] = sheng_wifi_sleep_stats[0] + 1;
     sheng_wifi_sleep_stats[3] = 1;
     unsigned waited = 0;
-    for (; waited < 2000 && nw_wifi_teardown_pending(); waited += 10) { sheng_wifi_wake(); IOSleep(10); }
-    if (waited >= 2000) log(4, "wifi-net: the radio is not off after %u ms", waited);
+    for (; waited < 8000 && nw_wifi_teardown_pending(); waited += 10) { sheng_wifi_wake(); IOSleep(10); }
+    if (waited >= 8000) log(4, "wifi-net: the radio is not off after %u ms", waited);
     if (level < 2u || !wifiM3Available()) return;
     nw_wifi_m3_request(1);
     int state = NW_M3_BUSY;
@@ -1049,6 +1079,9 @@ extern "C" void sheng_wifi_sleep_radio(int sleeping) {
   if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(1);
   sheng_wifi_wake();
   sheng_wifi_sleep_stats[1] = sheng_wifi_sleep_stats[1] + 1;
+  if (!gSleepBack) gSleepBack = thread_call_allocate(sleep_back, nullptr);
+  gSleepBackTries = 0;
+  if (gSleepBack) { uint64_t at; clock_interval_to_deadline(100, kMillisecondScale, &at); thread_call_enter_delayed(gSleepBack, at); }
 }
 #if !SHENG_WIFI_ETHERNET
 
@@ -1227,14 +1260,51 @@ void log_busy() {
 }
 
 // While joined, every 10 s: the address, the packet counts and the kinds of traffic (whoever made the join).
+void post_available(bool available) {
+  static uint32_t number;
+  driver_available_event event{};
+  event.version = 1; event.available = available; event.number = ++number; event.reason = available ? 0 : kDriverInitializing;
+  post_event(kEvDriverAvailable, &event, sizeof event);
+}
+// The stack's own message for a new interface, sent for en0 once more (WifiAvailable.h says why).
+void post_attached() {
+  struct net_event_data data; memset(&data, 0, sizeof data);
+  data.if_family = IFNET_FAMILY_ETHERNET; data.if_unit = 0; snprintf(data.if_name, sizeof data.if_name, "en");
+  struct kev_msg msg; memset(&msg, 0, sizeof msg);
+  msg.vendor_code = KEV_VENDOR_APPLE; msg.kev_class = KEV_NETWORK_CLASS; msg.kev_subclass = KEV_DL_SUBCLASS; msg.event_code = KEV_DL_IF_ATTACHED;
+  msg.dv[0].data_length = sizeof data; msg.dv[0].data_ptr = &data;
+  const int error = sheng_kev_post(&msg);
+  if (error) log(4, "wifi-net: en0 not announced: %d", error);
+}
+// Any wifi-aj leaves this out (3 does only that).
+void tell_available(WifiAvailable &policy, unsigned second, unsigned state) {
+  static uint32_t wakes;
+  const uint32_t searches = __atomic_load_n(&gSearches, __ATOMIC_RELAXED), now = __atomic_load_n(&gWakes, __ATOMIC_ACQUIRE);
+  if (now != wakes) { wakes = now; policy.woke(second, searches); }
+  const auto busy = [&] { return !gPower || gSleepRadioOff || state >= NW_STA_AUTH || __atomic_load_n(&gJoinPending, __ATOMIC_ACQUIRE); };
+  if (!policy.second(second, searches, state == NW_STA_UP, busy())) return;
+  if (policy.announce()) {
+    log(6, "wifi-net: announcing en0 to macOS, now that the radio is there");
+    post_attached();
+    IOSleep(1000);   // airportd asks the driver a few things for its record
+    if (busy() || __atomic_load_n(&gSearches, __ATOMIC_RELAXED) != searches) return;   // it is at work already
+  }
+  log(6, "wifi-net: telling macOS that Wi-Fi is available, time %u%s", policy.told, policy.wake ? " after a wake" : "");
+  post_available(false);
+  IOSleep(200);
+  post_available(true);
+}
+
 void trafficLog(void *, wait_result_t) {
   uint32_t diagnostics = 0; PE_parse_boot_argn("log-wifi", &diagnostics, sizeof diagnostics);
+  WifiAvailable available; { uint32_t aj = 0; PE_parse_boot_argn("wifi-aj", &aj, sizeof aj); available.off = aj != 0; }
   for (unsigned second = 1;; ++second) {
     IOSleep(1000); nw_wifi_status st; nw_wifi_status_get(&st);
     age_rx_spares();
 #if SHENG_WIFI_ETHERNET
     if (!gIf) { gIf = sheng_ethernet_ifnet(); if (!gIf) continue; }
 #endif
+    tell_available(available, second, st.state);
     if (diagnostics && second % 10 == 0) {
       nw_control_stats control{}; nw_wifi_control_stats_get(&control);
       log(6, "wifi-net: control session %llu opened %llu closed %llu", static_cast<unsigned long long>(control.active_session),

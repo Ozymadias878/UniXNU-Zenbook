@@ -1,0 +1,23 @@
+diff --git a/tools/native_macos27.py b/tools/native_macos27.py
+index 6059cf3..1897cd1 100644
+--- a/tools/native_macos27.py
++++ b/tools/native_macos27.py
+@@ -35,6 +35,7 @@ THIRD_PARTY_LE_EVENT_MASK = 0x10095d54b
+ # | bits 17-18 (Adv Set Terminated / Scan Req Received) | bit 23 (PAST Received).
+ THIRD_PARTY_LE_EVENT_MASK_VALUE = 0x0086fa7f
+ LINK_READY_WAITS = ((0x1002498b8, 0x100182de0), (0x1002498e4, 0x100182dd0))   # the features reply's questions: has the controller 2M? longer packets?
++PACKET_TIMER = 0x1000d793c        # mov w0, #10: tenths of a second for the rest of a packet whose first bytes were read
+ CONTROLLER_THUNK = 0x100390790
+ CONTROLLER_INIT = 0x10038fcf4
+ VIRTUAL_MACHINE_CHECK = 0x100493b64
+@@ -192,6 +193,10 @@ class NativeImage(ios.NativeImage):
+         # reply, as with a device that has neither. A change that comes later is still handled.
+         for site, question in LINK_READY_WAITS:
+             self.put(site, [mov_w(0, 0)], [branch(site, question, True)])
++        # The daemon reads each H4 packet in two steps, the header and the rest, and needs the stack's lock for both. A thread that holds the
++        # lock while it saves a pairing in the keychain can keep the second step waiting for more than a second. The timer then takes the
++        # packet for a lost one and resets the controller, which ends every link. Ten seconds still catch a packet that really stops halfway.
++        self.put(PACKET_TIMER, [mov_w(0, 100)], [mov_w(0, 10)])
+         # Every factory branch reaches this thunk: the board has a standard H4 controller whatever product the OS image names.
+         entry = self.emit('controller_type', [mov_w(1, 0), lambda pc: branch(pc, CONTROLLER_INIT)])
+         self.put(CONTROLLER_THUNK, [branch(CONTROLLER_THUNK, entry)], [branch(CONTROLLER_THUNK, CONTROLLER_INIT)])

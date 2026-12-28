@@ -1,0 +1,68 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8724,4 +8724,59 @@
+ }
+ #endif
++#if XNU_TARGET_OS_OSX
++/* a14 space */
++extern uint64_t yoga_data_shortfall(void) __attribute__((weak_import));
++static int64_t
++a14_free_bytes(vnode_t vp, vfs_context_t ctx)
++{
++	struct vfsstatfs *now = vfs_statfs(vnode_mount(vp));
++	return vfs_update_vfsstat(vnode_mount(vp), ctx, VFS_KERNEL_EVENT) ? -1 : (int64_t)(now->f_bavail * now->f_bsize);
++}
++/* The Data disk is larger than its file on the drive (YogaDataStore.h). macOS would offer space that is not there, and a write that finds the
++ * file full fails like a broken disk. So a file without content holds what is missing: APFS counts it as used, and macOS says by itself, in
++ * good time, that the disk is getting full. The file's length is 0, so that backups and copies don't see it. It costs nothing on the drive.
++ * Deleting it gives the old behaviour back until the next start. */
++static void
++a14_space_reserve(void)
++{
++	static const char path[] = "/private/var/db/.a14-not-on-the-drive";
++	const uint64_t wanted = yoga_data_shortfall ? yoga_data_shortfall() : 0;
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	struct vnode_attr va;
++	uint64_t had = 0;
++	int error = vnode_open(path, wanted ? O_CREAT | FREAD | FWRITE | O_NOFOLLOW : FREAD | FWRITE | O_NOFOLLOW, 0600, 0, &vp, ctx);
++	if (error) {
++		if (wanted) printf("owner Data: no file for the missing space, status %d\n", error);
++		return;
++	}
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_total_alloc);
++	if (!vnode_isreg(vp)) error = EINVAL;
++	if (!error) error = vnode_getattr(vp, &va, ctx);
++	if (!error && VATTR_IS_SUPPORTED(&va, va_total_alloc)) had = va.va_total_alloc;
++	const int64_t before = a14_free_bytes(vp, ctx);
++	const uint64_t step = 1ULL << 30;
++	uint64_t has = had;
++	/* A gigabyte more or less does not matter. A file on another drive can be much larger or smaller. */
++	if (!error && (had > wanted + step || (had && !wanted))) {
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_data_size, 0);
++		error = vnode_setattr(vp, &va, ctx);
++		has = 0;
++	}
++	while (!error && has + step / 4 < wanted) {
++		off_t got = 0;
++		const uint64_t part = wanted - has < step ? wanted - has : step;
++		error = VNOP_ALLOCATE(vp, (off_t)part, PREALLOCATE | ALLOCATEFROMPEOF | ALLOCATEPERSIST, &got, 0, ctx);
++		if (got <= 0) break;
++		has += (uint64_t)got;
++	}
++	const int64_t after = a14_free_bytes(vp, ctx);
++	int close_error = vnode_close(vp, FREAD | FWRITE, ctx);
++	printf("owner Data: %llu MB of the disk are not on the drive, set aside %llu (before %llu), free %lld MB (before %lld), status %d\n",
++	    wanted >> 20, has >> 20, had >> 20, after >> 20, before >> 20, error ? error : close_error);
++}
++#endif
+ static void
+ native_gpu_addon_install(proc_t p, user_addr_t scratch)
+@@ -9779,4 +9834,5 @@
+ 	vnode_t probe = NULLVP;
+ 	native_gpu_addon_stage = 1;
++	a14_space_reserve();
+ 	native_gpu_addon_status = vnode_lookup("/Library/GPUBundles/NativeAdrenoMetal.bundle/Contents/Info.plist", 0, &probe,
+ 	    vfs_context_current());

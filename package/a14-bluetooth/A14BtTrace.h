@@ -52,6 +52,7 @@ private:
             if (type == 1 && mac) command(s.data, s.have);
             else if (type == 4 && !mac) event(s.data, s.have);
             else if (type == 2) data(s.data, s.have, mac);
+            else if (type == 3) voice(s.data, mac);
         }
     }
 
@@ -101,6 +102,12 @@ private:
         case 0x040c: line("link: mac: has no key for the device"); break;
         case 0x0411: line("link: mac: authenticate"); break;
         case 0x0413: line("link: mac: encrypt (classic)"); break;
+        // Sound of a call: the plain commands, then those that name the coding and the way the sound takes. Way 0 is this UART.
+        case 0x0428: if (size >= 17) line("link: mac: call sound for %x, format=%x packets=%x", u16(p), u16(p + 12), u16(p + 15)); break;
+        case 0x0429: if (size >= 21) line("link: mac: accepts call sound, format=%x packets=%x", u16(p + 16), u16(p + 19)); break;
+        case 0x043d: if (size >= 58) line("link: mac: call sound for %x, coding=%u way=%u/%u packets=%x", u16(p), p[10], p[50], p[51], u16(p + 56)); break;
+        case 0x043e: if (size >= 56) line("link: mac: accepts call sound, coding=%u way=%u/%u", p[14], p[54], p[55]); break;
+        case 0x042a: if (size >= 7) line("link: mac: refuses call sound, reason %02x", p[6]); break;
         case 0x042b: if (size >= 9) line("link: mac: can show/type=%u outside data=%u wants=%u", p[6], p[7], p[8]); break;
         case 0x042c: line("link: mac: number accepted"); break;
         case 0x042d: line("link: mac: number refused"); break;
@@ -160,9 +167,22 @@ private:
             fromMac_ = fromDevice_ = pushed_ = 0;
             asked_ = 0;
             open_ = false;
+            if (voiceOn_ && u16(p + 1) == voice_) {
+                line("link: call sound was %u pieces from the mac, %u from the device, %u of them damaged", spoken_[1], spoken_[0], damaged_);
+                voiceOn_ = false;
+            }
             break;
         case 0x06: if (size >= 3) line("link: chip: authenticated status=%02x handle=%x", p[0], u16(p + 1)); break;
         case 0x08: case 0x59: if (size >= 4) line("link: chip: encryption status=%02x handle=%x on=%u", p[0], u16(p + 1), p[3]); break;
+        case 0x2c:
+            if (size < 17) break;
+            line("link: chip: call sound status=%02x handle=%x kind=%u interval=%u pieces=%u/%u coding=%u", p[0], u16(p + 1), p[9], p[10], u16(p + 12),
+                 u16(p + 14), p[16]);
+            if (p[0]) break;
+            voice_ = u16(p + 1);
+            voiceOn_ = true;
+            spoken_[0] = spoken_[1] = damaged_ = 0;
+            break;
         case 0x30: if (size >= 3) line("link: chip: key refreshed status=%02x handle=%x", p[0], u16(p + 1)); break;
         // Command complete and command status: only those that failed. The number is the command's.
         case 0x0e: if (size >= 4 && p[3]) failed(u16(p + 1), p[3]); break;
@@ -251,6 +271,13 @@ private:
         else if (channel == 1 || channel == 5) signal(p, size, who);
     }
 
+    // Sound of a call: how many pieces, never what they hold. Bits 13:12 say that the chip lost some of one.
+    void voice(const uint8_t *d, bool mac)
+    {
+        ++spoken_[mac];
+        if (!mac && u16(d) >> 12 & 3) ++damaged_;
+    }
+
     __attribute__((minsize)) void pairing(const uint8_t *p, unsigned size, const char *who)
     {
         if ((p[0] == 1 || p[0] == 2) && size >= 7)
@@ -302,8 +329,9 @@ private:
     unsigned lines_ = 0, seen_ = 0, kind_ = 0, first_ = 0, second_ = 0;
     int strength_ = 0;
     uint32_t failedOp_ = 0, failedAgain_ = 0, fromMac_ = 0, fromDevice_ = 0, pushed_ = 0;
+    uint32_t voice_ = 0, spoken_[2] = {}, damaged_ = 0;
     uint8_t failedStatus_ = 0, asked_ = 0;
-    bool open_ = false;
+    bool open_ = false, voiceOn_ = false;
     uint32_t answers_ = 0, known_ = 0;
     uint16_t commands_[128] = {};
 };

@@ -25,6 +25,15 @@ struct Fit {
         return !from.x && !from.y && !to.x && !to.y && from.width == width && from.height == height && to.width == width && to.height == height;
     }
 
+    // The same for a panel of another size that shows the whole of this one.
+    Fit onto(uint32_t w, uint32_t h) const {
+        Fit f = {from, {to.x * w / width, to.y * h / height, 0, 0}, w, h};
+        f.to.width = (to.x + to.width) * w / width - f.to.x;
+        f.to.height = (to.y + to.height) * h / height - f.to.y;
+        if (!f.to.width || !f.to.height) f.to = {0, 0, 1, 1};
+        return f;
+    }
+
     // The identity this port gives macOS has a camera housing, so macOS puts a scaled mode below it and leaves bars at the top and the
     // sides: 1831x1146 at 45,51 for 1282x802. This panel has no such thing. A picture that is shrunk whole gets all the room there is,
     // and the last 1.5% of a side is stretched away. Parts of another shape stay where they were put, and so do those drawn pixel for pixel,

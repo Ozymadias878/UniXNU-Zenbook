@@ -66,7 +66,7 @@ struct Drive {
         for (uint32_t i = 0; i < n; ++i) { c ^= static_cast<const uint8_t *>(data)[i]; for (int k = 0; k < 8; ++k) c = c & 1 ? 0xedb88320u ^ c >> 1 : c >> 1; }
         return ~c;
     }
-    uint64_t now() { return clock; }
+    uint64_t now() { return ++clock; }       // never the same time twice: start() waits for `took`, which must not stay 0
     void sleep(uint32_t ms) { if (!ms) return; if (hold) std::this_thread::yield(); else clock += ms * 1000; }
 };
 
@@ -144,6 +144,9 @@ int main() {
     // Eight readers while it reads ahead, and while it ends.
     for (unsigned i = 0; i < 8; ++i) {
         r = start(d, boot, false, 8);
+        assert(r.listed == whole);
+        // Where the end came first, the rest was not asked for and has aged. A full start makes it young again.
+        r = start(d, boot, true);
         assert(r.listed == whole);
     }
 

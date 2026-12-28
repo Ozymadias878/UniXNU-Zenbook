@@ -27,6 +27,7 @@ import zlib
 
 DSLOCAL = 'private/var/db/dslocal/nodes/Default/'
 SUPPORT = 'Library/Application Support/UniXNU/Account/'
+REPORT_PATH = 'Library/Application Support/UniXNU/report.sh'
 KCPASSWORD_KEY = bytes.fromhex('7d895223d2bcddeaa3b91f')
 SETUP_SKIP_ITEMS = [
     'Accessibility', 'AdditionalPrivacySettings', 'Appearance', 'AppleID', 'AppStore', 'Biometric', 'Diagnostics', 'DisplayTone',
@@ -105,6 +106,42 @@ sound() {
     /usr/sbin/system_profiler SPAudioDataType 2>/dev/null | /usr/bin/grep . | /usr/bin/head -n 20 | /usr/bin/sed 's/^/A14 account: sound /'
     messages 10m 'process CONTAINS "udio" AND eventMessage CONTAINS "14"' | /usr/bin/grep -iE 'a14-?output' | /usr/bin/tail -n 12
 }
+# Jobs of macOS that can never do their work here, and that launchd starts again and again. seputil has nothing to take a new seed from without
+# a Secure Enclave, leaves the request open, and ran every 10 seconds from about 15 minutes after the start on. Off for good from the next start.
+quiet() {
+    for job in com.apple.prngseedd; do
+        /bin/launchctl print-disabled system 2>/dev/null | /usr/bin/grep -qE "$job. => (disabled|true)" && continue
+        /bin/launchctl disable "system/$job" 2>&1
+        now=$?
+        /bin/launchctl bootout "system/$job" >/dev/null 2>&1
+        say "job $job off, status $now, stopped now $?"
+    done
+}
+# What report.sh collected, into this log. The file is the user's: only a plain one is read, and it is taken once.
+relay() {
+    while /bin/sleep 30; do
+        [ -f '@BOX@.txt' ] && [ ! -L '@BOX@.txt' ] || continue
+        /bin/mv '@BOX@.txt' /private/var/db/.a14-report && /usr/bin/sed 's/^/A14 report: /' /private/var/db/.a14-report &&
+            /bin/rm -f '@BOX@.wait' '@BOX@.sent'
+    done
+}
+# A program that the check above did not get from the driver, for a look outside.
+lost() {
+    kept="$(/bin/ls -t /private/var/tmp/NativeAdrenoMetal.cache/lost-a14-gpu-check-*.metallib 2>/dev/null | /usr/bin/head -n 1)"
+    [ -n "$kept" ] || return
+    say "library $(/usr/bin/basename "$kept") $(/usr/bin/stat -f %z "$kept")"
+    /usr/bin/gzip -9 < "$kept" | /usr/bin/base64 -b 400 | /usr/bin/head -n 500 | /usr/bin/sed 's/^/A14 account: gz /'
+}
+/bin/rm -f /private/var/tmp/NativeAdrenoMetal.cache/lost-*.metallib
+# The checks load the graphics chip for 10 seconds, and reading macOS's logs costs as much again, both just when the desktop has come up. So
+# they run in the first start with a new kernel or graphics driver, until they are through once.
+checked=/private/var/db/.a14-checked
+version="$({ /usr/bin/uname -v; /bin/cat "$tool" /Library/GPUBundles/*/Contents/MacOS/*; } 2>/dev/null | /usr/bin/cksum)"
+fresh=
+[ "$(/bin/cat "$checked" 2>/dev/null)" = "$version" ] || fresh=1
+say "checks in this start: ${fresh:-0}"
+relay &
+quiet
 icons
 waited=0
 while [ "$(console)" != "$user" ] && [ "$waited" -lt 60 ]; do /bin/sleep 2; waited=$((waited + 2)); done
@@ -118,13 +155,119 @@ for wait in 30 60 120; do
     /bin/sleep "$wait"
     say "console $(console)"
     /bin/ps -axo pid,etime,time,user,comm | /usr/bin/awk '/loginwindow|WindowServer|Finder|Dock$|Setup Assistant|SystemUIServer|ControlCenter/ { print "A14 account:", $1, $2, $3, $4, $NF }'
-    [ "$wait" = 30 ] && { sound; fit; modes; check; }
+    [ "$wait" = 30 ] && fit
+    [ -n "$fresh" ] || continue
+    [ "$wait" = 30 ] && { sound; modes; check; lost; echo "$version" > "$checked"; }
     refused "${wait}s"
 done
 # The sizes that macOS works out for a screen on the HDMI port, or why it has none.
 sizes() { messages 95s 'process == "WindowServer" AND eventMessage CONTAINS "Display:Mode"'; }
-for turn in 1 2 3 4 5 6 7 8; do /bin/sleep 90; refused 90s; [ "$turn" -lt 4 ] && sizes; done
+# What the driver refuses after that is in report.sh.
+[ -n "$fresh" ] && for turn in 1 2 3; do /bin/sleep 90; refused 90s; sizes; done
+wait
+
 '''
+
+
+# For the end of a test, from Terminal: sh '/Library/Application Support/UniXNU/report.sh'. It collects what the test left in macOS's own
+# logs, and session.sh, whose output is the kernel's log, puts it there. The USB drive keeps that log, so nothing has to be copied by hand.
+# No file or network names, and the account's name is replaced. MAILBOX is how the two meet.
+MAILBOX = '/Users/Shared/a14-report'
+# JavaScript for osascript, because macOS has no other program of its own that reads these files. No paths, and messages only from the
+# libraries that say why they stopped a program.
+STACKS = r'''function crash(text) {
+    const at = text.indexOf('\n'), head = JSON.parse(text.slice(0, at)), body = JSON.parse(text.slice(at + 1));
+    if (!body.threads) return null;
+    const images = body.usedImages || [], end = body.termination || {}, why = body.exception || {};
+    const thread = body.threads.find(t => t.triggered) || body.threads[body.faultingThread] || body.threads[0];
+    const calls = (thread.frames || []).slice(0, 28).map(f =>
+        ((images[f.imageIndex] || {}).name || '?') + '+' + (f.imageOffset || 0).toString(16) + (f.symbol ? '(' + f.symbol.slice(0, 40) + ')' : ''));
+    const said = Object.keys(body.asi || {}).filter(k => /^lib(system|dispatch|c\+\+)/.test(k)).map(k => body.asi[k].join(' ').slice(0, 120));
+    return {name: head.app_name || body.procName, time: (body.captureTime || '').slice(5, 19), calls: calls,
+            why: [why.type, why.signal, why.subtype, end.namespace, end.indicator || end.code, thread.queue || thread.name].concat(said).filter(x => x).join(' | ')};
+}
+function report(files, read) {
+    const seen = new Map(), out = [];
+    for (const file of files) {
+        try {
+            const c = crash(read(file));
+            if (!c) continue;
+            const key = c.name + c.calls.slice(0, 12).join();
+            if (seen.has(key)) { seen.get(key).times.push(c.time); continue; }
+            c.times = [c.time];
+            seen.set(key, c);
+        } catch (e) { out.push('unread ' + String(e).slice(0, 80)); }
+    }
+    for (const c of seen.values()) {
+        out.push(c.name + ' ' + c.times.length + ' times, ' + c.times[0] + (c.times.length > 1 ? ' to ' + c.times[c.times.length - 1] : '') + ': ' + c.why);
+        let line = ' ';
+        for (const call of c.calls) {
+            if (line.length + call.length > 380) { out.push(line); line = ' '; }
+            line += ' ' + call;
+        }
+        out.push(line);
+    }
+    return out.join('\n') || 'none';
+}
+function run(argv) {
+    ObjC.import('Foundation');
+    return report(argv[0].split('\n').filter(f => f), f => ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(f, 4, null)));
+}
+'''
+REPORT = r'''#!/bin/sh
+box=@BOX@
+hours="${1:-3}"
+echo "Collecting what macOS noted in the last $hours hours. This can take 6 minutes, please leave the window open..."
+echo "If macOS asks whether Terminal may read another app's data, click Allow."
+part() { /usr/bin/tail -n "$2" | /usr/bin/cut -c1-420 | /usr/bin/sed "s/$(/usr/bin/id -un)/user/g; s/^/$1 /" >> "$box.new"; }
+shown() { /usr/bin/log show --last "${hours}h" --info --style compact --predicate "$1" 2>/dev/null | /usr/bin/grep -a '^20' | /usr/bin/cut -c12-; }
+/bin/rm -f "$box.new" "$box.txt"
+/bin/date | part begin 1
+# What the graphics driver refused, each message once, with how often it came.
+/usr/bin/grep -a NMV2ERR /private/var/tmp/NativeAdrenoMetal.cache/nmv2-err.log 2>/dev/null | /usr/bin/tail -n 20000 |
+    /usr/bin/sed 's/.*pid=[0-9]* seq=[^:]*: //' | /usr/bin/grep -avE '^(target|iosurface)' | /usr/bin/sort | /usr/bin/uniq -c | /usr/bin/sort -n | part driver 60
+shown 'process == "Photo Booth" AND subsystem == "org.unixnu.nativemetal"' | /usr/bin/grep -avE 'err #[0-9]*: (target|iosurface)|pass-emit|air-cache' | part photos 80
+shown 'process == "Photo Booth" AND subsystem == "com.apple.coreimage" AND messageType == error' | /usr/bin/grep -avE 'NODE|KERNEL' | part images 30
+# A program that Core Image did not get, for a look outside. The log keeps only its last megabyte, so one, and no large one.
+for kept in "$HOME"/Library/Containers/com.apple.PhotoBooth/Data/tmp/lost-*.metallib /private/var/tmp/NativeAdrenoMetal.cache/lost-*.metallib; do
+    [ -f "$kept" ] || continue
+    /usr/bin/gzip -9 < "$kept" > "$box.gz"
+    echo "$(/usr/bin/basename "$kept") $(/usr/bin/stat -f %z "$kept" "$box.gz" | /usr/bin/tr '\n' ' ')" | part library 1
+    [ -z "$sent" ] && [ "$(/usr/bin/stat -f %z "$box.gz")" -lt 120000 ] && { /usr/bin/base64 -b 400 < "$box.gz" | /usr/bin/sed 's/^/gz /' >> "$box.new"; sent=1; }
+done
+/bin/rm -f "$box.gz"
+shown 'subsystem == "org.unixnu.a14.camera"' | part camera 120
+/bin/ls -t /Library/Logs/DiagnosticReports "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | /usr/bin/grep -E '\.(ips|panic|diag)$' | /usr/bin/head -n 30 | part crashes 30
+# Where each program crashed: the names and offsets of its last calls, equal ones once.
+/usr/bin/osascript -l JavaScript - "$(/usr/bin/find /Library/Logs/DiagnosticReports "$HOME/Library/Logs/DiagnosticReports" -maxdepth 1 -name '*.ips' -mmin "-$((hours * 60))" 2>/dev/null | /usr/bin/sort | /usr/bin/tail -n 60)" <<'STACKS' 2>&1 | part stack 90
+@STACKS@STACKS
+# Spotlight's search for mail, messages and Siri, which crashes: what it says about its database.
+shown 'process == "hybridsearchd" AND (messageType == error OR messageType == fault OR subsystem CONTAINS[c] "hybrid")' | part search 40
+# The sizes that macOS works out for a second screen.
+shown 'process == "WindowServer" AND eventMessage CONTAINS "Display:Mode"' | part sizes 30
+/usr/bin/defaults read com.apple.AppleMultitouchTrackpad Clicking 2>&1 | part tapping 1
+/usr/sbin/sysctl kern.a14_rest | part rest 1
+/usr/bin/pmset -g | part pmset 40
+/usr/bin/pmset -g batt | part battery 4
+/usr/bin/pmset -g log 2>/dev/null | /usr/bin/grep -aE 'Sleep|Wake' | part sleep 80
+echo end | part end 1
+# session.sh takes this away once the log has the report. It runs as root, and a file that it made here could not be deleted by the next run.
+: > "$box.wait"
+/bin/mv "$box.new" "$box.txt"
+for wait in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
+    /bin/sleep 5
+    [ -e "$box.wait" ] || { /bin/sleep 10; echo 'Done. Everything is in the log on the USB drive. You can restart into Windows.'; exit 0; }
+done
+echo "The log did not take it. Please send this file: $box.txt"
+'''
+
+
+def report():
+    return REPORT.replace('@BOX@', MAILBOX).replace('@STACKS@', STACKS).encode()
+
+
+def session(name):
+    return SESSION.replace('@NAME@', name).replace('@BOX@', MAILBOX).encode()
 
 
 # Wi-Fi: the driver in the kernel reads the radio's firmware from here, and wpa_supplicant handles passwords and encryption keys. The
@@ -164,6 +307,24 @@ SOUND_FOLDER = 'Library/Audio/Plug-Ins/HAL/A14Output.driver/Contents/'
 def sound_files(output):
     return [(SOUND_FOLDER + 'Info.plist', 0o644, (Path(__file__).parent / 'silent-output/Info.plist').read_bytes()),
             (SOUND_FOLDER + 'MacOS/A14Output', 0o755, output.read_bytes())]
+
+
+# The built-in camera for apps: a camera extension that the system starts like its own one for USB cameras, when an app asks for cameras
+# (com.apple.cmio.registerassistantservice sends the event). It reads the pictures from the kernel's A14CameraService.
+CAMERA_FOLDER = 'Library/Application Support/UniXNU/Camera/A14Camera.systemextension/Contents/'
+CAMERA_NAME = 'org.unixnu.a14.camera'
+CAMERA_JOB = {
+    'Label': CAMERA_NAME, 'UserName': '_cmiodalassistants', 'GroupName': '_cmiodalassistants', 'POSIXSpawnType': 'Interactive',
+    'EnablePressuredExit': True, 'MachServices': {CAMERA_NAME: True}, 'ProgramArguments': ['/' + CAMERA_FOLDER + 'MacOS/A14CameraExtension'],
+    'LaunchEvents': {'com.apple.cmio.registerassistantservice.system-extensions.matching': {
+        CAMERA_NAME: {'CMIOExtensionBundleIdentifier': CAMERA_NAME}}}}
+
+
+def camera_files(built):
+    bundle = built / 'A14Camera.systemextension/Contents'
+    return [(CAMERA_FOLDER + 'Info.plist', 0o644, (bundle / 'Info.plist').read_bytes()),
+            (CAMERA_FOLDER + 'MacOS/A14CameraExtension', 0o755, (bundle / 'MacOS/A14CameraExtension').read_bytes()),
+            (f'Library/LaunchDaemons/{CAMERA_NAME}.plist', 0o644, plistlib.dumps(CAMERA_JOB))]
 
 
 def pad(data):
@@ -254,7 +415,8 @@ def account_files(name, real_name, password, groups, template, gpu_check):
             '_writers_passwd': [name], '_writers_realname': [name], '_writers_hint': [name]})),
         ('private/etc/kcpassword', 0o600, encoded),
         ('Library/Preferences/com.apple.loginwindow.plist', 0o644, binary({'autoLoginUser': name, 'autoLoginUserScreenLocked': False})),
-        (SUPPORT + 'session.sh', 0o700, SESSION.replace('@NAME@', name).encode()),
+        (SUPPORT + 'session.sh', 0o700, session(name)),
+        (REPORT_PATH, 0o755, report()),
         ('Library/LaunchDaemons/org.unixnu.a14-account.plist', 0o644, plistlib.dumps(job)),
         ('Library/LaunchDaemons/org.unixnu.a14-awake.plist', 0o644, plistlib.dumps(awake)),
     ]
@@ -283,6 +445,7 @@ def main():
     parser.add_argument('--supplicant', type=Path, help="Ath12kWifi's wpa_supplicant for macOS, signed; its CDHash has to be in the trust cache")
     parser.add_argument('--bluetooth-firmware', type=Path, help="linux-firmware's qca: hpbtfw21.tlv, hpnv21*, and the same with wcn in front")
     parser.add_argument('--bluetooth-programs', type=Path, help="QcaBluetooth's tools/build-userland.py --os macos27; its three CDHashes have to be in the trust cache")
+    parser.add_argument('--camera-extension', type=Path, help='made by scripts/build-a14-camera-extension.py; its CDHash has to be in the trust cache')
     args = parser.parse_args()
     if bool(args.bluetooth_firmware) != bool(args.bluetooth_programs):
         parser.error('--bluetooth-firmware and --bluetooth-programs go together')
@@ -302,6 +465,8 @@ def main():
         added = bluetooth_files(args.bluetooth_firmware, args.bluetooth_programs) + added
     if args.sound_output:
         added = sound_files(args.sound_output) + added
+    if args.camera_extension:
+        added = camera_files(args.camera_extension) + added
     if args.stand_in:
         # The kernel runs it for the daemons it does not start (deny-exec), so that their clients get an answer.
         added = [('bin/unixnu-absentd', 0o755, args.stand_in.read_bytes())] + added

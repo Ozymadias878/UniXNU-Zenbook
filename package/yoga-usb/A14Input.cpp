@@ -36,6 +36,7 @@ public:
 
 #include <IOKit/hidevent/IOHIDEventService.h>
 
+#include "A14PowerButton.h"
 #include "A14TopRow.h"
 #include "A14KeyLight.h"
 #include "A14HidI2c.h"
@@ -48,6 +49,7 @@ extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint6
 extern "C" volatile uint32_t native_legacy_swapstat[16];   // 11: pictures shown
 extern "C" uint32_t yoga_gui_starts[2];   // starts of hidd and of WindowServer, counted at each exec
 extern "C" void a14_heat_bus(volatile uint32_t *engine);   // A14Heat.cpp
+extern "C" void a14_keyboard_tap(void);
 extern "C" { uint32_t a14_pad_presses; }  // of the touchpad's button
 
 static a14::KeyLight keyLight;
@@ -479,6 +481,32 @@ void logChain(const char *name, IORegistryEntry *device)
     }
 }
 
+// What Settings > Trackpad says about the right button. macOS gives its choices to the trackpad's driver or to a child of it.
+__attribute__((noinline, cold, minsize)) bool readClicks(IORegistryEntry *device, a14::ClickRule &rule)
+{
+    const char *const names[] = {"TrackpadUserPreferences", "MultitouchPreferences"};     // the first counts, as for the recognizer
+    unsigned depth = 0;
+    for (IORegistryEntry *entry = device; entry && depth < 8; entry = entry->getChildEntry(gIOServicePlane), ++depth) {
+        for (const char *name : names) {
+            OSObject *held = entry->copyProperty(name);
+            OSDictionary *choices = OSDynamicCast(OSDictionary, held);
+            const auto number = [&](const char *key, int none) -> int {
+                OSObject *value = choices ? choices->getObject(key) : nullptr;
+                if (OSNumber *n = OSDynamicCast(OSNumber, value)) return int(n->unsigned32BitValue());
+                OSBoolean *b = OSDynamicCast(OSBoolean, value);
+                return b ? b->isTrue() : none;
+            };
+            const int two = number("TrackpadRightClick", -1), corner = number("TrackpadCornerSecondaryClick", -1);
+            OSSafeReleaseNULL(held);
+            if (two < 0 && corner < 0) continue;
+            rule.two = two != 0;
+            rule.corner = corner == a14::ClickRule::LeftCorner || corner == a14::ClickRule::RightCorner ? uint8_t(corner) : a14::ClickRule::NoCorner;
+            return true;
+        }
+    }
+    return false;
+}
+
 struct Worker {
     const Port *port;
     Mmio io, pin;
@@ -495,13 +523,29 @@ uint64_t nowUs()
     return ns / 1000;
 }
 
-// Ctrl+Alt+T on the keyboard. Its report: modifiers (control 0 and 4, alt 2 and 6), a constant byte, six keys. Nothing else about
-// the keys is looked at or kept.
+// Ctrl+Alt+T on the keyboard. Its report: modifiers (control 0 and 4, shift 1 and 5, alt 2 and 6, command 3 and 7), a constant byte,
+// six keys. Of the others only the number of keys that are down and the time of the last one are kept, for TypingGuard.
 uint32_t padSwitches;
+uint64_t lastKeyUs;      // the lowest bit: another key came shortly before it
+bool keysHeld;           // in the last report, Shift and the like too
+uint32_t shiftTaps;      // asked for by the power button
 
-void watchKeys(const uint8_t *report, uint32_t length)
+void watchKeys(const uint8_t *report, uint32_t length, uint64_t us)
 {
     static bool held;
+    static uint32_t keysDown;
+    static uint64_t beforeUs;
+    if (length == 9) {
+        uint32_t keys = 0;
+        for (uint32_t i = 3; i < 9; ++i) keys += report[i] != 0;
+        // A key with control, alt or command is a shortcut, often with the other hand on the pad.
+        if (keys > keysDown && !(report[1] & 0xdd)) {
+            __atomic_store_n(&lastKeyUs, (us & ~1ull) | (us - beforeUs < a14::TypingGuard::kPauseUs), __ATOMIC_RELAXED);
+            beforeUs = us;
+        }
+        keysDown = keys;
+        keysHeld = keys || report[1];
+    }
     bool now = false;
     for (uint32_t i = 3; length == 9 && i < 9; ++i) now |= report[i] == 0x17;
     now = now && (report[1] & 0x11) && (report[1] & 0x44);
@@ -511,18 +555,22 @@ void watchKeys(const uint8_t *report, uint32_t length)
 
 // The touchpad's reports on their way to macOS.
 class Pad {
-    static constexpr uint64_t kPatienceUs = 2000000, kSecondTryUs = 20000000;
+    static constexpr uint64_t kPatienceUs = 2000000, kTryAgainUs = 20000000;
+    static constexpr unsigned kTries = 5;
     const uint16_t vendor, product;
     a14::TouchpadLayout layout;
     a14::TrackpadFrames frames;
     a14::HeldTouches held;
+    a14::TypingGuard guard;
     a14::TouchMouse pointer;
+    int choice = -1;                 // of Settings, as the log has it
     a14::PointerCheck check;
     A14InputDevice *trackpad = nullptr, *mouse = nullptr;
     uint64_t lastUs = 0, waitedUs = 0, retryUs = 0;
+    unsigned tries = 0;
     uint32_t switches = 0, touchReports = 0, mouseReports = 0, refused = 0;
     uint32_t starts[2] = {};   // of hidd and WindowServer when the trackpad came
-    bool avoid = false, retried = false, asMouse = false, mouseFailed = false, pressed = false, down = false;
+    bool avoid = false, asMouse = false, mouseFailed = false, pressed = false, down = false;
 
     void use(bool plain, const char *why) {
         if (plain == asMouse) return;
@@ -568,7 +616,10 @@ class Pad {
     }
 
 public:
-    Pad(const a14::TouchpadLayout &l, uint16_t v, uint16_t p) : vendor(v), product(p), layout(l), frames(l.width, l.height), held(l.width, l.height) {}
+    Pad(const a14::TouchpadLayout &l, uint16_t v, uint16_t p) : vendor(v), product(p), layout(l), frames(l.width, l.height), held(l.width, l.height) {
+        pointer.rule.width = int32_t(l.width);
+        pointer.rule.height = int32_t(l.height);
+    }
 
     void start(bool touchMode) {
         for (unsigned i = 0; i < 2; ++i) starts[i] = __atomic_load_n(&yoga_gui_starts[i], __ATOMIC_RELAXED);
@@ -605,6 +656,11 @@ public:
         ++touchReports;
         if (frame.button && !down) __atomic_fetch_add(&a14_pad_presses, 1u, __ATOMIC_RELAXED);
         down = frame.button;
+        const uint64_t key = __atomic_load_n(&lastKeyUs, __ATOMIC_RELAXED);
+        const uint32_t before = guard.touches;
+        guard.filter(frame, us, key & ~1ull, key & 1);
+        // Its bytes after the five contacts may hold the size of a palm.
+        if (guard.touches != before && guard.touches <= 12) logBytes("touchpad", "while typing", bytes, length);
         const bool wanted = trackpad && trackpad->framesWanted();
         if (!wanted && gap < 100000) waitedUs += gap;
         if (!avoid && wanted) use(false, "macOS wants its frames");
@@ -615,7 +671,10 @@ public:
         if (!mouse) toTrackpad(frame, us);
         else {
             // Apple's trackpad driver takes no clicks from the frames, so the mouse has the button, and the motion while it is down.
-            if (frame.button && !pressed) pointer.reset();
+            if (frame.button && !pressed) {
+                pointer.reset();
+                clicks();
+            }
             if (frame.button || pressed) pointer.touches(frame);
             pressed = frame.button;
             toTrackpad(held.follow(frame, us), us);
@@ -624,11 +683,21 @@ public:
         if (pictures) check.push(frame, pictures, us);
         if (check.ignored()) {
             avoid = true;
-            // Perhaps the desktop was not there yet, so the trackpad gets one more chance.
-            retryUs = retried ? 0 : us + kSecondTryUs;
-            retried = true;
+            // Perhaps the desktop was not there yet, or the screen had a
+            // reason to stand still. Without the trackpad there are no gestures, so it gets more chances, after 20 s, 80 s, 5 min, 21 min and 85 min.
+            retryUs = tries < kTries ? us + (kTryAgainUs << 2 * tries) : 0;
+            ++tries;
             use(true, "the pointer did not follow");
         }
+    }
+    // Before each press, so that a change in Settings counts at once.
+    void clicks() {
+        a14::ClickRule rule = pointer.rule;
+        const bool known = readClicks(trackpad, rule);
+        const int now = known ? rule.corner << 1 | rule.two : -2;
+        if (now != choice) IOLog("A14 input: right click known=%u two fingers=%u corner=%u\n", unsigned(known), unsigned(rule.two), rule.corner);
+        choice = now;
+        pointer.rule = rule;
     }
     // Sends what the mouse still holds back. Call often.
     void tick(uint64_t us) {
@@ -639,9 +708,10 @@ public:
         if (mouse && pointer.report(us, out)) submit(mouse, out, sizeof out);
     }
     void log() const {
-        IOLog("A14 input: touchpad as=%s wanted=%u touch=%u motion=%u frames=%u skipped=%u refused=%u strokes=%u/%u switches=%u presses=%u\n",
+        IOLog("A14 input: touchpad as=%s wanted=%u touch=%u motion=%u frames=%u skipped=%u refused=%u strokes=%u/%u switches=%u presses=%u palms=%u while typing=%u/%u\n",
               asMouse ? "mouse" : "trackpad", unsigned(trackpad && trackpad->framesWanted()), touchReports, mouseReports, frames.frames,
-              frames.skipped, refused, check.moved, check.still, switches, __atomic_load_n(&a14_pad_presses, __ATOMIC_RELAXED));
+              frames.skipped, refused, check.moved, check.still, switches, __atomic_load_n(&a14_pad_presses, __ATOMIC_RELAXED), held.palms, guard.touches,
+              guard.presses);
     }
     A14InputDevice *device() const { return trackpad; }
     A14InputDevice *button() const { return mouse; }
@@ -752,6 +822,7 @@ void serve(Worker &w)
     Pad pad(layout, hid.hid.vendor, hid.hid.product);
     A14InputDevice *device = nullptr;
     a14::TopRow topRow;
+    a14::ShiftTap shift;
     uint32_t answers = 0;
     Light light;
     if (port.mouse) pad.start(layout.touches() && touchpadMode(hid, layout));
@@ -794,7 +865,8 @@ void serve(Worker &w)
                     if (shown < 12) { ++shown; logBytes(port.name, "report", w.input + 2, uint32_t(length)); }
                     pad.report(w.input + 2, uint32_t(length), us);
                 } else {
-                    watchKeys(w.input + 2, uint32_t(length));
+                    watchKeys(w.input + 2, uint32_t(length), us);
+                    if (length == 9) shift.reported();
                     topRow.take(w.input + 2, uint32_t(length), [&](const uint8_t *report, uint32_t bytes) {
                         ++(device->submit(const_cast<uint8_t *>(report), bytes) == kIOReturnSuccess ? sent : refused);
                     });
@@ -805,6 +877,9 @@ void serve(Worker &w)
                 if (++bad > 20) IOSleep(100);
             }
         } else IOSleep(nowUs() - lastUs < 5 * kInUseUs ? 1 : 4);
+        if (!port.mouse) shift.step(__atomic_load_n(&shiftTaps, __ATOMIC_RELAXED), keysHeld, nowUs(), [&](uint8_t *report, uint32_t bytes) {
+            (void)device->submit(report, bytes);
+        });
         if (port.mouse) pad.tick(nowUs());
         else light.tick(nowUs(), topRow.lightPresses, [&](const uint8_t *bytes, uint32_t count) {
             uint8_t data[a14::KeyLight::kReport] = {};
@@ -922,6 +997,32 @@ void testLight()
           unsigned(chosen), a, b, set, next, off, starts, unsigned(listens), heard.up, heard.down, heard.other, light.alone());
 }
 
+// Whether a tap of Shift comes out of the keyboard's event driver as one key down and up, and nothing else.
+void testShift(A14InputDevice *keys)
+{
+    struct Heard { uint32_t down, up, other; } heard = {};
+    IOHIDEventService *service = nullptr;
+    for (IORegistryEntry *e = keys; e && !service; e = e->getChildEntry(gIOServicePlane))
+        if (e->metaCast("IOHIDEventService")) service = static_cast<IOHIDEventService *>(e);
+    const auto hear = [](OSObject *, OSObject *, void *context, OSObject *object, IOOptionBits) {
+        Heard &h = *static_cast<Heard *>(context);
+        IOHIDEvent *event = object && object->metaCast("IOHIDEvent") ? static_cast<IOHIDEvent *>(object) : nullptr;
+        if (!event || event->getType() != 3) return;
+        const bool shift = event->getIntegerValue(3 << 16, 0) == 7 && event->getIntegerValue(3 << 16 | 1, 0) == 0xe1;
+        ++(!shift ? h.other : event->getIntegerValue(3 << 16 | 2, 0) ? h.down : h.up);
+    };
+    const bool listens = service && service->open(keys, 0, &heard, +hear);
+    a14::ShiftTap shift;
+    a14_keyboard_tap();
+    for (unsigned i = 0; i < 100; ++i) {
+        shift.step(__atomic_load_n(&shiftTaps, __ATOMIC_RELAXED), false, nowUs(), [&](uint8_t *report, uint32_t bytes) { (void)keys->submit(report, bytes); });
+        IOSleep(4);
+    }
+    IOLog("A14 input test: Shift %s: listens=%u down=%u up=%u other=%u\n", heard.down == 1 && heard.up == 1 && !heard.other ? "PASS" : "FAIL",
+          unsigned(listens), heard.down, heard.up, heard.other);
+    if (listens) service->close(keys, 0);
+}
+
 // Reads the pointer events that a device's event driver sends, as hidd does.
 struct Listener {
     static constexpr uint32_t kPointer = 17, kButtonMask = kPointer << 16 | 3;
@@ -994,7 +1095,7 @@ void testTouchpad()
 void selfTest()
 {
     static const uint8_t keyboard[] = {
-        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
+        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x02, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01,
         0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x03, 0x19, 0x00, 0x29, 0xa4, 0x15, 0x00, 0x26, 0xa4, 0x00, 0x95,
         0x06, 0x75, 0x08, 0x81, 0x00, 0xc0};
     static const uint8_t mouse[] = {
@@ -1006,13 +1107,14 @@ void selfTest()
     A14InputDevice *keys = publish(keyboard, sizeof keyboard, "Test Keyboard", 0x0b05, 0x0220);
     A14InputDevice *pointer = publish(mouse, sizeof mouse, "Test Mouse", 0x04f3, 0x3315);
     IOSleep(3000);
-    uint8_t press[] = {1, 0, 0, 4, 0, 0, 0, 0, 0}, release[] = {1, 0, 0, 0, 0, 0, 0, 0, 0}, move[] = {2, 0, 5, 0xfb};
+    uint8_t press[] = {2, 0, 0, 4, 0, 0, 0, 0, 0}, release[] = {2, 0, 0, 0, 0, 0, 0, 0, 0}, move[] = {2, 0, 5, 0xfb};
     const IOReturn a = keys ? keys->submit(press, sizeof press) : kIOReturnNoDevice;
     const IOReturn b = keys ? keys->submit(release, sizeof release) : kIOReturnNoDevice;
     const IOReturn c = pointer ? pointer->submit(move, sizeof move) : kIOReturnNoDevice;
     IOLog("A14 input test: key=%x/%x move=%x\n", a, b, c);
     logChain("test", keys);
     logChain("test", pointer);
+    if (keys) testShift(keys);
     testLight();
     testTouchpad();
 }
@@ -1046,6 +1148,9 @@ void setup(void *mode, wait_result_t)
 }
 
 }  // namespace
+
+// A tap of Shift, for the screen (A14PowerButton.h). The keyboard's thread does it.
+extern "C" void a14_keyboard_tap(void) { __atomic_fetch_add(&shiftTaps, 1u, __ATOMIC_RELAXED); }
 
 extern "C" void a14_input_probe(void)
 {

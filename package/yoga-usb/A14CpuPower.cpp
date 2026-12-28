@@ -5,13 +5,16 @@
 // (patches/armcpu/a14-cpu-power.patch).
 // Everything starts 75 s after the display, so that the start of macOS keeps the full speed.
 // Boot argument a14-cpu-power=N, a sum: 1 speeds, 2 deep rest, 4 the sleeping laptop, 8 looks of its own at a core that works
-// (a timer interrupt after 0.5 to 4 ms, a14-cpu-look.patch), 64 emulator (speeds that go nowhere). Without it 15.
+// (a timer interrupt after 0.5 to 4 ms, a14-cpu-look.patch), 16 the last core of a sleeping laptop rests with its whole cluster (hamoa.dtsi:
+// cluster_cl5), 32 on battery the highest speeds only for work that lasts, 64 emulator (speeds that go nowhere). Without it 63.
+// 16 has not run on the laptop, so it also waits for 8 in kern.a14_rest (A14Rest.h).
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceMemory.h>
 #include <kern/thread.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include "A14CpuPower.h"
+#include "A14Rest.h"
 
 #define A14_RARE __attribute__((noinline, cold, minsize))
 
@@ -31,16 +34,20 @@ uint64_t armcpu_early_looks(void);                              // ArmCpu.cpp wi
 bool armcpu_line_count(uint32_t slot, uint32_t *line, uint64_t *count);
 extern volatile uint32_t a14_usb_looks;                         // A14Ports.cpp
 int a14_drive_mark(uint32_t at, int value);                     // YogaUsbTransport.cpp
+extern volatile uint32_t a14_rest_ways;                         // A14Sleep.cpp
 void a14_cpu_limit_khz(uint32_t cluster, uint32_t khz);
 void a14_cpu_power_sleep(bool sleeping);
+void a14_cpu_on_battery(bool yes);
+void a14_power_asleep(bool asleep);
+void a14_gpu_asleep(uint32_t level);                            // YogaAdrenoRuntime.cpp: its clock level for a sleep, 0 awake
 }
 
 namespace {
 constexpr uint32_t kClusters = 2, kCores = 8;
-constexpr uint32_t kSpeeds = 1, kDeep = 2, kSleep = 4, kEarly = 8, kFake = 64;
+constexpr uint32_t kSpeeds = 1, kDeep = 2, kSleep = 4, kEarly = 8, kCluster = 16, kSaver = 32, kFake = 64;
 constexpr uint32_t kMarks[2] = {30, 31};                        // in the header of a14-adsp.bin (A14Adsp.h): speeds, deep rest
 constexpr int kTry = 9;                                         // a mark is kTry << 2 | starts that did not come back
-constexpr uint32_t kDeepState = 4, kDeepWorthUs = 600, kLowerWorthUs = 2000;     // hamoa.dtsi: cluster_c4
+constexpr uint32_t kClusterState = 0x01000054, kDeepState = 4, kDeepWorthUs = 600, kLowerWorthUs = 2000;     // hamoa.dtsi: cluster_c4
 
 struct Page {
     volatile uint32_t *at = nullptr;
@@ -88,6 +95,7 @@ struct alignas(128) Core {
     uint32_t rests = 0, deeps = 0;
     uint64_t deepUs = 0;
 } cores[kCores];
+struct alignas(128) Group { a14::GroupRest rest; } groups[kClusters], everybody;
 MailBus bus;
 a14::CpuMail<MailBus> mail{bus};
 uint32_t mailTaken;
@@ -129,9 +137,19 @@ bool ask(uint32_t c, uint32_t level, uint64_t us) {
 void rests(uint32_t c, uint64_t t, uint64_t out[4]) {
     for (uint32_t i = 0; i < 4; ++i) out[i] = micros(cores[4 * c + i].rest.soFar(t));
 }
+void quiets(uint32_t c, uint64_t out[2]) {
+    out[0] = micros(__atomic_load_n(&groups[c].rest.total, __ATOMIC_RELAXED));
+    out[1] = micros(__atomic_load_n(&everybody.rest.total, __ATOMIC_RELAXED));
+}
 bool allRest(uint32_t c) {
     for (uint32_t i = 0; i < 4; ++i) if (!__atomic_load_n(&cores[4 * c + i].rest.since, __ATOMIC_SEQ_CST)) return false;
     return true;
+}
+
+// For how many microseconds this core has worked without a pause.
+uint64_t runs(uint32_t cpu, uint64_t t) {
+    const uint64_t from = cores[cpu].rest.until;
+    return from && t > from && !cores[cpu].rest.since ? micros(t - from) : 0;
 }
 
 void work(uint32_t cpu) {
@@ -139,11 +157,13 @@ void work(uint32_t cpu) {
     const uint32_t c = cpu / 4;
     Cluster &k = clusters[c];
     const uint64_t t = ticks(), us = micros(t);
-    if (!k.on || !k.pace.due(us) || !k.lock()) return;
-    if (k.pace.due(us)) {
-        uint64_t rest[4];
+    const uint64_t run = runs(cpu, t);
+    if (!k.on || !k.pace.due(us, run) || !k.lock()) return;
+    if (k.pace.due(us, run)) {
+        uint64_t rest[4], quiet[2];
         rests(c, t, rest);
-        const uint32_t level = k.pace.look(us, rest);
+        quiets(c, quiet);
+        const uint32_t level = k.pace.look(us, rest, run, quiet);
         if (level == k.actual || ask(c, level, us)) k.pace.now = level;
     }
     k.unlock();
@@ -154,6 +174,7 @@ void enter(uint32_t cpu) {
     const uint32_t c = cpu / 4;
     Cluster &k = clusters[c];
     const uint64_t t = ticks();
+    if (!core.rest.since && groups[c].rest.begin(t, 4)) (void)everybody.rest.begin(t, kClusters);
     core.rest.begin(t);
     ++core.rests;
     uint64_t control, at;
@@ -191,15 +212,18 @@ void leave(uint32_t cpu) {
     const uint32_t c = cpu / 4;
     Cluster &k = clusters[c];
     const uint64_t t = ticks();
+    const uint64_t pass = a14::GroupRest::kPassUs * hz / 1000000;
+    if (cores[cpu].rest.since && groups[c].rest.end(t, 4, pass)) (void)everybody.rest.end(t, kClusters, pass);
     (void)cores[cpu].rest.end(t, kDeepWorthUs * hz / 1000000);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (!__atomic_load_n(&k.lowered, __ATOMIC_SEQ_CST)) return;
     while (!k.lock()) __asm__ volatile("yield");                // held for a few register writes at most, with interrupts off
     if (__atomic_exchange_n(&k.lowered, 0u, __ATOMIC_SEQ_CST)) {
         const uint64_t us = micros(t);
-        uint64_t rest[4];
+        uint64_t rest[4], quiet[2];
         rests(c, t, rest);
-        const uint32_t level = k.pace.woke(us, rest);
+        quiets(c, quiet);
+        const uint32_t level = k.pace.woke(us, rest, quiet);
         if (level == k.actual || ask(c, level, us)) k.pace.now = level;
         else k.pace.now = k.actual;
     }
@@ -211,11 +235,59 @@ void idle(uint32_t cpu, int entering) {
     if (entering) enter(cpu);
     else leave(cpu);
 }
-int rest() { return ways & kSleep && ways & kDeep && armcpu_rest(kDeepState) >= 0; }
+// The last core that is on, while the laptop sleeps. The timer that ends this is at most 100 ms away.
+struct {
+    bool wanted, may;                                           // may: for the sleep that comes
+    uint32_t rests;
+    int64_t refused;
+} cluster = {false, false, 0, 0};
+int rest() {
+    if (!(ways & kSleep) || !(ways & kDeep)) return 0;
+    if (cluster.may) {
+        // The state is one that keeps everything (bit 30 clear). Linux still sets the interrupt interface again after it, so this does too.
+        uint64_t mask, group, control, at;
+        __asm__ volatile("mrs %0, icc_pmr_el1\n\tmrs %1, icc_igrpen1_el1\n\tmrs %2, cntv_ctl_el0\n\tmrs %3, cntv_cval_el0"
+                         : "=r"(mask), "=r"(group), "=r"(control), "=r"(at));
+        const int64_t answer = armcpu_rest(kClusterState);
+        __asm__ volatile("msr icc_pmr_el1, %0\n\tmsr icc_igrpen1_el1, %1\n\tmsr cntv_cval_el0, %3\n\tmsr cntv_ctl_el0, %2\n\tisb"
+                         :: "r"(mask), "r"(group), "r"(control & 3), "r"(at) : "memory");
+        if (answer >= 0) { ++cluster.rests; return 1; }
+        cluster.refused = answer;
+        cluster.may = false;
+    }
+    return armcpu_rest(kDeepState) >= 0;
+}
+
+// What the chip's always-on part counted (qcom_stats.c, hamoa.dtsi: sram@c3f0000): how often the whole chip, its main supply and the memory
+// went to sleep, and for how long. Only read.
+A14_RARE void chipStats() {
+    static volatile uint32_t *at;
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        IODeviceMemory *memory = IODeviceMemory::withRange(0x0c3f0000, 4096);
+        IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;     // for good
+        OSSafeReleaseNULL(memory);
+        if (map) at = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+    }
+    for (uint32_t i = 0; at && i < 3; ++i) {
+        uint32_t w[8] = {};
+        uint64_t esr = 0;
+        for (uint32_t n = 0; n < 8; ++n) if (!yoga_safe_mmio_rd32(at + (0x48 + 32 * i) / 4 + n, &w[n], &esr)) return;
+        char name[5] = {};
+        for (uint32_t n = 0; n < 4; ++n) { const char c = char(w[0] >> 8 * n); name[n] = c >= 'a' && c <= 'z' ? c : 0; }
+        IOLog("A14 CPU: chip sleep %s: entries=%u ticks=%llu\n", name, w[1], uint64_t(w[7]) << 32 | w[6]);
+    }
+}
+volatile bool onBattery;
+bool mayWait;                                                   // kSaver
+void saving() { for (Cluster &k : clusters) __atomic_store_n(&k.pace.saver, mayWait && onBattery, __ATOMIC_RELEASE); }
+volatile bool sleptSince;                                       // for the thread, which says and marks it
 uint64_t soon(uint32_t cpu) {
     if (!(ways & kSpeeds) || cpu >= kCores || cores[cpu].rest.since) return 0;
     const Cluster &k = clusters[cpu / 4];
-    return k.on ? k.pace.soonUs(micros(ticks())) * hz / 1000000 : 0;
+    const uint64_t t = ticks();
+    return k.on ? k.pace.soonUs(micros(t), runs(cpu, t)) * hz / 1000000 : 0;
 }
 const armcpu_power_board board = {idle, work, rest, soon};
 
@@ -231,7 +303,10 @@ A14_RARE bool openSpeeds(bool fake) {
         if (fake) {
             for (uint32_t i = 0; i < 12; ++i) k.speeds.add(710400 + 211200 * i, i);
             // The emulator has one core. The others count as resting, so that the lowest speed gets its turn.
-            for (uint32_t i = 4 * c; i < 4 * c + 4; ++i) if (!cores[i].rests) cores[i].rest.since = ticks();
+            for (uint32_t i = 4 * c; i < 4 * c + 4; ++i) if (!cores[i].rests) {
+                cores[i].rest.since = ticks();
+                if (groups[c].rest.begin(cores[i].rest.since, 4)) (void)everybody.rest.begin(cores[i].rest.since, kClusters);
+            }
             k.fast.at = &nowhere;
         } else result = learnSpeeds(mail, c, k.speeds);
         const a14::CpuSpeeds &s = k.speeds;
@@ -336,9 +411,9 @@ A14_RARE void report() {
             if (i + 1 == k.speeds.count) high = spent;
         }
         IOLog("A14 CPU: cluster %u: %llu s, resting %llu%% (deep %llu%%), clock %llu MHz, %llu%% lowest %llu%% highest, now %u, changes=%u lowered=%u "
-              "refused=%u limit=%u, rests=%u deep=%u\n", c, time / 1000000, time ? (rest - rested[c]) * 25 / time : 0,
+              "refused=%u limit=%u saver=%u, rests=%u deep=%u\n", c, time / 1000000, time ? (rest - rested[c]) * 25 / time : 0,
               time ? (down - deep[c]) * 25 / time : 0, all ? sum / all : 0, all ? low * 100 / all : 0, all ? high * 100 / all : 0,
-              k.speeds.count ? k.speeds.khz[k.actual] / 1000 : 0, k.changes, k.lowerings, k.refused, k.pace.limit, rests, deeps);
+              k.speeds.count ? k.speeds.khz[k.actual] / 1000 : 0, k.changes, k.lowerings, k.refused, k.pace.limit, unsigned(k.pace.saver), rests, deeps);
         rested[c] = rest;
         deep[c] = down;
     }
@@ -360,8 +435,14 @@ A14_RARE bool mayGo(uint32_t at) {
     return go;
 }
 
+// After a sleep.
+A14_RARE void awake() {
+    IOLog("A14 CPU: cluster rests asleep=%u refused=%lld\n", cluster.rests, cluster.refused);
+    if (a14_rest_ways & a14::kRestCores) chipStats();
+}
+
 A14_RARE void start(void *, wait_result_t) {
-    uint32_t want = kSpeeds | kDeep | kSleep | kEarly;
+    uint32_t want = kSpeeds | kDeep | kSleep | kEarly | kCluster | kSaver;
     PE_parse_boot_argn("a14-cpu-power", &want, sizeof want);
     const bool fake = want & kFake;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
@@ -372,6 +453,8 @@ A14_RARE void start(void *, wait_result_t) {
     if (!want || !hz) thread_terminate(current_thread());
     IOSleep(fake ? 5000 : 75000);
     armcpu_power_register(&board);
+    mayWait = want & kSaver;
+    saving();
     if (want & kSpeeds && (fake || mayGo(kMarks[0])) && openSpeeds(fake)) {
         startSpeeds(want & kEarly);
         __atomic_or_fetch(&ways, kSpeeds | (want & kSleep), __ATOMIC_RELEASE);
@@ -388,13 +471,24 @@ A14_RARE void start(void *, wait_result_t) {
         IOLog("A14 CPU: PSCI rest features=%lld, deep rest %s\n", features, go ? "on" : "off");
         if (go) __atomic_or_fetch(&ways, kDeep | (want & kSleep), __ATOMIC_RELEASE);
     }
+    if (fake) __atomic_or_fetch(&ways, kFake, __ATOMIC_RELEASE);
+    cluster.wanted = want & kCluster;
     for (uint32_t round = 0;; ++round) {
-        IOSleep(round ? 60000 : 30000);
+        assert_wait_timeout(event_t(&sleptSince), THREAD_UNINT, round ? 60000 : 30000, NSEC_PER_MSEC);
+        if (__atomic_load_n(&sleptSince, __ATOMIC_ACQUIRE)) clear_wait(current_thread(), THREAD_AWAKENED);
+        else thread_block(THREAD_CONTINUE_NULL);
+        if (__atomic_exchange_n(&sleptSince, false, __ATOMIC_ACQ_REL)) awake();
         report();
         if (!round && !fake) for (uint32_t at : kMarks) (void)a14_drive_mark(at, 0);
     }
 }
 }  // namespace
+
+// From A14BatteryService.cpp, with each reading.
+extern "C" void a14_cpu_on_battery(bool yes) {
+    onBattery = yes;
+    saving();
+}
 
 // The highest speed that a cluster may run at, 0 for any. For the code that watches the temperature.
 extern "C" void a14_cpu_limit_khz(uint32_t cluster, uint32_t khz) {
@@ -425,6 +519,24 @@ extern "C" void a14_cpu_power_sleep(bool sleeping) {
         k.pace.keptAt = k.pace.looked = us;
     }
     if (!sleeping) for (Core &core : cores) if (core.rests) core.rest.since = 0;     // the emulator's absent cores go on resting
+}
+
+// From A14Sleep.cpp's thread before a sleep, and after it, sometimes twice.
+extern "C" A14_RARE void a14_power_asleep(bool asleep) {
+    static uint32_t before;
+    if (!asleep) {
+        a14_gpu_asleep(0);
+        if (!__atomic_exchange_n(&before, 0u, __ATOMIC_ACQ_REL)) return;
+        cluster.may = false;
+        __atomic_store_n(&sleptSince, true, __ATOMIC_RELEASE);
+        thread_wakeup(event_t(&sleptSince));
+        return;
+    }
+    __atomic_store_n(&before, 1u, __ATOMIC_RELEASE);
+    // 550 MHz is a clock that the GPU has every day. The lowest one has not run on the laptop.
+    const bool asked = a14_rest_ways & a14::kRestCores;
+    a14_gpu_asleep(asked ? 1 : 2);
+    cluster.may = (asked || ways & kFake) && cluster.wanted && !cluster.refused;
 }
 
 extern "C" A14_RARE void a14_cpu_power_probe(void)

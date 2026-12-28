@@ -4,8 +4,9 @@
 // sharp as before. The pointer is part of the picture and moves with it.
 //
 // Nobody should see the move. So once a move is due, it waits for a picture that has little in common with the one before (another space,
-// a window that opens, a cut in a film) or that follows a black screen. While none comes, nothing moves. Whether a picture is another one
-// is told from kSamples of its pixels, which are read only while a move is due. No kernel dependencies: tests/a14-shift.cpp.
+// a window that opens, a cut in a film) or that follows a black screen. While none comes, nothing moves. Such changes are animated, so a
+// picture is compared with one of up to kBackNs before the last, not with the last. kSamples of its pixels tell, and they are read only
+// while a move is due. No kernel dependencies: tests/a14-shift.cpp.
 #pragma once
 #include "A14Scale.h"
 
@@ -14,12 +15,12 @@ struct Shift {
     static constexpr int32_t kMost = 2, kSide = 2 * kMost + 1;
     static constexpr uint32_t kPlaces = kSide * kSide, kRows = 32, kColumns = 48, kSamples = kRows * kColumns;
     static constexpr uint32_t kFar = 32;                                      // of 255: slow fades do not count as another picture
-    static constexpr uint64_t kEveryNs = 180000000000ULL, kLateNs = 600000000000ULL;
+    static constexpr uint64_t kEveryNs = 180000000000ULL, kLateNs = 120000000000ULL, kBackNs = 250000000ULL;
 
     int32_t x = 0, y = 0;         // where the picture is now, in pixels of the panel
     uint32_t *seen = nullptr;     // room for kSamples; without it nothing ever moves
-    uint64_t every = kEveryNs, next = 0;     // when the next move is due; 0: with the first picture
-    uint32_t place = 0, moves = 0, changed = 0;
+    uint64_t every = kEveryNs, next = 0, taken = 0;     // when the next move is due; 0: with the first picture; when `seen` was taken
+    uint32_t place = 0, moves = 0, changed = 0, most = 0;     // most: what changed at the best moment that was not good enough
     bool placed = false, back = false, known = false;
 
     bool due(uint64_t now) const { return seen && now >= next; }
@@ -32,20 +33,24 @@ struct Shift {
         if (!next) next = now;
         changed = 0;
         if (!dark) {
+            const bool compared = known, take = !known || now - taken >= kBackNs;
             for (uint32_t r = 0; r < kRows; ++r) {
                 const uint8_t *row = in + (fit.from.y + uint64_t(2 * r + 1) * fit.from.height / (2 * kRows)) * stride + 4ULL * fit.from.x;
                 flush(row, 4 * fit.from.width);
                 for (uint32_t c = 0; c < kColumns; ++c) {
                     const uint32_t is = reinterpret_cast<const uint32_t *>(row)[uint64_t(2 * c + 1) * fit.from.width / (2 * kColumns)];
                     uint32_t &was = seen[r * kColumns + c];
-                    changed += far(is, was);
-                    was = is;
+                    changed += compared && far(is, was);
+                    if (take) was = is;
                 }
             }
-            const bool compared = known;
             known = true;
-            // Half of the picture, or a quarter when none has come for long.
-            if (!compared || changed < (now - next >= kLateNs ? kSamples / 4 : kSamples / 2)) return false;
+            if (take) taken = now;
+            // Half of the picture, or a quarter when none has come for two minutes.
+            if (!compared || changed < (now - next >= kLateNs ? kSamples / 4 : kSamples / 2)) {
+                most = changed > most ? changed : most;
+                return false;
+            }
         }
         step(now);
         return true;

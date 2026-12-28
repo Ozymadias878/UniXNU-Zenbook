@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Host test of package/a14-bluetooth/A14BtPause.h. A model of macOS searches all the time and connects a keyboard, a model of the chip loses each new
 // link while a search runs. The bytes pass in pieces of every size, and macOS often takes only some. Expected: links live, every command
-// has one answer of its own kind, every search ends in its time, the chip never gets two commands at once from the class, and other bytes stay as they are.
+// has one answer of its own kind, every search ends in its time, macOS gets each packet in one piece, the chip never gets two commands at once from the class, and other bytes stay as they are.
 #include "A14BtPause.h"
 #include <algorithm>
 #include <cstdio>
@@ -19,13 +19,24 @@ static unsigned upTo(unsigned n) { return rnd() % (n + 1); }
 struct World {
     uint64_t now = 1;
     std::deque<uint8_t> toMac, toChip;      // what the two ends have received
+    size_t rest = 0;                        // of the packet that macOS did not take whole
+    bool noise = false;
     unsigned macRoom = 1u << 20, pauses = 0, plan = 0;
 } world;
 
 struct Side {
     size_t mac(const uint8_t *p, size_t n)
     {
+        // One piece for each packet. Only a piece that macOS did not take whole goes on in the next one.
+        if (world.noise) {}
+        else if (!world.rest) {
+            CHECK(n >= 3);
+            const size_t header = p[0] == 4 ? 3 : p[0] == 2 ? 5 : 4;
+            CHECK(n == header + (p[0] == 4 ? p[2] : p[0] == 2 ? p[3] | p[4] << 8 : p[3]));
+        } else CHECK(n == world.rest);
+        const size_t all = n;
         n = std::min<size_t>(n, world.macRoom);
+        world.rest = all - n;
         world.macRoom -= unsigned(n);
         world.toMac.insert(world.toMac.end(), p, p + n);
         return n;
@@ -242,6 +253,7 @@ int main()
     }
     // Noise: no look past an end, and no endless loop.
     {
+        world.noise = true;
         Pause pause{Side{}};
         for (unsigned i = 0; i < 300000; ++i) {
             Bytes b(1 + upTo(20));

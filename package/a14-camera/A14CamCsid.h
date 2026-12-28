@@ -14,7 +14,7 @@ template <class Io, class Wrapper> struct CamCsid {
         RxStatus = 0x9c, RxClear = 0xa4, RdiStatus = 0xec, RdiMask = 0xf0, RdiClear = 0xf4,
         RxCfg0 = 0x200, RxCfg1 = 0x204, Packets = 0x240, CrcErrors = 0x248,
         RdiCfg0 = 0x500, RdiCtrl = 0x504, RdiCfg1 = 0x510, DropPeriod = 0x544, IrqPattern = 0x548, IrqPeriod = 0x54c,
-        ResetDone = 1u << 0, UpdateDone = 1u << 23, PictureDone = 1u << 14, Enable = 1u << 31,
+        ResetDone = 1u << 0, UpdateDone = 1u << 23, FrameStart = 1u << 12, PictureDone = 1u << 14, Enable = 1u << 31,
         UpdateRdi0 = 1u << 4 | 1u << 20,
     };
     static constexpr unsigned kResetMs = 500;
@@ -22,6 +22,8 @@ template <class Io, class Wrapper> struct CamCsid {
     Wrapper &wrapper;
     uint32_t topSeen = 0, rxSeen = 0, rdiSeen = 0;      // every event since the reset, for the log
     unsigned pictures = 0, updates = 0;
+    bool taken = false;     // the writer has taken the address that it was given last
+    uint32_t lastRdi = 0;       // the stream's events that the last poll() found
 
     // Answers whether the decoder said that it is done. The masks are set either way, as Linux does after its reset.
     bool reset() {
@@ -62,7 +64,10 @@ template <class Io, class Wrapper> struct CamCsid {
         io.write(RdiCtrl, on ? 1 : 0);              // go on, or halt, at the next picture's edge
     }
     // Makes the writer take the address that it was given last.
-    void update() { io.write(RegUpdate, UpdateRdi0); }
+    void update() {
+        taken = false;
+        io.write(RegUpdate, UpdateRdi0);
+    }
     // What Linux's interrupt routine does. Answers whether a picture was finished since the last call.
     bool poll() {
         const uint32_t top = io.read(TopStatus);
@@ -78,8 +83,10 @@ template <class Io, class Wrapper> struct CamCsid {
         topSeen |= top;
         rxSeen |= rx;
         rdiSeen |= rdi;
+        lastRdi = rdi;
         if (rdi & UpdateDone) {
             ++updates;
+            taken = true;
             io.write(RegUpdate, 0);
         }
         if (!(done & PictureDone)) return false;

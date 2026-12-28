@@ -46,7 +46,7 @@ constexpr unsigned kCts = 56, kRts = 57, kTx = 58, kRx = 59, kEnable = 116, kSup
 constexpr uint32_t kSpeed = 3000000;
 constexpr uint32_t kMarkAt = 28;        // in the header of a14-adsp.bin (A14Adsp.h)
 constexpr int kTry = 1;                 // the mark is kTry << 2 | starts that did not come back
-constexpr unsigned kMostFailures = 3;
+constexpr unsigned kMostFailures = 3, kMostLosses = 20;
 
 struct Window {
     volatile uint32_t *base = nullptr;
@@ -106,8 +106,9 @@ struct Bluetooth {
     Pause *pause;
     struct qbt *core;
     IOService *radio;
+    uint64_t nextTry;
     uint32_t pending, request, ended;
-    unsigned mode, failures, strays;
+    unsigned mode, failures, losses, strays;
     uint8_t address[6];
     bool found, powered, booting, attached, polling, serving;
 };
@@ -136,6 +137,9 @@ void wake(void *)
 void waitUntil(void *, uint64_t deadline)
 {
     if (__atomic_exchange_n(&bt.pending, 0u, __ATOMIC_ACQ_REL)) return;
+    // Zero means at once here and in qbt_core.c. For the kernel it is a wait without an end.
+    const uint64_t least = nowNs(nullptr) + 100000;
+    if (deadline < least) deadline = least;
     // Without interrupts, and while the chip starts, the thread looks for itself. The engine holds the chip back while nobody looks.
     if (bt.powered && (bt.polling || bt.booting)) {
         const uint64_t soon = nowNs(nullptr) + 1000000;
@@ -368,15 +372,37 @@ int requestPower(void *, bool on)
 
 A14_RARE int turnOn()
 {
-    const int error = bt.failures < kMostFailures ? powerOn() : -ENXIO;
-    if (error) {
-        ++bt.failures;
+    // macOS asks for a chip that does not start several times a second and for good. After three failures it gets a try a minute, then fewer.
+    const bool often = bt.failures >= kMostFailures && nowNs(nullptr) < bt.nextTry;
+    if (often) IOSleep(5000);
+    int error = often ? -ENXIO : powerOn();
+    if (error && error != -ENXIO && bt.mode != 2) {
+        // Once more from the start, as Linux does.
         powerOff();
-    } else bt.failures = 0;
+        error = powerOn();
+    }
+    if (error && !often) {
+        ++bt.failures;
+        const unsigned more = bt.failures > kMostFailures ? bt.failures - kMostFailures : 0;
+        bt.nextTry = nowNs(nullptr) + (60000000000ull << (more < 6 ? more : 6));
+        powerOff();
+    } else if (!error) bt.failures = 0;
     struct qbt_info info;
     qbt_get_info(bt.core, &info);
     qbt_transport_power_result(true, error < 0 ? -error : error, info.firmware, info.baud);
     return error;
+}
+
+// bluetoothd's reading thread ends for good when the device stops answering, and Bluetooth would stay dead until the next restart of the
+// laptop. A chip that reports a hardware error makes bluetoothd start itself again instead, and its open of the device starts the chip.
+A14_RARE void tellMac()
+{
+    static constexpr uint8_t kHardwareError[] = {4, 0x10, 1, 0};
+    if (bt.losses == kMostLosses) return;
+    ++bt.losses;
+    const uint32_t taken = qbt_transport_receive(kHardwareError, sizeof kHardwareError);
+    IOLog("A14 bluetooth: the chip is lost, time %u, macOS told=%u\n", bt.losses, unsigned(taken == sizeof kHardwareError));
+    IOSleep(500);       // what is unread goes away with the power
 }
 
 // ---- What macOS finds ----
@@ -482,6 +508,7 @@ void work()
             if (info.state == 3 || bt.uart->broken() || (closeAt && nowNs(nullptr) >= closeAt)) {
                 const int error = info.state == 3 ? info.error : bt.uart->broken() ? -EIO : 0;
                 IOLog("A14 bluetooth: off, error %d, uart last=%x/%x\n", error, bt.uart->lastTxIrq, bt.uart->lastRxIrq);
+                if (error && active) tellMac();
                 powerOff();
                 qbt_transport_power_result(false, error < 0 ? -error : error, info.firmware, info.baud);
                 closeAt = 0;

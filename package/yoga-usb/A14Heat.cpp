@@ -29,6 +29,7 @@ int reboot_kernel(int howto, char *message);        // bsd/kern/kern_shutdown.c
 struct proc *proc_find(int pid);
 int proc_rele(struct proc *);
 void yoga_power_down(bool restart);                 // YogaBootLog.cpp
+void a14_shut_down(const char *why);
 }
 
 namespace {
@@ -113,25 +114,18 @@ A14_RARE void publish(int cpu, int gpu, unsigned percent, bool known) {
 }
 
 // As Shut Down in the menu does it, but without asking the programs. A thread of its own: the fan has to be told until the end.
-A14_RARE void leave(void *, wait_result_t) {
-    static char why[] = "too hot";
+A14_RARE void leave(void *why, wait_result_t) {
     constexpr int kHalt = 8;                 // RB_HALT
     // It panics when launchd does not run yet, or, as in the emulator, never.
     if (struct proc *launchd = proc_find(1)) {
         proc_rele(launchd);
-        (void)reboot_kernel(kHalt, why);
+        (void)reboot_kernel(kHalt, static_cast<char *>(why));
     } else IOLog("A14 heat: no launchd\n");
     thread_terminate(current_thread());
 }
-A14_RARE void shutDown() {
-    IOLog("A14 heat: TOO HOT, shutting down\n");
-    thread_t thread = nullptr;
-    if (kernel_thread_start(leave, nullptr, &thread) != KERN_SUCCESS) yoga_power_down(false);
-    else thread_deallocate(thread);
-}
 A14_RARE void guard(a14::Danger &danger, int hottest) {
     const auto what = danger.step(hottest);
-    if (what == a14::Danger::kShutDown) shutDown();
+    if (what == a14::Danger::kShutDown) a14_shut_down("too hot");
     if (what != a14::Danger::kCut) return;
     IOLog("A14 heat: still TOO HOT, power off\n");
     yoga_power_down(false);
@@ -179,13 +173,17 @@ A14_RARE void watch(void *, wait_result_t) {
             publish(cpu, gpu, percent, trust.known());
             if (answered && news.step(fan.rpm))
                 IOLog("A14 heat: fan %u rpm, told %u, board %u/%u/%u\n", fan.rpm, told, fan.board[0], fan.board[1], fan.board[2]);
+        } else if (looked && ready && fan.boardTemperature() >= 55) {     // the clock limit needs it fresh: up to a degree a second under full load
+            __atomic_store_n(&using_, true, __ATOMIC_SEQ_CST);
+            if (__atomic_load_n(&engine, __ATOMIC_ACQUIRE) && !__atomic_load_n(&over, __ATOMIC_SEQ_CST)) (void)fan.lookAtBoard();
+            __atomic_store_n(&using_, false, __ATOMIC_SEQ_CST);
         }
         const bool known = trust.known();
         if (known != knew || (turn == 120 && !known))
             IOLog("A14 heat: fan %s, bus=%u failed=%u kept=%u of %u rpm=%u status=%x faults=%u\n", known ? "follows" : "NOT known",
                   unsigned(ready), failed, fan.told, story.tell(), fan.rpm, bus.lastStatus, faults);
         knew = known;
-        const unsigned next = limit.step(now, known ? fan.boardTemperature() : 0, known, turn % 4 == 3);
+        const unsigned next = limit.step(now, known ? fan.boardTemperature() : 0, known);
         if (next < 100) ++slowed;
         if (next < least) least = next;
         if (next != percent) {
@@ -279,4 +277,13 @@ extern "C" A14_RARE void a14_heat_probe(void) {
     if (kernel_thread_start(real ? watch : mode == 2 ? test : testShutDown, nullptr, &thread) != KERN_SUCCESS) return;
     thread_deallocate(thread);
     started = real;
+}
+
+// Also for the battery (A14BatteryService.cpp). `why` has to stay in memory.
+extern "C" A14_RARE void a14_shut_down(const char *why)
+{
+    IOLog("A14 power: %s, shutting down\n", why);
+    thread_t thread = nullptr;
+    if (kernel_thread_start(leave, const_cast<char *>(why), &thread) != KERN_SUCCESS) yoga_power_down(false);
+    else thread_deallocate(thread);
 }

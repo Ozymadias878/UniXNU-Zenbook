@@ -281,11 +281,57 @@ bool yoga_test_present(IOUserClient2022 *client, YogaSwapRecord *record, OSObjec
     record->enabled = 1;
     const uint32_t surfaceID = record->surface[0];
     const IOReturn submit = yoga_test_call(client, 5, nullptr, 0, nullptr, 0, record, sizeof(*record));
-    const uint64_t wait[3] = {id[0], 1, 5000};      // ms: QEMU takes 2 s to fit a large picture
+    // ms: QEMU takes 2 s to fit a large picture. Much longer than the sleep test's sleep: the family makes a swap's deadline with
+    // clock_interval_to_deadline and compares it with mach_continuous_time, which is ahead by all the time asleep, so after 5 s of sleep and
+    // with 5 s here the picture in hand was dropped each time that timer fired.
+    const uint64_t wait[3] = {id[0], 1, 60000};
     const IOReturn done = yoga_test_call(client, 6, wait, 3, nullptr, 0, nullptr, 0);
     IOSleep(300);
     IOLog("Yoga swap test: begin=%x id=%llu surface=%u submit=%x wait=%x\n", (unsigned)begin, id[0], surfaceID, (unsigned)submit, (unsigned)done);
     return !begin && !submit && !done;
+}
+
+// A program that locks a surface goes through A14SurfaceLock.h first. This makes a surface as a program does and locks it by its number, and
+// then one that does not exist. It runs last: its client ends a while after clientClose, and a surface that the kernel makes in between
+// is refused by the display.
+void yoga_lock_test(IOService *root) {
+    static const char wanted[] = "<dict><key>IOSurfaceWidth</key><integer size=\"32\">64</integer><key>IOSurfaceHeight</key>"
+        "<integer size=\"32\">64</integer><key>IOSurfaceBytesPerElement</key><integer size=\"32\">4</integer></dict>";
+    constexpr uint32_t kResult = 0xc68;     // IOSurfaceLockResult: the address first, the number at 0x18
+    IOUserClient *any = nullptr;
+    IOReturn rc = root->newUserClient(kernel_task, kernel_task, 0, &any);
+    auto *client = OSDynamicCast(IOUserClient2022, any);
+    auto *result = static_cast<uint8_t *>(IOMallocZeroData(kResult));
+    if (!client || !result) { IOLog("A14 surface lock test: no client %x\n", (unsigned)rc); return; }
+    const uint64_t flags[1] = {0};
+    IOExternalMethodArguments args = {};
+    args.version = kIOExternalMethodArgumentsCurrentVersion;
+    args.scalarInput = flags;
+    args.scalarInputCount = 1;
+    args.structureInput = wanted;
+    args.structureInputSize = sizeof(wanted);
+    args.structureOutput = result;
+    args.structureOutputSize = kResult;
+    rc = client->externalMethod(0, reinterpret_cast<IOExternalMethodArgumentsOpaque *>(&args));
+    uint64_t at = 0;
+    uint32_t id = 0;
+    memcpy(&at, result, sizeof at);
+    memcpy(&id, result + 0x18, sizeof id);
+    const uint32_t found = surfaceLocks.found, unknown = surfaceLocks.unknown;
+    uint64_t page = 0, real = 0;
+    if (!rc && at && id) {
+        memset(reinterpret_cast<void *>(at), 0x5a, 64);
+        page = A14SurfaceLocks::page(client, id);
+        real = uint64_t(pmap_find_phys(get_task_pmap(kernel_task), at)) << PAGE_SHIFT;
+        a14_surface_lock(client, id, 1);
+        a14_surface_lock(client, id + 1000, 1);
+    }
+    const bool good = page && page == real && surfaceLocks.found == found + 1 && surfaceLocks.unknown == unknown + 1;
+    IOLog("A14 surface lock test: create=%x number=%u page %s, found=%u unknown=%u %s\n", (unsigned)rc, id, page && page == real ? "right" : "wrong",
+          surfaceLocks.found - found, surfaceLocks.unknown - unknown, good ? "PASS" : "FAIL");
+    IOFreeData(result, kResult);
+    client->clientClose();
+    client->release();
 }
 
 void yoga_swap_test(void *, wait_result_t) {
@@ -343,11 +389,13 @@ void yoga_swap_test(void *, wait_result_t) {
     IOFreeData(record, sizeof(*record));
     yoga_pool_test();
     yoga_store_test();
+    if (root) yoga_lock_test(root);
 }
 }
 
 // The same for the second screen (package/a14-hdmi, a14-hdmi=2), whose pixels are in ordinary memory.
-extern "C" __attribute__((noinline, cold, minsize)) void a14_hdmi_test(IOService *display, uint32_t w, uint32_t h, const uint8_t *(*front)(void)) {
+extern "C" __attribute__((noinline, cold, minsize)) void a14_hdmi_test(IOService *display, uint32_t w, uint32_t h, uint32_t shownW, uint32_t shownH,
+                                                                                 const uint8_t *(*front)(void)) {
     IOUserClient *any = nullptr;
     const IOReturn rc = display->newUserClient(kernel_task, kernel_task, 0, &any);
     auto *client = OSDynamicCast(IOUserClient2022, any);
@@ -357,7 +405,8 @@ extern "C" __attribute__((noinline, cold, minsize)) void a14_hdmi_test(IOService
     auto *record = static_cast<YogaSwapRecord *>(IOMallocZeroData(sizeof(YogaSwapRecord)));
     if (!client || !root || !record) { IOLog("A14 HDMI test: client=%x FAIL\n", (unsigned)rc); return; }
     unsigned failures = 0;
-    for (unsigned i = 0; i < 4; ++i) {
+    const bool same = w == shownW && h == shownH;        // or a smaller mode stands in for the one that macOS draws for
+    for (unsigned i = 0; same && i < 4; ++i) {
         OSObject *surface = yoga_test_surface(root, w, h, i & 1);
         const bool painted = surface && yoga_test_paint(surface, w, h, i);
         const bool shown = painted && yoga_test_present(client, record, surface, {0, 0, w, h}, {0, 0, w, h});
@@ -377,16 +426,17 @@ extern "C" __attribute__((noinline, cold, minsize)) void a14_hdmi_test(IOService
     // What a smaller and a larger size in Settings makes macOS send: the whole picture on the whole screen. Checked in the middle of
     // each bar at three heights, the last one in the ramp.
     const struct { uint32_t w, h; } sizes[] = {{w * 3 / 4, h * 3 / 4}, {w * 3 / 2, h * 3 / 2}};
-    for (const auto &size : sizes) {
+    for (auto size : sizes) {
+        if (!same) size = {w, h};
         OSObject *surface = yoga_test_surface(root, size.w, size.h, false);
         const bool painted = surface && yoga_test_paint(surface, size.w, size.h, 1);
         const bool shown = painted && yoga_test_present(client, record, surface, {0, 0, size.w, size.h}, {0, 0, w, h});
         const uint8_t *pixels = shown ? front() : nullptr;
         uint32_t wrong = pixels ? 0 : ~0u;
         for (uint32_t i = 0; pixels && i < 24; ++i) {
-            const uint32_t x = (2 * (i % 8) + 1) * w / 16, y = h * (i / 8 * 3 + 1) / 8;
-            const YogaColor c = yoga_test_color(x, y, w, h, 1);
-            const uint8_t *p = pixels + uint64_t(y) * ((w * 4 + 255) & ~255u) + 4 * x;
+            const uint32_t x = (2 * (i % 8) + 1) * shownW / 16, y = shownH * (i / 8 * 3 + 1) / 8;
+            const YogaColor c = yoga_test_color(x, y, shownW, shownH, 1);
+            const uint8_t *p = pixels + uint64_t(y) * ((shownW * 4 + 255) & ~255u) + 4 * x;
             wrong += !yoga_test_near(p[0], c.b / 4) || !yoga_test_near(p[1], c.g / 4) || !yoga_test_near(p[2], c.r / 4);
         }
         failures += wrong != 0;

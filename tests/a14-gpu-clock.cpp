@@ -76,6 +76,8 @@ int main()
         assert(run(20, 5000) == 5);
         assert(run(60, 8) == 8);
         assert(run(25, 5000) == 8);                        // the same work at the higher clock
+        assert(run(18, 1100) == 5 && run(25, 5000) == 5);  // easy work goes down again, and stays there
+        assert(run(40, 60) == 8 && run(18, 1100) == 5 && run(80, 8) == 8);
         pace.sinceUs = pace.sumUs = 0;
         assert(run(5, 250) == 8 && run(5, 100) == 5 && run(5, 700) == 2 && run(100, 32) == 8);
         assert(run(100, 5000) == 8);
@@ -98,6 +100,24 @@ int main()
         assert(!changes);
     }
     {
+        // A picture of 1.9 ms at 1107 MHz 105 times a second, as in the log of a14-usb-49, which held the top clock for minutes. The same work
+        // takes longer at a lower clock.
+        a14::GpuPace pace = {2, 5, 8, 8};
+        uint32_t left = 0, atTop = 0, changes = 0;
+        for (uint32_t t = 0; t < 20000000;) {
+            const uint32_t us = pace.pauseUs(), before = pace.now, cost = pace.now == 8 ? 1900 : pace.now == 5 ? 2550 : 3820;
+            uint32_t busy = 0;
+            for (uint32_t i = 0; i < us; i += 10, t += 10) {
+                if (t % 9520 == 0) left += cost;
+                if (left >= 10) { left -= 10; busy += 10; }
+            }
+            changes += pace.next(busy, us, 500) != before;
+            if (pace.now == 8) atTop += us;
+        }
+        printf("105 pictures of 1.9 ms: %u%% at the top clock, %u changes in 20 s\n", atTop / 200000, changes);
+        assert(atTop < 2000000 && changes < 10);
+    }
+    {
         // A blinking cursor: 1.2 ms of work twice a second. Then ten small pictures a second. Both stay at the low clock.
         for (const uint32_t every : {500u, 96u}) {
             a14::GpuPace pace = {2, 5, 8, 5};
@@ -114,6 +134,50 @@ int main()
             printf("a job every %u ms: %u%% at the low clock, %u changes\n", every, unsigned(uint64_t(low) * 100 / all), changes);
             assert(changes == 1 && low > all / 10 * 9);
         }
+    }
+    // Light use as in the log of a14-usb-54: pictures of 0.8 to 4 ms (at 1107 MHz) in short groups with pauses, about 6 percent of work. Then
+    // an animation at 60 Hz that needs 6 ms a picture, and one long load.
+    for (const bool careful : {false, true}) {
+        a14::GpuPace pace = {2, 5, 8, 5};
+        pace.careful = pace.easy = careful;
+        uint32_t left = 0, seed = 1, atTop = 0, sum = 0, nextJob = 0, group = 0, longest = 0;
+        const auto speed = [&] { return pace.now == 8 ? 1107u : pace.now == 5 ? 825u : 550u; };
+        const auto look = [&](uint32_t &t, auto job) {
+            const uint32_t us = pace.pauseUs();
+            uint32_t busy = 0;
+            for (uint32_t i = 0; i < us; i += 10, t += 10) {
+                left += job(t);                                         // in us at 1107 MHz, times 1107
+                if (left) { busy += 10; left -= left < 10 * speed() ? left : 10 * speed(); }
+                longest = left > longest ? left : longest;
+            }
+            sum += busy;
+            if (pace.now == 8) atTop += us;
+            pace.next(busy, us, 500);
+        };
+        for (uint32_t t = 0; t < 60000000;) look(t, [&](uint32_t at) -> uint32_t {
+            if (at < nextJob) return 0;
+            seed = seed * 1103515245 + 12345;
+            const uint32_t dice = seed >> 16 & 0x7fff;
+            if (!group) group = 4 + dice % 12;
+            nextJob = at + (--group ? 16670 : 150000 + dice % 400 * 1000);
+            return (800 + dice % 3200) * 1107;
+        });
+        printf("light use, careful=%d: %u%% at the top clock, %u%% busy, a picture waits %u us at most\n", careful, atTop / 600000, sum / 600000, longest / 1107);
+        assert(careful ? atTop < 60000000 / 20 : atTop > 60000000 / 4);
+        assert(longest / 1107 < 8000);
+        if (!careful) continue;
+        left = atTop = 0;
+        uint32_t t = 0;
+        while (t < 2000000) look(t, [&](uint32_t at) -> uint32_t { return at % 16670 / 10 ? 0 : 6000 * 1107; });
+        printf("an animation of 6 ms a picture: %u%% at the top clock\n", atTop / 20000);
+        assert(atTop > 1800000);
+        left = 0;
+        pace.now = 2;
+        pace.easy = true;
+        t = 0;
+        while (pace.now != 8 && t < 1000000) look(t, [&](uint32_t) -> uint32_t { return 100 * 1107; });
+        printf("a load after a pause: top clock after %u us\n", t);
+        assert(t <= 32000);
     }
     puts("PASS");
 }

@@ -1,0 +1,45 @@
+--- a/bsd/dev/arm64/sysctl.c
++++ b/bsd/dev/arm64/sysctl.c
+@@ -67,6 +67,14 @@
+     CTLFLAG_RW, &wfe_rec_none, 0,
+     "");
+ 
++#if defined(BCM2837)
++extern unsigned int a14_idle_flush;
++static
++SYSCTL_UINT(_machdep, OID_AUTO, a14_idle_flush,
++    CTLFLAG_RW, &a14_idle_flush, 0,
++    "");
++#endif
++
+ extern uint64_t wfe_rec_override_mat;
+ SYSCTL_QUAD(_machdep, OID_AUTO, wfe_rec_override_mat,
+     CTLFLAG_RW, &wfe_rec_override_mat,
+--- a/osfmk/arm/caches.c
++++ b/osfmk/arm/caches.c
+@@ -387,10 +387,25 @@
+ {
+ }
+ 
++#if defined(BCM2837)
++/*
++ * A core that only waits (WFI) keeps its caches, and they stay coherent. A deeper rest and the system's sleep go through PSCI, and its firmware
++ * looks after the caches of the cores it turns off. Without this, a core wrote back and emptied its whole L1 data cache by set and way before
++ * every WFI: thousands of times a second, and in the path of every thread that another core wakes. Apple's chips skip it too (FlushPoU_Dcache is
++ * empty there). Boot argument a14-idle-flush=1 or sysctl machdep.a14_idle_flush=1 brings it back.
++ */
++TUNABLE_WRITEABLE(unsigned int, a14_idle_flush, "a14-idle-flush", 0);
++#endif
++
+ void
+ platform_cache_idle_enter(
+ 	void)
+ {
++#if defined(BCM2837)
++	if (__probable(a14_idle_flush == 0)) {
++		return;
++	}
++#endif
+ 	platform_cache_disable();
+ 
+ 	/*

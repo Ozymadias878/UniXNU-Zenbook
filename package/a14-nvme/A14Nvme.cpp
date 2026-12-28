@@ -5,6 +5,8 @@
 // macOS neither mounts the volumes by itself nor offers to initialise the disk ("autodiskmount", see publish()).
 // It starts late, on its own thread, and every failure ends with a line in the log and no disk. A byte on the USB drive counts starts that
 // did not survive this: after two, the next start leaves the drive alone and the one after it tries again.
+// With bit 1 of kern.a14_rest (A14Sleep.cpp) the drive and its link go off after 30 s without a read, asleep or awake, and the next read
+// brings them back, which takes about half a second. Nothing is sent to the drive for that but the notice of a normal shutdown.
 // Boot argument a14-nvme: 0 off, 2 the emulator's drive and the test in A14NvmeTest.h.
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -32,6 +34,7 @@ int armcpu_spi_mask(uint32_t, bool);
 bool yoga_safe_mmio_rd32(const volatile uint32_t *, uint32_t *, uint64_t *);
 bool yoga_safe_mmio_wr32(volatile uint32_t *, uint32_t, uint64_t *);
 int a14_drive_mark(uint32_t at, int value);     // YogaUsbTransport.cpp
+extern volatile uint32_t a14_rest_ways;         // A14Sleep.cpp
 void a14_nvme_probe(void);
 void a14_nvme_farewell(void);
 }
@@ -103,7 +106,8 @@ struct Hardware {
     void sleep(unsigned ms) const { IOSleep(ms); }
     void delay(unsigned us) const { IODelay(us); }
     // The log gets time to reach the USB drive, so that a step that hangs the machine is its last line.
-    A14_RARE void say(const char *what) const { IOLog("A14 NVMe: next: %s\n", what); IOSleep(300); }
+    bool quiet;
+    A14_RARE void say(const char *what) const { if (!quiet) { IOLog("A14 NVMe: next: %s\n", what); IOSleep(300); } }
 };
 using Link = a14::NvmeLink<Hardware>;
 
@@ -149,6 +153,10 @@ struct Drive {
     Request *first, *last;              // with bytes that are not sent yet
     uint32_t busy, line;
     bool online, polling, fake;
+    bool resting;                       // drive and link are off; requests wait in the list
+    uint64_t used;                      // nowMs() of the last work
+    uint32_t rests, rises;
+    a14::NvmeDisk shown;                // what macOS is told, also while the driver asks the drive anew
     volatile uint32_t awake, interrupts, strange;
     uint64_t reads, readBytes, failures;
     unsigned repairs;
@@ -201,6 +209,7 @@ void unlinkFirst()
 Request *pump()
 {
     Request *ended = nullptr;
+    if (drive.resting) return ended;
     while (Request *r = drive.first) {
         if (r->result == kIOReturnSuccess && !drive.online) r->result = kIOReturnNotResponding;
         if (r->result != kIOReturnSuccess || r->sent == r->bytes) {
@@ -280,11 +289,87 @@ A14_RARE void repair()
     IOLockLock(drive.lock);
 }
 
+// ---- the drive and its link off while nobody reads; both by the worker ----
+constexpr uint32_t kRestMarkAt = 38;    // 1 during these steps, so that one that hangs is not tried again (A14Sleep.cpp)
+bool mayRest() { return drive.fake || a14_rest_ways & 1; }
+
+A14_RARE void rest()
+{
+    IOLockLock(drive.lock);
+    drive.resting = drive.online && !drive.busy && !drive.first;
+    IOLockUnlock(drive.lock);
+    if (!drive.resting) return;
+    if (!drive.fake && a14_drive_mark(kRestMarkAt, 1) != 1) {       // without the mark the drive stays on
+        IOLockLock(drive.lock);
+        drive.resting = false;
+        drive.used = nowMs();
+        Request *ended = pump();
+        IOLockUnlock(drive.lock);
+        return answerAll(ended);
+    }
+    const bool ready = drive.nvme->farewell(), stopped = drive.nvme->off();
+    if (!drive.fake) {
+        // Its registers are gone in a moment, so nothing may look at them for an interrupt.
+        if (drive.line) armcpu_spi_mask(drive.line, true);
+        IOSleep(2);
+        drive.link->disable();
+        drive.link->stop();
+        (void)a14_drive_mark(kRestMarkAt, 0);
+    }
+    if (++drive.rests <= 3 || !ready || !stopped)
+        IOLog("A14 NVMe: off while nobody reads, times=%u ready=%u stopped=%u\n", drive.rests, unsigned(ready), unsigned(stopped));
+}
+A14_RARE bool rise()
+{
+    Nvme &nvme = *drive.nvme;
+    if (drive.fake) return nvme.start() == a14::kNvmeReady;
+    Link &link = *drive.link;
+    const uint32_t bar = link.bar;
+    for (unsigned round = 0; round < 3; ++round) {
+        drive.hardware.quiet = !round;
+        a14::NvmeLinkStep step = link.start(round < 2 ? 3 : 1);
+        if (step == a14::kLinkReady) step = link.open();
+        if (step == a14::kLinkReady && link.bar == bar && nvme.off()) {
+            const bool signals = link.interrupts(drive.memory->getPhysicalSegment(4096 * Nvme::kIdentifyPage, nullptr, kIOMemoryMapperNone) + 4092);
+            if (signals && drive.line && !drive.polling) armcpu_spi_mask(drive.line, false);
+            else drive.polling = true;
+            link.enable();
+            if (nvme.start() == a14::kNvmeReady) return true;
+            (void)nvme.off();
+            if (drive.line) armcpu_spi_mask(drive.line, true);
+            IOSleep(2);
+            link.disable();
+        }
+        IOLog("A14 NVMe: not back, link step=%d bar=%x\n", step, link.bar);
+    }
+    return false;
+}
+A14_RARE void back()
+{
+    const uint64_t began = nowMs();
+    if (!drive.fake) (void)a14_drive_mark(kRestMarkAt, 1);
+    const bool good = rise() && drive.nvme->disk.blocks == drive.shown.blocks && drive.nvme->disk.blockBytes == drive.shown.blockBytes;
+    if (!drive.fake) (void)a14_drive_mark(kRestMarkAt, 0);
+    if (++drive.rises <= 3 || !good) IOLog("A14 NVMe: back=%u after %llu ms, times=%u\n", unsigned(good), nowMs() - began, drive.rises);
+    IOLockLock(drive.lock);
+    drive.online = good;
+    drive.resting = false;
+    drive.used = nowMs();
+    Request *ended = pump();
+    IOLockUnlock(drive.lock);
+    answerAll(ended);
+}
+
 void worker()
 {
     bool late = false;
     for (;;) {
         const bool woken = wait(!drive.busy ? 10000 : drive.polling ? 1 : 1000);
+        if (drive.resting) {
+            // Whoever adds to the list wakes this thread afterwards.
+            if (__atomic_load_n(&drive.first, __ATOMIC_ACQUIRE) || !mayRest()) back();
+            continue;
+        }
         struct { uint32_t slot, status; } came[Nvme::kSlots];
         uint32_t count = 0;
         IOLockLock(drive.lock);
@@ -326,10 +411,12 @@ void worker()
 
         IOLockLock(drive.lock);
         const uint64_t now = nowMs();
+        if (count || drive.busy) drive.used = now;
         bool stuck = false;
         for (const Slot &slot : drive.slots) if (slot.request && now - slot.began > kPatienceMs) stuck = true;
         if (drive.online && drive.busy && (stuck || (!count && !woken && !drive.nvme->alive()))) repair();
         IOLockUnlock(drive.lock);
+        if (mayRest() && drive.online && !drive.busy && now - drive.used >= (drive.fake ? 15000 : 30000)) rest();
     }
 }
 
@@ -464,6 +551,8 @@ A14_RARE void describe(OSDictionary *d, const char *key, const char *value)
 A14_RARE bool publish()
 {
     if (!a14_storage_class(a14_nvme_static_init)) return false;
+    drive.shown = drive.nvme->disk;
+    drive.used = nowMs();
     A14NvmeDisk *disk = OSTypeAlloc(A14NvmeDisk);
     IOService *parent = IOService::getPlatform() ? IOService::getPlatform()->getProvider() : nullptr;
     if (!disk || !parent || !disk->init(static_cast<OSDictionary *>(nullptr))) return false;
@@ -500,7 +589,7 @@ A14_RARE const char *holds(uint64_t from)
         static_cast<Look *>(target)->result = status;
         __atomic_store_n(&static_cast<Look *>(target)->done, 1u, __ATOMIC_RELEASE);
     };
-    const uint32_t size = drive.nvme->disk.blockBytes;
+    const uint32_t size = drive.shown.blockBytes;
     if (drive.disk->doAsyncReadWrite(look->buffer, from / size, 4096 / size, nullptr, &completion) != kIOReturnSuccess) {
         look->result = kIOReturnError;
         look->done = 1;
@@ -580,15 +669,15 @@ A14_RARE void begin(void *mode, wait_result_t)
 
 }  // namespace
 
-char *A14NvmeDisk::getProductString() { return drive.nvme->disk.model; }
-IOReturn A14NvmeDisk::reportBlockSize(UInt64 *value) { *value = drive.nvme->disk.blockBytes; return kIOReturnSuccess; }
-IOReturn A14NvmeDisk::reportMaxValidBlock(UInt64 *value) { *value = drive.nvme->disk.blocks - 1; return kIOReturnSuccess; }
+char *A14NvmeDisk::getProductString() { return drive.shown.model; }
+IOReturn A14NvmeDisk::reportBlockSize(UInt64 *value) { *value = drive.shown.blockBytes; return kIOReturnSuccess; }
+IOReturn A14NvmeDisk::reportMaxValidBlock(UInt64 *value) { *value = drive.shown.blocks - 1; return kIOReturnSuccess; }
 
 IOReturn A14NvmeDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64 count, IOStorageAttributes *, IOStorageCompletion *completion)
 {
     if (!buffer || !completion || !completion->action) return kIOReturnBadArgument;
     if (buffer->getDirection() != kIODirectionIn) return kIOReturnNotWritable;
-    const a14::NvmeDisk &d = drive.nvme->disk;
+    const a14::NvmeDisk &d = drive.shown;
     if (!count || block >= d.blocks || count > d.blocks - block || buffer->getLength() < count * d.blockBytes) return kIOReturnBadArgument;
     Request *r = IOMallocType(Request);
     *r = {};
@@ -614,7 +703,7 @@ IOReturn A14NvmeDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block,
 // YogaBootLog.cpp, right before the power goes. The drive counts a power loss without this as an accident.
 extern "C" A14_RARE void a14_nvme_farewell(void)
 {
-    if (!drive.online || !drive.lock) return;
+    if (!drive.online || !drive.lock || drive.resting) return;      // off already
     IOLockLock(drive.lock);
     drive.online = false;
     const bool ready = drive.nvme->farewell();

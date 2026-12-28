@@ -17,7 +17,7 @@ template <class Bus, class Power> struct CamSensor {
     static constexpr uint32_t kLinkHz = 400000000;
     static constexpr uint8_t kDataType = 0x2b;      // CSI-2: raw, 10 bits
     static constexpr uint16_t kStream = 0x0100;
-    enum : int { Refused = -1 };                    // no power or no light
+    enum : int { Refused = -1 };                    // no power, no light, or a value out of range
     static constexpr Setting kMode[] = {
         {0x0301, 0x08}, {0x0303, 0x06}, {0x0304, 0x01}, {0x0305, 0xe0}, {0x0313, 0x40}, {0x031c, 0x4f}, {0x3020, 0x97}, {0x3022, 0x01},
         {0x3026, 0xb4}, {0x303b, 0x00}, {0x303c, 0x4f}, {0x303d, 0xe6}, {0x303e, 0x00}, {0x303f, 0x03}, {0x3021, 0x23}, {0x3501, 0x04},
@@ -64,6 +64,21 @@ template <class Bus, class Power> struct CamSensor {
         if (error) error = bus.write(line, address, bytes, 3);      // once more; the bus has recovered by then
         if (!error) ++sent;
         return error;
+    }
+    int set16(uint16_t reg, uint16_t value) {
+        const uint8_t bytes[4] = {uint8_t(reg >> 8), uint8_t(reg), uint8_t(value >> 8), uint8_t(value)};
+        int error = bus.write(line, address, bytes, 4);
+        if (error) error = bus.write(line, address, bytes, 4);
+        if (!error) ++sent;
+        return error;
+    }
+    // How long each line gathers light, in lines (4 to kMostLines), and the analogue gain in sixteenths (0x10 to 0xf8), as Linux's
+    // controls write them. Only while the sensor makes pictures.
+    static constexpr uint32_t kLeastLines = 4, kMostLines = 0x0918 - 8, kLeastGain = 0x10, kMostGain = 0xf8;
+    int expose(uint32_t lines, uint32_t gain) {
+        if (!streaming || lines < kLeastLines || lines > kMostLines || gain < kLeastGain || gain > kMostGain) return Refused;
+        const int error = set16(0x3501, uint16_t(lines));
+        return error ? error : set16(0x3508, uint16_t(gain << 4));
     }
     // Answers 0, Refused, or the bus's error.
     int start() {

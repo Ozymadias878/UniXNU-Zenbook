@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The HDMI socket as macOS's second screen. The class that macOS sees follows UniXNU-sheng's ShengExternalDisplay.cpp (BSD-2-Clause-Patent),
-// A14HdmiLink.h drives the hardware, and this file joins them. One thread waits for a screen to be plugged in, brings the link up and looks
-// after it; another copies each of WindowServer's pictures into one of two buffers, because the display controller reads plain addresses below
-// 4 GB only. The laptop's own panel stays with NativeLegacyDisplay and A14Beam.h.
+// The HDMI socket as macOS's second screen, or a screen on the second USB-C port: whichever is there first, one at a time. The class that macOS
+// sees follows UniXNU-sheng's ShengExternalDisplay.cpp (BSD-2-Clause-Patent), A14HdmiLink.h drives the hardware, and this file joins them. One
+// thread waits for a screen to be plugged in, brings the link up and looks after it; another copies each of WindowServer's pictures into one of
+// two buffers, because the display controller reads plain addresses below 4 GB only. The laptop's own panel stays with NativeLegacyDisplay and
+// A14Beam.h.
 #include "NativeLegacyRequest.h"
 #include "OriginalLegacyFramebufferABI.h"
 #include "A14HdmiLink.h"
@@ -29,10 +30,13 @@ void CleanPoC_DcacheRegion(vm_offset_t va, size_t length);
 void flush_dcache64(addr64_t address, unsigned count, int physical);
 uint64_t mach_continuous_time(void);
 int a14_drive_mark(uint32_t at, int value);     // YogaUsbTransport.cpp
+extern uint32_t a14_ports_video;                // A14Audio.cpp: a screen on the second USB-C port, as in A14PortTalk.h
+bool a14_ports_screen(uint32_t how, bool again);        // A14Ports.cpp
 extern uint64_t a14_hdmi_block_base, a14_hdmi_block_size;
 vm_map_address_t phystokv(uint64_t pa);
 bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired, uint32_t *detail);
-void a14_hdmi_test(IOService *display, uint32_t width, uint32_t height, const uint8_t *(*front)(void));     // YogaDisplay.cpp
+bool a14_hdmi_sound(const char *name, bool (*lanes)(bool));     // A14Audio.cpp
+void a14_hdmi_test(IOService *display, uint32_t width, uint32_t height, uint32_t shownWidth, uint32_t shownHeight, const uint8_t *(*front)(void));     // YogaDisplay.cpp
 
 IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
 uint64_t native_legacy_surface_width(OSObject *);
@@ -81,9 +85,9 @@ struct Window {
 
 // Physical addresses for A14HdmiLink.h.
 struct Hardware {
-    Window windows[7];
+    Window windows[9];
     unsigned count;
-    A14_RARE bool add(uint32_t address, uint32_t bytes) { return count < 7 && windows[count].open(address, bytes) && ++count; }
+    A14_RARE bool add(uint32_t address, uint32_t bytes) { return count < 9 && windows[count].open(address, bytes) && ++count; }
     const Window *find(uint32_t address) const {
         for (unsigned i = 0; i < count; ++i) if (address - windows[i].start < windows[i].bytes) return windows + i;
         return nullptr;
@@ -98,8 +102,16 @@ using Link = a14::HdmiLink<Hardware>;
 uint64_t ticksOf(uint64_t ns) { uint64_t t = 0; nanoseconds_to_absolutetime(ns, &t); return t; }
 uint64_t nsOf(uint64_t ticks) { uint64_t ns = 0; absolutetime_to_nanoseconds(ticks, &ns); return ns; }
 
+constexpr uint32_t kMarkAt = 25;    // in the header of a14-adsp.bin (A14Adsp.h)
+constexpr int kTry = 1;             // the next one after a change that makes new tries worthwhile
+constexpr int kFastMark = 0x80;     // a mode with a faster clock than the usual is on trial
+constexpr int kPlugMark = 0x40;     // a screen on the USB-C port is
+constexpr uint32_t kHdmiThere = 1;  // the socket in use, or the USB-C port's word, which is above 0xff
+
 // The link, its two buffers and the picture in hand. `lock` is held by whoever talks to the hardware; nobody waits for the display's gate
 // while holding it.
+bool closing;       // the Mac is shutting down or restarting in order
+
 struct Board {
     IOLock *lock;
     Hardware *hardware;
@@ -108,10 +120,86 @@ struct Board {
     uint8_t *pixels[2];
     uint32_t address[2], stride, bytes, front;
     bool dark;
+    bool off, changed;                      // the link is off for a sleep; macOS chose another mode meanwhile
+    uint8_t edid[512];                      // of the screen that macOS was told of, to know it again after a sleep
+    uint32_t edidBytes;
     ShengDpTiming mode;
+    uint32_t toldWidth, toldHeight;         // the size that macOS draws for; another one than the mode's while that stands in for one that did not work
+    a14::HdmiTrial trial;
+    ShengDpTiming refused[4];               // modes that did not work, until the next start of macOS
+    unsigned refusedCount;
+    int marks;                              // kFastMark and kPlugMark, as they are on the drive
+    bool slowOnly;                          // the last start ended while a faster mode was on trial
+    bool noPlug;                            // or while a screen on the USB-C port was
+    uint32_t plug;                          // the USB-C port's word that the link was set up with, 0 for the HDMI socket
+    uint8_t chip[4];                        // the HDMI chip's words about its socket
     // For the log
     uint32_t shown, unfinished, missed, copyUs, copyMostUs, losses, underruns;
 
+    bool isRefused(const ShengDpTiming &m) const {
+        if (slowOnly && m.pixel_clock_khz > a14::HdmiLimits::kUsual) return true;
+        for (unsigned i = 0; i < refusedCount; ++i) if (a14::sameMode(refused[i], m)) return true;
+        return false;
+    }
+    A14_RARE void refuse(const ShengDpTiming &m, const char *why) {
+        if (!isRefused(m)) refused[refusedCount < 4 ? refusedCount++ : 3] = m;
+        trial.mode = m;
+        IOLog("A14 HDMI: %ux%u@%u goes: %s, after %u ms pictures=%u dry=%u wrong=%u lost=%u\n", trial.mode.h_active, trial.mode.v_active, trial.mode.refresh_hz,
+              why, trial.ms, trial.frames, trial.dry, trial.wrong, trial.lost);
+        trial.on = false;
+    }
+    A14_RARE bool mark(int bits) {
+        if (bits && __atomic_load_n(&closing, __ATOMIC_ACQUIRE)) return false;
+        if (bits != marks && a14_drive_mark(kMarkAt, bits ? bits | kTry << 2 : 0) < 0) return false;
+        marks = bits;
+        return true;
+    }
+    // Which socket has a screen: the one in use as long as that has it, or else any.
+    uint32_t there(bool up) const {
+        if (fake) return kHdmiThere;
+        const uint32_t port = noPlug ? 0 : __atomic_load_n(&a14_ports_video, __ATOMIC_ACQUIRE);
+        if (up && plug) return port;
+        return link->plugged() ? kHdmiThere : up ? 0 : port;
+    }
+    bool moved(uint32_t now) const { return plug && a14::PlugWatch::gone(plug, now); }
+    // Power for the socket's part of the link. The USB-C port has a chip of its own before the plug, which comes first, as in Linux.
+    A14_RARE a14::HdmiStep reach() {
+        if (plug && !a14_ports_screen(plug, false)) return a14::kHdmiNoPower;
+        const a14::HdmiStep step = link->start();
+        return step ? step : link->ask();
+    }
+    A14_RARE void halt() {
+        link->stop();
+        if (plug) (void)a14_ports_screen(0, false);
+    }
+    // The USB-C port's part up to the point where a dock can be asked, and off again.
+    A14_RARE bool ready(uint32_t port, a14::PlugStep step) {
+        static uint32_t first[Link::kWords], now[Link::kWords], where[Link::kWords], times;
+        // One that hangs the machine must not do so again at the next start, when it may still be plugged in.
+        if (!mark(marks | kPlugMark)) return false;
+        take();
+        link->stop();
+        plug = port;
+        link->use(a14::kPlugSocket, port & 0x80, !(port & 1));      // pins 4 and 6 leave two lanes to USB 3
+        a14::HdmiStep good = step != a14::kPlugLinkAgain && !a14_ports_screen(port, step == a14::kPlugChipAgain) ? a14::kHdmiNoPower : link->start();
+        const unsigned words = good ? 0 : link->picture(times ? now : first, where);
+        unsigned other = 0;
+        IOLog("A14 HDMI: the USB-C port's part is on, port=%x how=%d step=%d times=%u\n", port, step, good, times);
+        if (words && !times++) {
+            for (unsigned i = 0; i < words; i += 8)
+                IOLog("A14 HDMI: part %x: %x %x %x %x %x %x %x %x\n", where[i], first[i], first[i + 1], first[i + 2], first[i + 3], first[i + 4], first[i + 5], first[i + 6], first[i + 7]);
+        } else for (unsigned i = 0; i < words; ++i) {
+            if (first[i] != now[i] && ++other <= 24) IOLog("A14 HDMI: not as the first time: %x is %x, was %x\n", where[i], now[i], first[i]);
+        }
+        if (other) IOLog("A14 HDMI: %u of %u differ\n", other, words);
+        give();
+        return !good;
+    }
+    A14_RARE void unready() {
+        take();
+        halt();
+        give();
+    }
     void take() { IOLockLock(lock); }
     void give() { IOLockUnlock(lock); }
     A14_RARE bool room(const ShengDpTiming &m) {
@@ -140,22 +228,50 @@ struct Board {
         if (!same && !room(m)) return false;
         mode = m;
         if (!same) dark = false;
+        if (off) {
+            changed |= !same;
+            return true;
+        }
         if (fake) return true;
+        const bool fresh = !same || changed;
+        changed = false;
+        // A faster mode that hangs the machine must not do so again at each start, when macOS chooses it by itself.
+        if (fresh && m.pixel_clock_khz > a14::HdmiLimits::kUsual) (void)mark(marks | kFastMark);
         a14::HdmiStep step = link->link(m);
         const a14::HdmiState &s = link->state;
-        IOLog("A14 HDMI: link=%d rate=%u lanes=%u order=%x pll=%x %x phy=%x errors=%u status=%x\n", step, s.rate, s.lanes, s.order, s.pll, s.common, s.phy,
-              s.auxErrors, s.status);
+        IOLog("A14 HDMI: link=%d rate=%u lanes=%u order=%x pll=%x %x phy=%x errors=%u status=%x refused=%u after=%x\n", step, s.rate, s.lanes, s.order, s.pll, s.common, s.phy,
+              s.auxErrors, s.status, s.refused, s.after);
         if (step) return false;
+        (void)link->ranDry();
         step = link->show(m, address[front], stride, !same || dark);
         const uint32_t before = link->frames();
         IOSleep(100);
         IOLog("A14 HDMI: %ux%u@%u clock=%u picture=%d ready=%x frames=%u line=%u waiting=%u\n", m.h_active, m.v_active, m.refresh_hz, m.pixel_clock_khz,
               step, s.ready, link->frames() - before, link->line(), unsigned(link->waiting()));
+        if (fresh) trial.begin(m);
         return !step;
     }
     void flip(uint32_t buffer) {
         front = buffer;
         if (!fake) link->flip(address[buffer], stride, dark);
+    }
+    // Goes over to a mode that works and takes the picture along. macOS sends a new one only when something changes.
+    A14_RARE bool standIn(const ShengDpTiming &m) {
+        const uint32_t row = (uint32_t(m.h_active) * 4 + 255) & ~255u, need = (row * m.v_active + 16383) & ~16383u;
+        if (!bytes || need > a14_hdmi_block_size / 2) return false;
+        if (m.h_active != mode.h_active || m.v_active != mode.v_active) {
+            const size_t room = 2 * sizeof(uint64_t) * size_t(m.h_active);
+            auto *line = static_cast<uint64_t *>(IOMallocData(room));
+            if (!line) return false;
+            const a14::Fit all = {{0, 0, mode.h_active, mode.v_active}, {0, 0, m.h_active, m.v_active}, m.h_active, m.v_active};
+            all.draw(pixels[!front], row, pixels[front], stride, 0, m.v_active, line);
+            IOFreeData(line, room);
+            front = !front;
+            stride = row;
+            bytes = need;
+            CleanPoC_DcacheRegion(vm_offset_t(pixels[front]), bytes);
+        }
+        return start(m, true);
     }
     void darken(bool on) {
         take();
@@ -165,12 +281,70 @@ struct Board {
     }
     // When the screen began the picture that it shows now.
     uint64_t began() {
-        const uint64_t now = mach_absolute_time(), lines = uint32_t(mode.v_active) + mode.v_blank, line = fake ? 0 : link->line();
+        const uint64_t now = mach_absolute_time(), lines = uint32_t(mode.v_active) + mode.v_blank, line = fake || !link->state.showing ? 0 : link->line();
         const uint64_t each = uint64_t(mode.h_active + mode.h_blank) * 1000000 / (mode.pixel_clock_khz ? mode.pixel_clock_khz : 1);
         return now - ticksOf((line < lines ? line : 0) * each);
     }
+    // The screen's sound goes over the same link, so it stops before that does. Not with the lock held: the sound's thread takes it (soundLanes).
+    // gone: the screen as well.
+    A14_RARE void quiet(bool gone);
+    A14_RARE void loud();
+    A14_RARE void sleep();
+    A14_RARE bool wake();
 };
 Board board;
+
+bool soundLanes(bool on)
+{
+    board.take();
+    const bool ok = !board.fake && board.link->sound(on);
+    board.give();
+    return ok;
+}
+void Board::quiet(bool gone)
+{
+    if (!a14_hdmi_sound(nullptr, gone ? nullptr : soundLanes)) IOLog("A14 HDMI: the sound did not stop\n");
+}
+void Board::loud()
+{
+    const ShengDpEdidInfo &info = link->state.info;
+    if (fake || off || plug || !info.audio_supported) return;      // the sound goes to controller 2 only
+    (void)a14_hdmi_sound(info.name[0] ? info.name : "HDMI", soundLanes);
+}
+// The Mac goes to sleep. macOS keeps the screen, its modes and its settings; only the link goes, as when the cable is pulled.
+void Board::sleep()
+{
+    quiet(false);
+    take();
+    if (!fake) halt();
+    off = true;
+    changed = false;
+    give();
+    IOLog("A14 HDMI: off for a sleep\n");
+}
+// False when the screen does not answer (yet) or is another one.
+bool Board::wake()
+{
+    take();
+    a14::HdmiState &s = link->state;
+    a14::HdmiStep step = a14::kHdmiDone;
+    if (!fake) {
+        step = reach();
+        if (!step) a14::hdmiNumbered(s);
+    }
+    const bool known = !step && (fake || (s.edidBytes == edidBytes && !memcmp(s.edid, edid, edidBytes)));
+    if (known) off = false;
+    const bool ok = known && start(mode, true);
+    if (!ok) {
+        if (!fake) halt();
+        off = true;
+    }
+    trial.fresh = true;         // no measure of the mode
+    give();
+    IOLog("A14 HDMI: back after a sleep=%u, ask=%d the same screen=%u\n", unsigned(ok), step, unsigned(known));
+    if (ok) loud();
+    return ok;
+}
 
 bool plainPixels(OSObject *surface)
 {
@@ -359,7 +533,8 @@ class A14HdmiScreen final : public IOMobileFramebufferLegacy {
         board.take();
         const uint64_t begin = mach_absolute_time();
         // The mode may have changed since the gate looked.
-        const bool good = board.bytes && fit.width == board.mode.h_active && fit.height == board.mode.v_active;
+        const bool good = board.bytes && fit.width == board.toldWidth && fit.height == board.toldHeight;
+        if (good && (fit.width != board.mode.h_active || fit.height != board.mode.v_active)) fit = fit.onto(board.mode.h_active, board.mode.v_active);
         const uint32_t to = !board.front;
         if (good && !blank && from) {
             uint32_t first = 0, last = 0;
@@ -387,7 +562,7 @@ class A14HdmiScreen final : public IOMobileFramebufferLegacy {
         board.give();
         // The old buffer is free when the screen has begun with the new one.
         const uint64_t since = mach_absolute_time(), limit = ticksOf(60000000);
-        while (good && !board.fake && __atomic_load_n(&connected, __ATOMIC_RELAXED) && board.link->waiting()) {
+        while (good && !board.fake && __atomic_load_n(&connected, __ATOMIC_RELAXED) && board.link->state.showing && board.link->waiting()) {
             if (mach_absolute_time() - since > limit) { ++board.missed; break; }
             uint64_t deadline;
             clock_interval_to_deadline(300, kMicrosecondScale, &deadline);
@@ -427,17 +602,50 @@ class A14HdmiScreen final : public IOMobileFramebufferLegacy {
         active = index;
         width = modes[index].h_active;
         height = modes[index].v_active;
-        hz = modes[index].refresh_hz ? modes[index].refresh_hz : 60;
-        interval = ticksOf(1000000000ull / hz);
         installBootDimensions(width, height);
         setProperty("DisplayWidth", width, 32);
         setProperty("DisplayHeight", height, 32);
         setProperty("DPTimingModeId", kTiming + index, 32);
+        pace(modes[runs(index)]);
+    }
+    // Which mode runs for this one.
+    unsigned runs(unsigned index) const {
+        const unsigned other = board.isRefused(modes[index]) ? a14::hdmiStandIn(modes, modeCount, index) : index;
+        return other < modeCount ? other : index;
+    }
+    void pace(const ShengDpTiming &m) {
+        hz = m.refresh_hz ? m.refresh_hz : 60;
+        interval = ticksOf(1000000000ull / hz);
         native_legacy_set_refresh_properties(this);
     }
     A14_RARE bool describe();
 
 public:
+    // On the gate. The mode in use did not work: another one takes its place, and macOS keeps the screen, its modes and its settings.
+    static IOReturn standIn(OSObject *object, void *, void *, void *, void *) {
+        auto *self = static_cast<A14HdmiScreen *>(object);
+        if (!self->connected || !board.isRefused(board.mode)) return kIOReturnSuccess;      // macOS was faster
+        const unsigned other = self->runs(self->active);
+        if (other == self->active) return kIOReturnUnsupported;
+        const ShengDpTiming &m = self->modes[other];
+        board.quiet(false);
+        board.take();
+        const bool ok = board.standIn(m);
+        board.give();
+        if (!ok) return kIOReturnError;
+        self->pace(m);
+        board.loud();
+        IOLog("A14 HDMI: %ux%u@%u stands in for %ux%u@%u\n", m.h_active, m.v_active, m.refresh_hz, self->width, self->height,
+              self->modes[self->active].refresh_hz);
+        return kIOReturnSuccess;
+    }
+    // For the emulator's test.
+    static IOReturn pick(OSObject *object, void *index, void *, void *, void *) {
+        return static_cast<A14HdmiScreen *>(object)->setDigitalOutMode(kColor, kTiming + uint32_t(uintptr_t(index)));
+    }
+    unsigned count() const { return modeCount; }
+    const ShengDpTiming &at(unsigned index) const { return modes[index]; }
+
     // On the gate, by the thread that looks after the socket.
     static IOReturn plugged(OSObject *object, void *in, void *, void *, void *) {
         auto *self = static_cast<A14HdmiScreen *>(object);
@@ -458,7 +666,17 @@ public:
         return kIOReturnSuccess;
     }
     A14_RARE bool offer(const a14::HdmiState &state) {
-        modeCount = a14::hdmiModes(state.info, state.caps, modes, active);
+        const a14::HdmiLimits fits = a14::hdmiLimits(state, board.chip, board.fake ? 575000 : board.link->displayKHz());
+        // Modes that did not work stay in the list, as long as another one can stand in for them.
+        modeCount = a14::hdmiModes(state.info, fits, modes, active, [](const ShengDpTiming &) { return false; });
+        if (modeCount && board.isRefused(modes[active]))
+            modeCount = a14::hdmiModes(state.info, fits, modes, active, [](const ShengDpTiming &m) { return board.isRefused(m); });
+        IOLog("A14 HDMI: most kHz lanes=%u chip=%u screen=%u display=%u\n", fits.link, fits.chip, fits.screen, fits.display);
+        for (unsigned i = 0; i < state.info.mode_count; ++i) {
+            const ShengDpTiming &m = state.info.modes[i];
+            IOLog("A14 HDMI: the screen has %ux%u@%u clock=%u fits=%u refused=%u\n", m.h_active, m.v_active, m.refresh_hz, m.pixel_clock_khz,
+                  unsigned(fits(m)), unsigned(board.isRefused(m)));
+        }
         return modeCount != 0;
     }
     const ShengDpTiming &chosen() const { return modes[active]; }
@@ -525,13 +743,25 @@ public:
         if (connected) drain();
         choose(index);
         if (!connected) return kIOReturnSuccess;
+        board.quiet(false);
         board.take();
-        bool ok = board.start(modes[index]);
+        board.toldWidth = width;
+        board.toldHeight = height;
+        bool ok = board.start(modes[runs(index)]);
+        if (!ok && modes[index].pixel_clock_khz > a14::HdmiLimits::kUsual && !board.isRefused(modes[index])) {
+            board.refuse(modes[index], "no link");
+            const ShengDpTiming &m = modes[runs(index)];
+            ok = runs(index) != index && board.start(m);
+            if (ok) pace(m);
+        }
         if (!ok) {
             choose(before);
-            (void)board.start(modes[before]);
+            board.toldWidth = width;
+            board.toldHeight = height;
+            (void)board.start(modes[runs(before)]);
         }
         board.give();
+        board.loud();
         announce(true);
         return ok ? kIOReturnSuccess : kIOReturnError;
     }
@@ -721,7 +951,7 @@ bool A14HdmiScreen::describe()
     if (ok) {
         set(product, "ManufacturerID", state.info.mfg[0] ? state.info.mfg : "UNK");
         set(product, "ProductID", state.info.product_id);
-        set(product, "SerialNumber", uint64_t(0));
+        set(product, "SerialNumber", uint64_t(board.plug != 0));         // another number at the USB-C port: HdmiLink::own
         set(product, "ProductName", state.info.name[0] ? state.info.name : "HDMI");
         static const struct { const char *name; uint32_t x, y; } kPrimaries[] = {{"Red", 41943, 21627}, {"Green", 19661, 39322}, {"Blue", 9830, 3932}};
         for (const auto &p : kPrimaries) if (OSDictionary *at = point(p.x, p.y)) { primaries->setObject(p.name, at); at->release(); }
@@ -805,54 +1035,123 @@ A14_RARE A14HdmiScreen *publish()
     return attached && screen->start(nub) ? screen : nullptr;
 }
 
-constexpr uint32_t kMarkAt = 25;    // in the header of a14-adsp.bin (A14Adsp.h)
-constexpr int kTry = 1;             // the next one after a change that makes new tries worthwhile
-
 // What the emulator says instead of a screen.
 A14_RARE void pretend(a14::HdmiState &state)
 {
     state.caps.max_link_rate_khz = 810000;
     state.caps.max_lanes = 4;
-    state.info.mode_count = 2;
+    state.info.mode_count = 5;
     state.info.modes[0] = {148500, 1920, 280, 88, 44, 1080, 45, 4, 5, 60, 0, 0, 1};
     state.info.modes[1] = {74250, 1280, 370, 110, 40, 720, 30, 5, 5, 60, 0, 0, 0};
-    state.edidBytes = 128;
+    state.info.modes[2] = {297000, 1920, 280, 88, 44, 1080, 45, 4, 5, 120, 0, 0, 0};
+    state.info.modes[3] = {346500, 1920, 160, 48, 32, 1080, 83, 3, 5, 144, 0, 0, 0};
+    state.info.modes[4] = {594000, 3840, 560, 176, 88, 2160, 90, 8, 10, 60, 0, 0, 0};
+    // and an HDMI Forum block that allows 600 MHz
+    static const uint8_t forum[] = {2, 3, 12, 0, 3 << 5 | 7, 0xd8, 0x5d, 0xc4, 1, 120, 0, 0};
+    memcpy(state.edid + 128, forum, sizeof forum);
+    state.edidBytes = 256;
 }
 const uint8_t *frontPixels() { return board.pixels[board.front]; }
 
-A14_RARE bool connect(A14HdmiScreen *screen)
+// The pictures, and then the same with each faster mode, which works at first and then does not.
+A14_RARE void test(A14HdmiScreen *screen)
+{
+    a14_hdmi_test(screen, board.mode.h_active, board.mode.v_active, board.mode.h_active, board.mode.v_active, frontPixels);
+    IOWorkLoop *gate = screen->getWorkLoop();
+    for (unsigned i = 0; i < screen->count(); ++i) {
+        const ShengDpTiming fast = screen->at(i);
+        if (fast.pixel_clock_khz <= a14::HdmiLimits::kUsual) continue;
+        const IOReturn picked = gate->runAction(A14HdmiScreen::pick, screen, reinterpret_cast<void *>(uintptr_t(i)));
+        const bool ran = !picked && a14::sameMode(board.mode, fast);
+        board.take();
+        board.refuse(fast, "a test");
+        board.give();
+        const IOReturn stood = gate->runAction(A14HdmiScreen::standIn, screen);
+        IOLog("A14 HDMI test: %ux%u@%u ran=%u stands in=%x %ux%u@%u %s\n", fast.h_active, fast.v_active, fast.refresh_hz, unsigned(ran), unsigned(stood),
+              board.mode.h_active, board.mode.v_active, board.mode.refresh_hz, ran && !stood && !a14::sameMode(board.mode, fast) ? "good" : "FAIL");
+        a14_hdmi_test(screen, fast.h_active, fast.v_active, board.mode.h_active, board.mode.v_active, frontPixels);
+    }
+    // A usual one for what comes after a sleep (a14-sleep-test).
+    (void)gate->runAction(A14HdmiScreen::pick, screen, nullptr);
+    IOLog("A14 HDMI test: modes=%u done\n", screen->count());
+}
+
+// watch: for the USB-C port, whose part is on already.
+A14_RARE bool connect(A14HdmiScreen *screen, uint32_t where, const a14::PlugWatch *watch)
 {
     static bool supplied;
+    static uint8_t known[512];              // the last description that came through the USB-C port
+    static uint32_t knownBytes;
     a14::HdmiState &s = board.link->state;
     if (!supplied && !board.fake) {
         A14Rpmh<Window> rails("A14 HDMI");
         supplied = rails.open() && rails.rail("ldod2", 912) && rails.rail("ldoj2", 1256);
         if (!supplied) return false;
     }
+    const uint32_t plug = watch ? where : 0;
     board.take();
-    a14::HdmiStep step = board.fake ? a14::kHdmiDone : board.link->start();
+    board.plug = plug;
+    if (!plug) board.link->use(a14::kHdmiSocket, false, false);
+    a14::HdmiStep step = board.fake ? a14::kHdmiDone : plug ? board.link->look(watch->rouse(), watch->asks & 1) : board.reach();
     if (board.fake) pretend(s);
     else {
-        if (!step) step = board.link->ask();
-        IOLog("A14 HDMI: ask=%d chip=%02x %02x %02x %02x sinks=%x screen=%u bytes %s %s modes=%u errors=%u status=%x\n", step, s.dpcd[0], s.dpcd[1], s.dpcd[2],
-              s.dpcd[3], s.sinks, s.edidBytes, s.info.mfg, s.info.name, s.info.mode_count, s.auxErrors, s.status);
+        if (!step && plug && watch->strict() && !(s.sinks & 0x3f)) step = a14::kHdmiNoPicture;
+        // A dock is asked up to 80 times: only what is new, and every tenth.
+        static uint32_t was;
+        const uint32_t now = plug ? s.steps << 8 | uint32_t(step) << 4 | watch->stage | 1u << 31 : 0;
+        const bool tell = !plug || !step || now != was || watch->asks % 10 == 0;
+        was = now;
+        if (tell && plug) IOLog("A14 HDMI: the dock, stage=%u look=%u answered=%x roused=%u busy=%x\n", watch->stage, watch->asks, s.steps, unsigned(watch->rouse()), s.busy);
+        if (tell) IOLog("A14 HDMI: ask=%d chip=%02x %02x %02x %02x sinks=%x screen=%u bytes %s %s sound=%u modes=%u errors=%u status=%x reads=%u refusals=%x refused=%u after=%x\n", step, s.dpcd[0], s.dpcd[1], s.dpcd[2],
+              s.dpcd[3], s.sinks, s.edidBytes, s.info.mfg, s.info.name, s.info.audio_supported, s.info.mode_count, s.auxErrors, s.status,
+              s.reads, s.refusals, s.refused, s.after);
+        if (plug && !step) {
+            memcpy(known, s.edid, sizeof known);
+            knownBytes = s.edidBytes;
+        } else if (plug && step == a14::kHdmiNoPicture && watch->blind() && s.sinks & 0x3f && board.link->assume(known, knownBytes)) {
+            step = a14::kHdmiDone;
+            IOLog("A14 HDMI: the dock does not say which screen it is, taken for %s with %u modes, known=%u\n", s.info.name, s.info.mode_count, unsigned(knownBytes != 0));
+        }
     }
-    bool ok = !step && screen->offer(s) && board.start(screen->chosen());
-    if (!ok && !board.fake) board.link->stop();
+    if (!step && !board.fake) {
+        a14::hdmiNumbered(s);
+        board.link->chip(board.chip);
+        IOLog("A14 HDMI: chip's socket=%02x %02x %02x %02x\n", board.chip[0], board.chip[1], board.chip[2], board.chip[3]);
+    }
+    board.off = false;
+    board.edidBytes = s.edidBytes;
+    memcpy(board.edid, s.edid, sizeof board.edid);
+    bool ok = !step && screen->offer(s);
+    if (ok) {
+        board.toldWidth = screen->chosen().h_active;
+        board.toldHeight = screen->chosen().v_active;
+        ok = board.start(screen->chosen());
+    }
+    if (!ok && !board.fake) {
+        if (plug) board.link->linkOff();                // the rest stays on, see PlugWatch
+        else board.halt();
+    }
     board.give();
     if (!ok) return false;
     screen->addChild(s);
-    return !screen->getWorkLoop()->runAction(A14HdmiScreen::plugged, screen, screen);
+    if (screen->getWorkLoop()->runAction(A14HdmiScreen::plugged, screen, screen)) return false;
+    board.loud();
+    return true;
 }
 
 A14_RARE void disconnect(A14HdmiScreen *screen)
 {
     screen->getWorkLoop()->runAction(A14HdmiScreen::plugged, screen, nullptr);
+    board.quiet(true);
     board.take();
-    if (!board.fake) board.link->stop();
+    if (!board.fake) board.halt();
     board.bytes = 0;
+    board.off = false;
     board.give();
 }
+
+// What a14_hdmi_sleep asks of the thread below, and its answer.
+uint32_t sleepAsked, sleepDone, watching;
 
 void work(void *mode, wait_result_t)
 {
@@ -864,6 +1163,12 @@ void work(void *mode, wait_result_t)
         IOSleep(200);
         mark = a14_drive_mark(kMarkAt, -1);
     }
+    if (mark > 0 && mark & (kFastMark | kPlugMark)) {
+        board.slowOnly = mark & kFastMark;
+        board.noPlug = mark & kPlugMark;
+        IOLog("A14 HDMI: the last start ended with a trial, so this time no faster mode=%u, no screen on USB-C=%u\n", unsigned(board.slowOnly), unsigned(board.noPlug));
+        mark = 0;
+    }
     const int tries = mark >> 2 == kTry ? mark & 3 : 0;
     bool go = mark >= 0 && tries < 2;
     if (!board.fake && mark >= 0) go = a14_drive_mark(kMarkAt, go ? kTry << 2 | (tries + 1) : 0) >= 0 && go;
@@ -874,44 +1179,139 @@ void work(void *mode, wait_result_t)
     Hardware &h = *board.hardware;
     go = go && board.lock && board.link && (board.fake || (h.add(a14::kHdmiTlmm + 0x1000 * a14::kHdmiPin, 0x1000) && h.add(a14::kHdmiPhy, 0x3000) &&
          h.add(a14::kHdmiDp, 0x2000) && h.add(a14::kHdmiClocks, 0x10000) && h.add(a14::kHdmiMdss, 0x90000) && h.add(a14::kHdmiGcc, 0xb0000) &&
-         h.add(a14::kHdmiTcsr + 0x15000, 0x1000)));
+         h.add(a14::kHdmiTcsr + 0x15000, 0x1000) && h.add(a14::kPlugPhy, 0x3000) && h.add(a14::kPlugDp, 0x2000)));
     // Before WindowServer starts, which looks for screens once and then waits to be told of changes.
     A14HdmiScreen *screen = go ? publish() : nullptr;
     IOLog("A14 HDMI: mark=%d go=%u screen=%u\n", mark, unsigned(go), unsigned(screen != nullptr));
-    bool up = false, last = false;
-    unsigned failures = 0;
+    bool up = false;
+    uint32_t last = 0, upSince = 0;
+    a14::PlugWatch watch;
+    uint64_t lookedAt = 0;
+    uint32_t lookedFrames = 0;
+    unsigned failures = 0, waits = 0;
+    bool shows = false;
     if (!screen) thread_terminate(current_thread());
+    __atomic_store_n(&watching, 1u, __ATOMIC_RELEASE);
     for (uint32_t round = 1;; ++round) {
         IOSleep(250);
-        if (round == 160 && !board.fake) (void)a14_drive_mark(kMarkAt, 0);      // 40 s on, with or without a screen
-        if (round < 80 && !board.fake) continue;                                // after the desktop's own start
-        const bool now = board.fake || board.link->plugged(), same = now == last;
-        last = now;
-        if (!same) continue;
-        if (!now) failures = 0;
-        if (now && !up && failures < 3) {
-            up = connect(screen);
-            if (!up) IOLog("A14 HDMI: no picture, try %u\n", ++failures);
-            if (up && board.fake) a14_hdmi_test(screen, screen->chosen().h_active, screen->chosen().v_active, frontPixels);
-        } else if (!now && up) {
+        if (__atomic_load_n(&sleepAsked, __ATOMIC_ACQUIRE)) {
+            // Nothing is looked at until the Mac is awake again.
+            if (up && !board.off) board.sleep();
+            if (!up && watch.on) board.unready();
+            if (!up) watch = {};
+            waits = 0;
+            __atomic_store_n(&sleepDone, 1u, __ATOMIC_RELEASE);
+            continue;
+        }
+        if (board.off) {
+            // First macOS's own wake, for up to 2 s, so that nothing there waits for the link. Then the screen, which may take a while to answer.
+            // One that is gone or another one goes the usual way.
+            if (board.dark && waits++ < 8) continue;
+            const bool there = board.there(true);
+            if (!there && waits++ < 16) continue;
+            if (there && board.wake()) {
+                if (board.fake) a14_hdmi_test(screen, board.toldWidth, board.toldHeight, board.mode.h_active, board.mode.v_active, frontPixels);
+                continue;
+            }
+            if (there && waits++ < 24) continue;
             disconnect(screen);
             up = false;
-        } else if (up && !board.fake && round % 8 == 0) {
+            last = 0;
+            failures = 0;
+            continue;
+        }
+        if (board.marks) {
             board.take();
+            // The USB-C port's goes when there is no screen, or after 12 s with one.
+            (void)board.mark((board.trial.on ? board.marks & kFastMark : 0) | ((up ? round - upSince < 48 : watch.on) ? board.marks & kPlugMark : 0));
+            board.give();
+        }
+        if (round == 160 && !board.fake && !board.marks) (void)a14_drive_mark(kMarkAt, 0);      // 40 s on, with or without a screen
+        if (round < 80 && !board.fake) continue;                                // after the desktop's own start
+        const uint32_t now = board.there(up);
+        const bool same = now == last;
+        last = now;
+        if (!same) continue;
+        const bool hdmi = now == kHdmiThere;
+        if (!now) failures = 0;
+        if (!up && shows) watch.on = false;                 // disconnect() switched it off
+        shows = up;
+        if (!up && !hdmi) {
+            const a14::PlugStep next = watch.due(now, round);
+            if (next == a14::kPlugOff) board.unready();
+            else if (next == a14::kPlugAsk) {
+                up = connect(screen, now, &watch);
+                upSince = round;
+                if (up) {
+                    IOLog("A14 HDMI: a picture through the USB-C port in stage %u, look %u\n", watch.stage, watch.asks);
+                    watch.good();
+                }
+            } else if (next && !board.ready(now, next)) {
+                board.unready();
+                watch.on = false;
+                watch.at = round + 20;
+            }
+            continue;
+        }
+        if (!up && watch.on) {                              // the HDMI socket has a screen now
+            board.unready();
+            watch = {};
+        }
+        if (!up && failures < 3) {
+            up = connect(screen, now, nullptr);
+            upSince = round;
+            if (!up) IOLog("A14 HDMI: no picture, try %u\n", ++failures);
+            if (up && board.fake) test(screen);
+        } else if (up && (!now || board.moved(now))) {
+            if (board.trial.on) {
+                if (board.trial.gone()) board.refuse(board.trial.mode, "the screen went away twice");
+                board.trial.on = false;
+            }
+            disconnect(screen);
+            up = false;
+        } else if (up && !board.fake && (round % 8 == 0 || board.trial.on)) {
+            board.take();
+            // A mode with a fast clock is on trial at first. When it does not work, another one stands in for it.
+            static uint32_t told;
+            const uint32_t frames = board.link->frames(), dry = board.link->ranDry();
+            const uint64_t at = mach_absolute_time();
+            const bool trying = board.trial.on, bad = board.trial.bad(uint32_t(nsOf(at - lookedAt) / 1000000), frames - lookedFrames, dry, trying ? board.link->errors() : 0);
+            lookedAt = at;
+            lookedFrames = frames;
+            board.underruns += dry & 1;
+            if (dry && told < 10) {
+                ++told;
+                IOLog("A14 HDMI: ran out of pixels, here=%u laptop's panel=%u\n", dry & 1, dry >> 1);
+            }
+            if (trying && !bad && !board.trial.on)
+                IOLog("A14 HDMI: %ux%u@%u works, pictures=%u dry=%u wrong=%u\n", board.trial.mode.h_active, board.trial.mode.v_active, board.trial.mode.refresh_hz,
+                      board.trial.frames, board.trial.dry, board.trial.wrong);
+            if (bad) {
+                board.refuse(board.trial.mode, "no good");
+                board.give();
+                up = screen->getWorkLoop()->runAction(A14HdmiScreen::standIn, screen) == kIOReturnSuccess;
+                if (!up) disconnect(screen);
+                continue;
+            }
             // Screens drop the link when they go to sleep or change their input.
             const bool alive = board.link->alive();
             if (!alive) {
+                board.give();
+                board.quiet(false);
+                board.take();
                 ++board.losses;
                 IOLog("A14 HDMI: the link is gone, %u times\n", board.losses);
+                if (board.trial.on && board.trial.gone()) {
+                    board.refuse(board.trial.mode, "the link went away twice");
+                    board.give();
+                    up = screen->getWorkLoop()->runAction(A14HdmiScreen::standIn, screen) == kIOReturnSuccess;
+                    if (!up) disconnect(screen);
+                    continue;
+                }
                 up = board.losses < 20 && board.start(board.mode, true);
             }
-            // The bit of the display controller that says the lanes ran out of pixels.
-            constexpr uint32_t status = a14::kHdmiMdss + 0x1014, clear = a14::kHdmiMdss + 0x1018, ranOut = 1u << 16;
-            if (h.read(status) & ranOut) {
-                ++board.underruns;
-                h.write(clear, ranOut);
-            }
             board.give();
+            if (!alive && up) board.loud();
             if (!up) disconnect(screen);
         }
         if (up && round % 240 == 0)
@@ -921,6 +1321,27 @@ void work(void *mode, wait_result_t)
 }
 
 }  // namespace
+
+// From YogaBootLog.cpp, at the end of a shutdown or restart that macOS itself does. Such an end says nothing against a screen or a mode that is
+// still on trial, so the next start may have both.
+extern "C" A14_RARE void a14_hdmi_farewell(void)
+{
+    __atomic_store_n(&closing, true, __ATOMIC_RELEASE);
+    if (!board.fake && board.marks) IOLog("A14 HDMI: shut down in a trial, mark=%d\n", a14_drive_mark(kMarkAt, 0));
+}
+
+// From A14Sleep.cpp, with 32 in kern.a14_rest. Before a sleep it comes back when the link is off, or after 3 s. After it, it only says so.
+extern "C" A14_RARE void a14_hdmi_sleep(bool sleeping)
+{
+    if (!sleeping) {
+        __atomic_store_n(&sleepAsked, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+    if (!__atomic_load_n(&watching, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&sleepDone, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&sleepAsked, 1u, __ATOMIC_RELEASE);
+    for (unsigned ms = 0; ms < 3000 && !__atomic_load_n(&sleepDone, __ATOMIC_ACQUIRE); ms += 20) IOSleep(20);
+}
 
 // a14-hdmi: 0 off, 1 on (the default), 2 the test in the emulator.
 extern "C" void a14_hdmi_probe(void)

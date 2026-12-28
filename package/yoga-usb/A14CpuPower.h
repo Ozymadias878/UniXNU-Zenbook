@@ -134,6 +134,7 @@ int learnSpeeds(CpuMail<Bus> &mail, uint32_t cluster, CpuSpeeds &to) {
 // One core's time without work. It writes this itself, with interrupts off; the others read it.
 struct CoreRest {
     volatile uint64_t since = 0, total = 0;                     // since: when the rest that goes on now began, 0 while it works
+    volatile uint64_t until = 0;                                // when the last rest ended: it has worked without a pause from there on
     uint32_t shorts = 0;                                        // of the last 8 rests, one bit each: too short to be worth a deep one
 
     void begin(uint64_t now) { __atomic_store_n(&since, now, __ATOMIC_RELEASE); }
@@ -143,6 +144,7 @@ struct CoreRest {
         if (!from) return 0;
         const uint64_t time = now > from ? now - from : 0;
         __atomic_store_n(&total, total + time, __ATOMIC_RELEASE);
+        __atomic_store_n(&until, now, __ATOMIC_RELEASE);
         __atomic_store_n(&since, uint64_t(0), __ATOMIC_RELEASE);
         shorts = (shorts << 1 | (time < worthIt)) & 0xff;
         return time;
@@ -159,15 +161,50 @@ struct CoreRest {
 // Which speed a cluster needs. Up at once: a core that was busy the whole time since the last look gets most of the way, and everything at
 // the look after that. Down slowly, so that work that comes back with every picture keeps its speed between the pictures.
 // The looks come with interrupts, and a core that computes gets none for up to 10 ms. soonUs says when it needs one of its own.
+// For how long nobody worked in a group of cores. Threads that hand work to each other on several cores each rest half of the time, but
+// together they never do, and a lower speed makes them slower. A pause below kPassUs is such a handover on its way and no rest.
+struct GroupRest {
+    static constexpr uint32_t kPassUs = 50;
+    uint64_t state = 0;                                         // when it changed last << 8 | how many rest
+    uint64_t total = 0;                                         // counter ticks without work
+
+    // True when everybody rests now.
+    bool begin(uint64_t now, uint32_t of) {
+        uint64_t old = __atomic_load_n(&state, __ATOMIC_RELAXED), next;
+        do next = now << 8 | ((old + 1) & 0xff);
+        while (!__atomic_compare_exchange_n(&state, &old, next, true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+        return (next & 0xff) == of;
+    }
+    // True when everybody rested until now.
+    bool end(uint64_t now, uint32_t of, uint64_t pass) {
+        uint64_t old = __atomic_load_n(&state, __ATOMIC_RELAXED), next;
+        do next = now << 8 | ((old - 1) & 0xff);
+        while (!__atomic_compare_exchange_n(&state, &old, next, true, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+        if ((old & 0xff) != of) return false;
+        const uint64_t from = old >> 8;
+        if (now > from && now - from >= pass) __atomic_fetch_add(&total, now - from, __ATOMIC_RELAXED);
+        return true;
+    }
+};
+
 struct CpuPace {
     static constexpr uint32_t kLookUs = 4000, kHoldUs = 50000, kFallUs = 10000, kFull = 90, kWakeKhz = 1400000;
+    // On battery the last quarter of the clock, which takes the highest voltages, is for work that lasts: a core busy without a pause for this long.
+    static constexpr uint32_t kSaverPercent = 76, kLastsUs = 12000;
     static constexpr uint32_t kQuickUs = 500, kLowUs = 2000, kShortUs = 8000, kShortHoldUs = 20000;
+    // A core that has worked this long without a pause wants more than a speed below 60 percent. Its cluster's average doesn't show that while
+    // other cores do a little now and then. Not on battery, where little pieces of work stay at the low speeds.
+    static constexpr uint32_t kRunUs = 300;
+    static constexpr uint32_t kShare = 25;                      // percent of the time in which a cluster takes part in a handover to the other
     bool early = false;                                         // looks of its own, and sooner while it may be too slow
     const CpuSpeeds *speeds = nullptr;
     uint64_t looked = 0, keptAt = 0;                            // microseconds
     uint64_t rested[4] = {};
+    uint64_t quieted[2] = {};
     uint32_t held = 0, full = 0, now = 0;                       // held: kHz to keep; now: which speed was asked for last
     uint32_t limit = 0;                                         // kHz, 0 is none
+    bool saver = false;
+    uint32_t fullUs = 0;                                        // how long a core has been busy without a pause
     uint32_t lookUs = kLookUs, leastUs = 0;                     // least: CPUCP wants no more than one request in this time
     uint32_t holdUs = kHoldUs;
     uint64_t wokeAt = 0;                                        // when work came after a long rest
@@ -176,21 +213,35 @@ struct CpuPace {
     uint32_t most() const { return !limit ? speeds->count - 1 : speeds->atMost(limit); }
     uint32_t pauseUs() const {
         if (!early) return lookUs;
-        const bool low = speeds->khz[now] < speeds->khz[speeds->count - 1] / 5 * 3;
-        const uint32_t pause = quick ? kQuickUs : low ? kLowUs : lookUs;
+        const uint32_t pause = quick ? kQuickUs : low() ? kLowUs : lookUs;
         return pause < leastUs ? leastUs : pause;
     }
-    bool due(uint64_t us) const { return us - looked >= (speeds && speeds->count ? pauseUs() : lookUs); }
+    bool low() const { return speeds->khz[now] < speeds->khz[speeds->count - 1] / 5 * 3; }
+    // run: for how long the core that asks has worked without a pause.
+    bool runs() const { return early && !saver && speeds && speeds->count && now < most() && low(); }
+    bool due(uint64_t us, uint64_t run = 0) const {
+        const uint64_t past = us - looked;
+        return past >= (speeds && speeds->count ? pauseUs() : lookUs) || (run >= kRunUs && past >= leastUs && runs());
+    }
     // How long until a working core should be looked at, 0 when it has the highest speed already.
-    uint32_t soonUs(uint64_t us) const {
+    uint32_t soonUs(uint64_t us, uint64_t run = kRunUs) const {
         if (!early || !speeds || !speeds->count || now >= most()) return 0;
         const uint64_t past = us - looked, pause = pauseUs();
-        return past + 100 < pause ? uint32_t(pause - past) : 100;
+        uint64_t left = pause > past ? pause - past : 0;
+        if (runs() && run < kRunUs && past + (kRunUs - run) >= leastUs && kRunUs - run < left) left = kRunUs - run;
+        return left > 100 ? uint32_t(left) : 100;
     }
-    // rest: what each core has rested in all, in microseconds. Answers the speed to ask for.
-    uint32_t look(uint64_t us, const uint64_t rest[4]) {
+    // Percent of `time` in which somebody worked: [0] in this cluster, [1] in all.
+    uint32_t together(uint32_t which, uint64_t time, const uint64_t quiet[2]) {
+        const uint64_t idle = quiet[which] > quieted[which] ? quiet[which] - quieted[which] : 0;
+        quieted[which] = quiet[which];
+        return idle >= time ? 0 : uint32_t((time - idle) * 100 / time);
+    }
+    // rest: what each core has rested in all, in microseconds; quiet: for how long this cluster, and all, had nobody at work (GroupRest).
+    // Answers the speed to ask for.
+    uint32_t look(uint64_t us, const uint64_t rest[4], uint64_t run = 0, const uint64_t *quiet = nullptr) {
         const uint64_t time = us - looked;
-        if (time >= 2 * kHoldUs) return speeds && speeds->count ? woke(us, rest) : 0;   // nearly all of that was rest
+        if (time >= 2 * kHoldUs) return speeds && speeds->count ? woke(us, rest, quiet) : 0;   // nearly all of that was rest
         looked = us;
         uint32_t most = 0;
         for (uint32_t i = 0; i < 4; ++i) {
@@ -199,19 +250,32 @@ struct CpuPace {
             const uint32_t busy = idle >= time ? 0 : uint32_t((time - idle) * 100 / time);
             if (busy > most) most = busy;
         }
+        uint32_t shared = 0;
+        if (quiet && time) {
+            const uint32_t here = together(0, time, quiet), all = together(1, time, quiet);
+            shared = here >= kShare && all > here ? all : here;
+        }
         if (!speeds || !speeds->count) return 0;
+        const bool runner = run >= kRunUs && runs();
+        if (runner) most = 100;
         const uint32_t top = speeds->khz[speeds->count - 1];
         uint32_t want = uint32_t(uint64_t(speeds->khz[now]) * most / 80);   // a quarter more than what was used
+        // Work that goes from core to core keeps its speed, and gets more when it leaves no pause.
+        const uint32_t keep = uint32_t(uint64_t(speeds->khz[now]) * shared / 100);
+        if (want < keep) want = keep;
+        fullUs = most >= kFull ? fullUs + uint32_t(time) : 0;
+        if (shared > most) most = shared;
         full = most >= kFull ? full + 1 : 0;
         quick = full == 1;
         if (full >= 2) want = top;
         else if (full && want < top / 5 * 3) want = top / 5 * 3;
         if (want > top) want = top;
+        if (saver && fullUs < kLastsUs && want > top / 100 * kSaverPercent) want = top / 100 * kSaverPercent;
         if (want >= held) {
             held = want;
             keptAt = us;
             // One short piece of work does not keep the speed for long. With the next one, a picture later, it does.
-            holdUs = early && us - wokeAt < kShortUs ? kShortHoldUs : kHoldUs;
+            holdUs = early && (us - wokeAt < kShortUs || (runner && run < kShortUs)) ? kShortHoldUs : kHoldUs;
         } else if (us - keptAt >= holdUs) {
             const uint32_t lower = held / 4 * 3;
             held = want > lower ? want : lower;
@@ -221,16 +285,17 @@ struct CpuPace {
     }
     // The first core of a cluster works again after all four had rested. After a short rest it goes on as before, after a long one it starts
     // in the middle: from there on the voltage rises with the speed, and a page to draw doesn't wait for the slowest one.
-    uint32_t woke(uint64_t us, const uint64_t rest[4]) {
+    uint32_t woke(uint64_t us, const uint64_t rest[4], const uint64_t *quiet = nullptr) {
         looked = us;                                            // what it does from now on counts
         for (uint32_t i = 0; i < 4; ++i) rested[i] = rest[i];
+        for (uint32_t i = 0; quiet && i < 2; ++i) quieted[i] = quiet[i];
         if (us - keptAt >= holdUs) {
             held = kWakeKhz;
             holdUs = kHoldUs;
             keptAt = us - (kHoldUs - 2 * kFallUs);          // unless it is needed longer
             wokeAt = us;
         }
-        full = 0;
+        full = fullUs = 0;
         quick = true;
         return pick();
     }

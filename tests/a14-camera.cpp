@@ -7,12 +7,15 @@
 //   g++ -std=c++20 -fsanitize=address,undefined -I package/a14-camera tests/a14-camera.cpp -o /tmp/a14-camera && /tmp/a14-camera
 #include "A14CamCapture.h"
 #include "A14CamClock.h"
+#include "A14CamColour.h"
 #include "A14CamCsid.h"
+#include "A14CamExposure.h"
 #include "A14CamPhy.h"
 #include "A14CamPower.h"
 #include "A14CamSensor.h"
 #include "A14CamWriter.h"
 #include "A14Cci.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -574,7 +577,7 @@ struct Rig {
     std::vector<uint8_t> memory = std::vector<uint8_t>(5 * kPicture, 0x5a);
     bool strays = false, quiet = false;     // a writer that moves on by itself; a sensor whose pictures never arrive
     bool pending = false;
-    uint32_t taken = 0, seed = 1;
+    uint32_t taken = 0, writing = 0, seed = 1;
     unsigned written = 0, sinceLast = 0;
 
     Rig() {
@@ -586,21 +589,27 @@ struct Rig {
     bool sensorSends() { return laptop.sensorAnswers() && busIo.sensor[0x0100] == 1; }
     // One millisecond. A picture every 33 of them while the sensor sends.
     void tick() {
-        if (!sensorSends()) { sinceLast = 0; return; }
+        if (!sensorSends()) { sinceLast = 0; writing = 0; return; }
         CHECK(laptop.light);                                    // never a picture without the light
-        if (++sinceLast < 33) return;
+        // A picture starts every 33 ms and ends 16 ms later; the writer takes a new address at the start.
+        if (++sinceLast == 17 && !quiet && phyIo.lanes()) {
+            csidIo.packets += 1092;
+            if (!csidIo.streams() || wrapperIo.regs[0] != 0x101) return;
+            csidIo.rdi |= 1u << 12;
+            if (pending && !(strays && taken)) { taken = writerIo.regs[WriterModel::W::Address]; pending = false; csidIo.rdi |= 1u << 23; }
+            writing = writerIo.set() ? taken : 0;
+            if (strays && taken) taken += writerIo.regs[WriterModel::W::FrameBytes];
+        }
+        if (sinceLast < 33) return;
         sinceLast = 0;
-        if (quiet || !phyIo.lanes()) return;
-        csidIo.packets += 1092;
-        if (!csidIo.streams() || wrapperIo.regs[0] != 0x101) return;
-        if (pending && !(strays && taken)) { taken = writerIo.regs[WriterModel::W::Address]; pending = false; csidIo.rdi |= 1u << 23; }
-        if (!writerIo.set() || !taken) return;
+        const uint32_t taken = writing;
+        writing = 0;
+        if (!taken) return;
         CHECK(taken >= kBase && taken - kBase + kPicture <= memory.size());     // the memory behind the buffer is someone else's
         for (uint32_t i = 0; i < kPicture; ++i) memory[taken - kBase + i] = uint8_t((seed = seed * 1103515245 + 12345) >> 16);
         writerIo.regs[WriterModel::W::LastAddress] = taken;
         csidIo.done |= 1u << 14;
         ++written;
-        if (strays) taken += writerIo.regs[WriterModel::W::FrameBytes];
     }
     // The sensor holds exactly what Linux's tables leave in it.
     bool sensorSet() {
@@ -764,6 +773,490 @@ static void testPictures()
     }
 }
 
+// ---- Pictures one after the other, in three buffers in turn ----
+
+static void testStream()
+{
+    using Sensor = a14::CamSensor<a14::Cci<Bus>, a14::CamPower<Board>>;
+    const uint32_t turns[3] = {Rig::kBase, Rig::kBase + Rig::kPicture, Rig::kBase + 2 * Rig::kPicture};
+    const auto stream = [&](Rig &rig, unsigned mostMs, auto each) {
+        Sensor sensor{rig.bus, rig.power, 1, 0x36};
+        a14::CamPhy<PhyModel> phy{rig.phyIo};
+        a14::CamCsid<CsidModel, CsidModel> csid{rig.csidIo, rig.wrapperIo};
+        a14::CamWriter<WriterModel> writer{rig.writerIo};
+        phy.reset();
+        return a14::camStream(sensor, phy, csid, writer, rig.writerIo, turns, 3, 2416, 1092, 266666667, mostMs, each);
+    };
+    // Each finished picture is whole in its buffer while the next is written into another, and the buffers take turns.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        std::vector<unsigned> order;
+        std::vector<uint8_t> before;
+        const a14::CamRun run = stream(rig, 400, [&](unsigned index, unsigned number) {
+            CHECK(number == order.size() + 1 && rig.writerIo.regs[WriterModel::W::LastAddress] == turns[index]);
+            // The buffer handed out before this one has not been written again.
+            if (!order.empty()) CHECK(std::equal(before.begin(), before.end(), rig.memory.begin() + order.back() * Rig::kPicture));
+            before.assign(rig.memory.begin() + index * Rig::kPicture, rig.memory.begin() + (index + 1) * Rig::kPicture);
+            order.push_back(index);
+            return true;
+        });
+        CHECK(!run.sensorError && run.decoderReset && run.sensorStopped && !run.strayed && run.late == 0 && run.ms == 400);
+        CHECK(run.pictures == 12 && order.size() == 12 && rig.written == 12 && rig.allOff());
+        for (unsigned i = 0; i < order.size(); ++i) CHECK(order[i] == i % 3);
+        CHECK(a14::camCount(rig.memory.data() + 3 * Rig::kPicture, 2416, 2 * 1092, 0x5a).changed == 0);
+        rig.laptop.sleep(200);
+        CHECK(rig.written == 12);
+    }
+    // An app's run (stage 4): no end of its own, 19 ms of work on every picture, and a wish to stop that counts within a millisecond,
+    // also while no picture comes. Nothing is late, and everything is off afterwards.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        uint32_t stop = 0;
+        unsigned handed = 0;
+        Sensor sensor{rig.bus, rig.power, 1, 0x36};
+        a14::CamPhy<PhyModel> phy{rig.phyIo};
+        a14::CamCsid<CsidModel, CsidModel> csid{rig.csidIo, rig.wrapperIo};
+        a14::CamWriter<WriterModel> writer{rig.writerIo};
+        phy.reset();
+        const a14::CamRun run = a14::camStream(sensor, phy, csid, writer, rig.writerIo, turns, 3, 2416, 1092, 266666667, ~0u,
+            [&](unsigned, unsigned number) {
+                rig.laptop.sleep(19);
+                handed = number;
+                if (number == 20) stop = 1;
+                return true;
+            }, &stop);
+        CHECK(handed == 20 && run.late == 0 && !run.strayed && run.sensorStopped && run.pictures == 20 && rig.written == 20 && rig.allOff());
+        const a14::CamRun none = a14::camStream(sensor, phy, csid, writer, rig.writerIo, turns, 3, 2416, 1092, 266666667, ~0u,
+            [&](unsigned, unsigned) { CHECK(false); return true; }, &stop);
+        CHECK(none.ms == 0 && none.sensorStopped && rig.allOff());
+    }
+    // A "taken" that belongs to no address (a14-usb-65: after 30 s no picture came any more, and none at the next starts): the pictures
+    // go on, and so do they when one was already waiting before the start.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        rig.csidIo.rdi |= 1u << 23;
+        unsigned handed = 0;
+        const a14::CamRun run = stream(rig, 600, [&](unsigned index, unsigned number) {
+            CHECK(rig.writerIo.regs[WriterModel::W::LastAddress] == turns[index]);
+            if (number == 5) rig.csidIo.rdi |= 1u << 23;
+            handed = number;
+            return true;
+        });
+        CHECK(handed >= 17 && run.late <= 1 && !run.strayed && rig.allOff());
+    }
+    // A caller that takes too long: the pictures that went over an old one are counted, not handed out, and the turns go on.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        std::vector<unsigned> order;
+        const a14::CamRun run = stream(rig, 600, [&](unsigned index, unsigned number) {
+            CHECK(rig.writerIo.regs[WriterModel::W::LastAddress] == turns[index]);
+            order.push_back(index);
+            if (number == 3) rig.laptop.sleep(80);
+            return true;
+        });
+        CHECK(run.late >= 1 && run.late <= 3 && !run.strayed && order.size() + run.late <= run.pictures && order.size() >= 12 && rig.allOff());
+    }
+    // The caller ends it; a stray writer ends it; a buffer at address 0 is refused.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        const a14::CamRun run = stream(rig, 1000, [&](unsigned, unsigned number) { return number < 2; });
+        CHECK(run.pictures == 2 && run.ms < 100 && rig.allOff());
+        Rig stray;
+        stray.strays = true;
+        CHECK(stray.bus.start(1) && stray.power.on() == 0);
+        unsigned handed = 0;
+        const a14::CamRun gone = stream(stray, 1000, [&](unsigned, unsigned) { ++handed; return true; });
+        CHECK(gone.strayed && stray.written <= 5 && stray.allOff());
+        Rig none;
+        CHECK(none.bus.start(1) && none.power.on() == 0);
+        Sensor sensor{none.bus, none.power, 1, 0x36};
+        a14::CamPhy<PhyModel> phy{none.phyIo};
+        a14::CamCsid<CsidModel, CsidModel> csid{none.csidIo, none.wrapperIo};
+        a14::CamWriter<WriterModel> writer{none.writerIo};
+        const uint32_t bad[3] = {Rig::kBase, 0, Rig::kBase};
+        (void)a14::camStream(sensor, phy, csid, writer, none.writerIo, bad, 3, 2416, 1092, 266666667, 100, [](unsigned, unsigned) { return true; });
+        CHECK(none.csidIo.resets == 0 && none.writerIo.regs.empty());
+    }
+    // Exposure and gain reach the sensor as Linux writes them, and only while it makes pictures and within its range.
+    {
+        Rig rig;
+        CHECK(rig.bus.start(1) && rig.power.on() == 0);
+        Sensor sensor{rig.bus, rig.power, 1, 0x36};
+        CHECK(sensor.expose(1132, 0x10) == Sensor::Refused);
+        CHECK(sensor.start() == 0 && sensor.expose(0x123, 0x2a) == 0);
+        CHECK(rig.busIo.sensor[0x3501] == 0x01 && rig.busIo.sensor[0x3502] == 0x23 && rig.busIo.sensor[0x3508] == 0x02 && rig.busIo.sensor[0x3509] == 0xa0);
+        CHECK(sensor.expose(3, 0x10) == Sensor::Refused && sensor.expose(2321, 0x10) == Sensor::Refused && sensor.expose(100, 0xf9) == Sensor::Refused &&
+              sensor.expose(100, 0xf) == Sensor::Refused && sensor.expose(2320, 0xf8) == 0);
+        CHECK(sensor.stop());
+    }
+}
+
+// ---- Exposure: a sensor whose level follows time x gain, two pictures late ----
+
+static void testExposure()
+{
+    // light: the level that one line of exposure at gain 1 gives, in 1/1000.
+    for (uint64_t light : {1ull, 7ull, 40ull, 300ull, 2500ull, 20000ull, 150000ull, 4000000ull}) {
+        a14::CamExposure exposure{4, 2320, 0x10, 0xf8, 0x46c, 0x10};
+        std::deque<uint32_t> coming;
+        const auto level = [&] { return uint32_t(std::min<uint64_t>(959, light * exposure.lines * exposure.gain / 16 / 1000)); };
+        for (unsigned i = 0; i < 2; ++i) coming.push_back(level());
+        unsigned pictures = 0;
+        for (; pictures < 60 && !exposure.settled; ++pictures) {
+            coming.push_back(level());
+            const uint32_t seen = coming.front();
+            coming.pop_front();
+            if (pictures % 4 == 0) (void)exposure.step(seen);
+            CHECK(exposure.lines >= 4 && exposure.lines <= 2320 && exposure.gain >= 0x10 && exposure.gain <= 0xf8);
+            CHECK(exposure.gain == 0x10 || exposure.lines == 2320);     // gain only once the time is at its longest
+        }
+        const bool darkest = exposure.lines == 2320 && exposure.gain == 0xf8, brightest = exposure.lines == 4 && exposure.gain == 0x10;
+        CHECK(exposure.settled && pictures <= 40 && exposure.steps <= 8);
+        const uint32_t aim = a14::CamExposure::kAim;
+        CHECK((level() * 10 >= aim * 8 && level() * 10 <= aim * 12) || (darkest && level() * 10 < aim * 8) || (brightest && level() * 10 > aim * 12));
+    }
+    // In the band nothing moves.
+    a14::CamExposure still{4, 2320, 0x10, 0xf8, 500, 0x10};
+    CHECK(!still.step(200) && !still.step(285) && still.settled && still.lines == 500 && still.steps == 0);
+    CHECK(still.step(120) && still.lines == 1000 && !still.settled);
+}
+
+// ---- Colour: made-up scenes through the sensor's filter and packing ----
+
+static void testColour()
+{
+    using C = a14::CamColour;
+    struct Rgb { uint32_t r, g, b; };
+    // The scene is four fields; each point of the sensor sees one colour of it, plus the black level.
+    const auto shoot = [](const Rgb fields[4]) {
+        std::vector<uint8_t> raw(C::kStride * C::kHeight, 0);
+        for (uint32_t y = 0; y < C::kHeight; ++y) {
+            for (uint32_t x = 0; x < C::kWidth; ++x) {
+                const Rgb &f = fields[(y >= C::kHeight / 2) * 2 + (x >= C::kWidth / 2)];
+                const uint32_t v = 64 + (!(y & 1) ? (!(x & 1) ? f.g : f.b) : (!(x & 1) ? f.r : f.g));
+                uint8_t *five = raw.data() + y * C::kStride + x / 4 * 5;
+                five[x & 3] = uint8_t(v >> 2);
+                five[4] |= uint8_t((v & 3) << (2 * (x & 3)));
+            }
+        }
+        return raw;
+    };
+    const C plain;
+    CHECK(plain.curve[0] == 0 && plain.curve[959] == 255 && plain.curve[240] >= 142 && plain.curve[240] <= 148 && plain.curve[55] >= 75 && plain.curve[540] > 200);
+    for (uint32_t v = 1; v <= 959; ++v) CHECK(plain.curve[v] >= plain.curve[v - 1]);
+    std::vector<uint16_t> points(C::kRawBytes / 2);
+    std::vector<uint8_t> out(C::kOutBytes, 7);
+    const auto at = [&](uint32_t x, uint32_t y) { return out.data() + (y * C::kOutWidth + x) * 4; };
+    {
+        const Rgb fields[4] = {{600, 100, 50}, {50, 700, 80}, {30, 60, 800}, {401, 401, 401}};
+        const std::vector<uint8_t> raw = shoot(fields);
+        CHECK(C::point(raw.data(), 0, 0) == 100 && C::point(raw.data(), 1, 0) == 50 && C::point(raw.data(), 0, 1) == 600 && C::point(raw.data(), 1927, 1091) == 401);
+        plain.convert(raw.data(), points.data(), out.data());
+        const auto strong = [](const Rgb &f, unsigned line) {
+            const int s = (C::kMix[line][0] * int(f.r) + C::kMix[line][1] * int(f.g) + C::kMix[line][2] * int(f.b)) / 64;
+            return uint32_t(std::clamp(s, 0, 959));
+        };
+        for (const auto &line : C::kMix) CHECK(line[0] + line[1] + line[2] == 64);     // grey stays grey
+        // Inside each field every point has the field's colour, whatever filter was over it.
+        const uint32_t middles[4][2] = {{400, 300}, {1500, 300}, {400, 800}, {1500, 800}};
+        for (unsigned f = 0; f < 4; ++f) {
+            for (uint32_t dy = 0; dy < 2; ++dy) {
+                for (uint32_t dx = 0; dx < 2; ++dx) {
+                    const uint8_t *p = at(middles[f][0] + dx, middles[f][1] + dy);
+                    CHECK(p[0] == plain.curve[strong(fields[f], 2)] && p[1] == plain.curve[strong(fields[f], 1)] &&
+                          p[2] == plain.curve[strong(fields[f], 0)] && p[3] == 255);
+                }
+            }
+        }
+        CHECK(at(400, 300)[2] > 200 && at(400, 300)[0] < 40);       // the red field is red, not blue
+        CHECK(at(400, 800)[0] > 200 && at(400, 800)[2] < 40);
+        CHECK(at(1500, 800)[0] == at(1500, 800)[1] && at(1500, 800)[1] == at(1500, 800)[2]);
+        // The corners of the result come from inside the sensor's picture.
+        CHECK(at(0, 0)[3] == 255 && at(1919, 1079)[3] == 255 && at(1919, 1079)[1] == plain.curve[401]);
+    }
+    // A grey wall under yellowish light: the levels say so, the balance finds it, and the wall comes out nearly grey: a little of
+    // the lamp's warmth is left in, red just above green and blue a little below.
+    {
+        const Rgb wall = {300, 240, 120};
+        const Rgb fields[4] = {wall, wall, wall, wall};
+        const std::vector<uint8_t> raw = shoot(fields);
+        const a14::CamLevels levels = C::levels(raw.data());
+        CHECK(levels.red == 300 && levels.green == 240 && levels.blue == 120 && levels.clipped == 0);
+        C colour;
+        for (unsigned i = 0; i < 40; ++i) colour.balance(levels);
+        // Red is not turned down: green and blue go up to it.
+        CHECK(colour.redGain == 256 && colour.greenGain >= 317 && colour.greenGain <= 322 && colour.blueGain >= 636 && colour.blueGain <= 643);
+        colour.convert(raw.data(), points.data(), out.data());
+        const uint8_t *p = at(960, 540);
+        CHECK(colour.warmth() == 256);
+        CHECK(p[2] >= p[1] + 8 && p[2] <= p[1] + 24 && p[0] + 15 <= p[1] && p[0] + 45 >= p[1] && p[1] >= plain.curve[290] && p[1] <= plain.curve[312]);
+        // Daylight, where red needs more than blue, is balanced all the way.
+        {
+            const Rgb sky = {150, 240, 200};
+            const Rgb day[4] = {sky, sky, sky, sky};
+            const std::vector<uint8_t> noon = shoot(day);
+            C cool;
+            for (unsigned i = 0; i < 40; ++i) cool.balance(C::levels(noon.data()));
+            CHECK(cool.warmth() == 0 && cool.redGain > cool.blueGain);
+            cool.convert(noon.data(), points.data(), out.data());
+            CHECK(std::abs(int(p[0]) - int(p[1])) <= 2 && std::abs(int(p[2]) - int(p[1])) <= 2);
+            colour.convert(raw.data(), points.data(), out.data());
+        }
+        // Skin under that light (more red than the wall, less blue) comes out with red above green above blue, not greenish.
+        {
+            const Rgb skin = {390, 240, 90};
+            const Rgb both[4] = {skin, wall, wall, wall};
+            const std::vector<uint8_t> face = shoot(both);
+            colour.convert(face.data(), points.data(), out.data());
+            const uint8_t *s = at(400, 300);
+            CHECK(s[2] > s[1] + 20 && s[1] > s[0] + 10);
+        }
+        // A dark room with the sensor at its end: the picture is lifted, at most four times, and comes back down when there is light.
+        {
+            const Rgb dim = {50, 50, 50};
+            const Rgb four[4] = {dim, dim, dim, dim};
+            const std::vector<uint8_t> dark = shoot(four);
+            C lifted;
+            for (unsigned i = 0; i < 40; ++i) lifted.brighten(50, 200, true);
+            CHECK(lifted.lift >= 1020 && lifted.lift <= 1024);
+            lifted.convert(dark.data(), points.data(), out.data());
+            CHECK(at(960, 540)[1] >= plain.curve[198] && at(960, 540)[1] <= plain.curve[200] && at(960, 540)[0] == at(960, 540)[2]);
+            for (unsigned i = 0; i < 40; ++i) lifted.brighten(100, 200, true);
+            CHECK(lifted.lift >= 508 && lifted.lift <= 514);
+            for (unsigned i = 0; i < 40; ++i) lifted.brighten(0, 200, true);
+            CHECK(lifted.lift >= 1020 && lifted.lift <= 1024);
+            for (unsigned i = 0; i < 40; ++i) lifted.brighten(50, 200, false);     // the sensor can still do it itself
+            CHECK(lifted.lift >= 256 && lifted.lift <= 258);
+        }
+        // Too dark to tell: the balance stays.
+        const C before = colour;
+        colour.balance({3, 10, 2, 0});
+        CHECK(colour.redGain == before.redGain && colour.greenGain == before.greenGain && colour.blueGain == before.blueGain);
+        // Points at the top are counted, and say nothing about the light's colour.
+        const Rgb bright = {959, 959, 959};
+        const Rgb all[4] = {bright, bright, bright, bright};
+        const a14::CamLevels blown = C::levels(shoot(all).data());
+        CHECK(blown.clipped == 1000 && blown.meter == C::kMeterTop && blown.red == 0 && blown.green == 0 && blown.blue == 0);
+        // A room by day with a lamp and a window in the picture (a14-usb-61: white walls came out green): the wall's colour decides, the
+        // blown-out half does not, and nearly black corners do not either.
+        {
+            const Rgb daylit = {150, 300, 180}, black = {2, 3, 2};
+            const Rgb room[4] = {bright, daylit, black, bright};
+            const std::vector<uint8_t> shot = shoot(room);
+            const a14::CamLevels seen = C::levels(shot.data());
+            CHECK(seen.red == 150 && seen.green == 300 && seen.blue == 180 && seen.clipped >= 480 && seen.clipped <= 520);
+            C fresh;
+            for (unsigned i = 0; i < 40; ++i) fresh.balance(seen);
+            CHECK(fresh.greenGain == 256 && fresh.redGain >= 508 && fresh.redGain <= 512 && fresh.blueGain >= 423 && fresh.blueGain <= 427);
+            fresh.convert(shot.data(), points.data(), out.data());
+            const uint8_t *w = at(1500, 300);
+            CHECK(std::abs(int(w[0]) - int(w[1])) <= 2 && std::abs(int(w[2]) - int(w[1])) <= 2);
+            CHECK(at(400, 300)[0] == 255 && at(400, 300)[1] == 255 && at(400, 300)[2] == 255);      // the lamp stays white
+        }
+        // Stray light: a room whose darkest things read 40 loses 24 of it (three quarters of what is above 8), and black is nearly
+        // black again; a white wall keeps its level. Darkest things at 8 or below are left alone: those are dark things.
+        {
+            const Rgb coat = {40, 40, 40}, paper = {400, 400, 400};
+            const Rgb room[4] = {coat, paper, paper, paper};
+            const std::vector<uint8_t> shot = shoot(room);
+            const a14::CamLevels seen = C::levels(shot.data());
+            CHECK(seen.floor == 40);
+            C shaded;
+            for (unsigned i = 0; i < 40; ++i) shaded.darken(seen);
+            CHECK(shaded.shade >= 22 && shaded.shade <= 24);
+            shaded.convert(shot.data(), points.data(), out.data());
+            CHECK(at(400, 300)[1] <= plain.curve[18] && at(400, 300)[1] < plain.curve[40] && at(1500, 300)[1] >= plain.curve[374]);
+            {
+                C clean;
+                for (unsigned i = 0; i < 40; ++i) clean.darken({0, 0, 0, 0, 240, 8});
+                CHECK(clean.shade == 0);
+                for (unsigned i = 0; i < 40; ++i) clean.darken({0, 0, 0, 0, 240, 12});
+                CHECK(clean.shade >= 2 && clean.shade <= 3);
+            }
+            // Under warm light the sensor's blue is weak. A grey coat stays grey in the dark, not yellow.
+            {
+                const Rgb warmCoat = {100, 80, 40}, warmPaper = {800, 640, 320};
+                const Rgb warm[4] = {warmCoat, warmPaper, warmPaper, warmPaper};
+                const std::vector<uint8_t> lit = shoot(warm);
+                const a14::CamLevels now = C::levels(lit.data());
+                C under;
+                for (unsigned i = 0; i < 40; ++i) { under.balance(now); under.darken(now); }
+                CHECK(under.shade >= 38 && under.shade <= 48 && under.blueGain > 600);
+                under.convert(lit.data(), points.data(), out.data());
+                const uint8_t *c = at(400, 300);
+                // Grey but for the little warmth that is left in on purpose: blue was a quarter of green when this went wrong.
+                CHECK(c[2] + 3 >= c[1] && c[2] <= c[1] + 24 && c[0] <= c[1] + 1 && c[0] * 10 >= c[1] * 6 && c[1] > 20);
+            }
+            const Rgb wall[4] = {paper, paper, paper, paper};
+            const a14::CamLevels white = C::levels(shoot(wall).data());
+            for (unsigned i = 0; i < 40; ++i) shaded.darken(white);
+            CHECK(white.floor == 252 && shaded.shade >= 46 && shaded.shade <= 48);
+            for (unsigned i = 0; i < 40; ++i) shaded.darken({0, 0, 0, 0, 60, 30});
+            CHECK(shaded.shade >= 14 && shaded.shade <= 18);       // a dark room: a quarter of the meter at most
+        }
+        // Colour grain: a grey wall with noise on every point. The first picture measures it, the second has much less colour in it
+        // and is as bright; a picture without noise measures 0 and is left alone; an edge between two colours stays where it is.
+        {
+            const Rgb grey = {200, 200, 200};
+            const Rgb wall[4] = {grey, grey, grey, grey};
+            const std::vector<uint8_t> clean = shoot(wall);
+            std::vector<uint8_t> noisy = clean;
+            uint32_t seed = 12345;
+            for (uint32_t y = 0; y < C::kHeight; ++y) {
+                for (uint32_t x = 0; x < C::kWidth; ++x) {
+                    seed = seed * 1664525 + 1013904223;
+                    const uint32_t v = 64 + 200 + (seed >> 24) % 81 - 40;
+                    uint8_t *five = noisy.data() + y * C::kStride + x / 4 * 5;
+                    five[x & 3] = uint8_t(v >> 2);
+                    five[4] = uint8_t((five[4] & ~(3u << (2 * (x & 3)))) | (v & 3) << (2 * (x & 3)));
+                }
+            }
+            const auto colourful = [&] {
+                uint64_t sum = 0, lightSum = 0;
+                for (uint32_t y = 100; y < 900; y += 3) {
+                    for (uint32_t x = 100; x < 1800; x += 3) {
+                        const uint8_t *c = at(x, y);
+                        sum += std::abs(int(c[0]) - int(c[1])) + std::abs(int(c[2]) - int(c[1]));
+                        lightSum += c[1];
+                    }
+                }
+                return std::pair<uint64_t, uint64_t>(sum, lightSum);
+            };
+            C calm;
+            CHECK(calm.convert(clean.data(), points.data(), out.data()) == 0);
+            const uint8_t flat[3] = {at(900, 500)[0], at(900, 500)[1], at(900, 500)[2]};
+            CHECK(flat[0] == flat[1] && flat[1] == flat[2]);
+            const uint32_t measured = calm.convert(noisy.data(), points.data(), out.data());
+            const auto before = colourful();
+            CHECK(measured >= 6 && measured <= C::kGrainMost);
+            calm.grain = measured;
+            CHECK(calm.convert(noisy.data(), points.data(), out.data()) == measured);      // the measure does not feed itself
+            const auto after = colourful();
+            CHECK(after.first * 2 < before.first);
+            CHECK(after.second * 100 > before.second * 97 && after.second * 97 < before.second * 100);
+            // Red on the left, blue on the right, no noise, and the strongest smoothing: 40 points from the edge nothing has changed,
+            // and next to it red is still red and blue still blue, with at most the limit's worth of the other mixed in.
+            const Rgb left = {600, 150, 100}, right = {100, 150, 600};
+            const Rgb halves[4] = {left, right, left, right};
+            const std::vector<uint8_t> edge = shoot(halves);
+            C sharp;
+            sharp.grain = 1000;     // cut to kGrainMost
+            sharp.convert(edge.data(), points.data(), out.data());
+            const uint32_t mid = C::kWidth / 2 - C::kLeft;
+            for (unsigned i = 0; i < 3; ++i) {
+                CHECK(std::abs(int(at(mid - 40, 500)[i]) - int(at(200, 500)[i])) <= 6);
+                CHECK(std::abs(int(at(mid + 40, 500)[i]) - int(at(1700, 500)[i])) <= 6);
+                CHECK(std::abs(int(at(mid - 4, 500)[i]) - int(at(200, 500)[i])) <= sharp.curve[C::kGrainMost * 10] + 2);     // 5 times the measure, and the colour table doubles a move at most
+                CHECK(std::abs(int(at(mid + 3, 500)[i]) - int(at(1700, 500)[i])) <= sharp.curve[C::kGrainMost * 10] + 2);     // 5 times the measure, and the colour table doubles a move at most
+            }
+            CHECK(at(mid - 4, 500)[2] > at(mid - 4, 500)[0] + 100 && at(mid + 3, 500)[0] > at(mid + 3, 500)[2] + 100);
+        }
+        // A black coat under warm light, with noise: half of the points are below the black level. The picture of it has no colour
+        // (it was purple when values were cut off at black before the gains, a14-usb-70), with and without the colour smoothing.
+        {
+            std::vector<uint8_t> night(C::kStride * C::kHeight);
+            uint32_t seed = 99;
+            for (uint32_t y = 0; y < C::kHeight; ++y) {
+                for (uint32_t x = 0; x < C::kWidth; ++x) {
+                    seed = seed * 1664525 + 1013904223;
+                    const uint32_t v = 64 + (!(y & 1) ? (!(x & 1) ? 12 : 8) : (!(x & 1) ? 5 : 12)) + (seed >> 12) % 25 - 12;     // grey once balanced
+                    uint8_t *five = night.data() + y * C::kStride + x / 4 * 5;
+                    five[x & 3] = uint8_t(v >> 2);
+                    five[4] = uint8_t(five[4] | (v & 3) << (2 * (x & 3)));
+                }
+            }
+            // The eye adds up light, not the picture's numbers: the mean is taken of the levels that the numbers stand for.
+            uint32_t light[256] = {};
+            for (uint32_t v = 0; v <= C::kTopLevel; ++v) light[plain.curve[v]] = v;
+            for (unsigned i = 1; i < 256; ++i) if (!light[i]) light[i] = light[i - 1];
+            C warm;
+            warm.redGain = 600;     // no warmth is left in this way round, so grey is the right answer
+            warm.blueGain = 380;
+            warm.lift = 512;
+            for (unsigned round = 0; round < 2; ++round) {
+                const uint32_t grain = warm.grain;
+                warm.grain = warm.convert(night.data(), points.data(), out.data());
+                uint64_t sum[3] = {};
+                uint32_t count = 0;
+                for (uint32_t y = 100; y < 900; y += 3) {
+                    for (uint32_t x = 100; x < 1800; x += 3, ++count) {
+                        for (unsigned i = 0; i < 3; ++i) sum[i] += light[at(x, y)[i]];
+                    }
+                }
+                const int blue = int(sum[0] / count), green = int(sum[1] / count), red = int(sum[2] / count);
+                CHECK(green > 10 && std::abs(blue - green) <= (grain ? 4 : 30) && std::abs(red - green) <= (grain ? 4 : 30));
+            }
+        }
+        // Brightness grain: eight pictures of the same grey wall with fresh noise each. With the picture before kept, the last one has
+        // less than half of the grain, and is as bright. Then the wall gets much brighter at once: the picture follows to within the
+        // limit, and without the picture before nothing changes at all.
+        {
+            const auto wallAt = [&](uint32_t level, uint32_t seed) {
+                std::vector<uint8_t> shot(C::kStride * C::kHeight);
+                for (uint32_t y = 0; y < C::kHeight; ++y) {
+                    for (uint32_t x = 0; x < C::kWidth; ++x) {
+                        seed = seed * 1664525 + 1013904223;
+                        const uint32_t v = 64 + level + (seed >> 12) % 41 - 20;
+                        uint8_t *five = shot.data() + y * C::kStride + x / 4 * 5;
+                        five[x & 3] = uint8_t(v >> 2);
+                        five[4] = uint8_t(five[4] | (v & 3) << (2 * (x & 3)));
+                    }
+                }
+                return shot;
+            };
+            const auto rough = [&] {
+                uint64_t sum = 0, lightSum = 0;
+                for (uint32_t y = 100; y < 900; y += 3) {
+                    for (uint32_t x = 100; x < 1800; x += 3) {
+                        sum += std::abs(int(at(x, y)[1]) - int(at(x + 1, y)[1]));
+                        lightSum += at(x, y)[1];
+                    }
+                }
+                return std::pair<uint64_t, uint64_t>(sum, lightSum);
+            };
+            std::vector<int16_t> past(C::kPastBytes / 2);
+            C still, plainOne;
+            for (uint32_t k = 0; k < 8; ++k) {
+                const std::vector<uint8_t> shot = wallAt(200, 1000 + k);
+                still.grain = still.convert(shot.data(), points.data(), out.data(), past.data());
+                if (k == 7) {
+                    const auto with = rough();
+                    plainOne.grain = still.grain;
+                    plainOne.convert(shot.data(), points.data(), out.data());
+                    const auto without = rough();
+                    CHECK(still.grain >= 2 && with.first * 2 < without.first);
+                    CHECK(with.second * 100 > without.second * 98 && with.second * 98 < without.second * 100);
+                }
+            }
+            const std::vector<uint8_t> bright = wallAt(700, 5);
+            const uint32_t limit = still.grain * 5 / 2 + (700 * still.grain >> 7);
+            still.convert(bright.data(), points.data(), out.data(), past.data());
+            uint64_t sum = 0;
+            for (uint32_t x = 100; x < 1800; ++x) sum += at(x, 500)[1];
+            CHECK(sum / 1700 >= plain.curve[700 - limit - 12] && sum / 1700 <= plain.curve[700]);
+        }
+        // The meter counts the middle four times: a dark face in front of a bright room reads darker than the plain mean.
+        {
+            std::vector<uint8_t> shot = shoot(all);
+            const auto put = [&](uint32_t x, uint32_t y, uint32_t v) {
+                uint8_t *five = shot.data() + y * C::kStride + x / 4 * 5;
+                five[x & 3] = uint8_t(v >> 2);
+                five[4] = uint8_t((five[4] & ~(3u << (2 * (x & 3)))) | (v & 3) << (2 * (x & 3)));
+            };
+            for (uint32_t y = C::kTop + 270; y < C::kTop + 810; ++y) for (uint32_t x = C::kLeft + 480; x < C::kLeft + 1440; ++x) put(x, y, 64 + 100);
+            const a14::CamLevels face = C::levels(shot.data());
+            // A quarter of the area at 100, the rest at 959: the plain mean is 744. With the middle eight times (8 of 11 parts) and the
+            // bright rest counted as 320 it is 160, below the aim, so the exposure goes up for the face.
+            CHECK(face.meter >= 150 && face.meter <= 170 && face.green == 100);
+        }
+    }
+}
+
 int main()
 {
     testPhy();
@@ -771,6 +1264,9 @@ int main()
     testPower();
     testBus();
     testPictures();
+    testStream();
+    testExposure();
+    testColour();
     std::puts("a14-camera PASS");
     return 0;
 }

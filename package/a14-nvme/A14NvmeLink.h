@@ -277,6 +277,22 @@ public:
 
     void enable() { io.write(kNvmeConfig + 4, 1u << 10 | 6); }      // the drive may reach memory
     void disable() { io.write(kNvmeMsiEnable, 0); if (drive) io.write(kNvmeConfig + 4, 1u << 10); }
+
+    // Back to what start() begins with, after disable(): the drive in reset, the link, its clocks and its power off. The drive keeps its
+    // supply, the PHY its settings, and the bus clocks that other links may use stay on. From here on none of these blocks may be read.
+    void stop()
+    {
+        pin(kResetPin, 1u << 9, 0);
+        io.delay(1000);
+        clear(kNvmeParf + 0x1b0, 1u << 8);
+        set(kNvmeGcc + kPhySoftReset, 1);
+        change(kNvmeGcc + kPipeSource, 3, 2);           // the crystal instead of the PHY's clock
+        clear(kNvmeGcc + kVotes[0][0], kVotes[0][1]);   // the clocks of this link only
+        clear(kNvmeTcsr + 0x12c, 1);
+        io.delay(500);
+        set(kNvmeGcc + kDomain, 1);
+        set(kNvmeGcc + kPhyDomain, 1);
+    }
 };
 
 }  // namespace a14

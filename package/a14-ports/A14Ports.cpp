@@ -3,11 +3,13 @@
 // registers, the interrupt and the power. The class and the power of the ports are adapted from UniXNU QcomDwc3.cpp and UniXNU-caihong
 // PadUsbDwc3.cpp. The drive that macOS runs from stays with YogaUsbTransport.cpp.
 #include "OriginalUsbXhciABI.h"
-#include "A14UsbPower.h"
+#include "A14UsbFast.h"
+#include "../yoga-usb/A14HidI2c.h"
 #include "../yoga-usb/A14Rpmh.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOCatalogue.h>
 #include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOFilterInterruptEventSource.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
@@ -17,6 +19,8 @@
 #include <kern/thread.h>
 #include <libkern/OSKextLib.h>
 #include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -81,6 +85,7 @@ public:
 };
 OSDefineMetaClassAndStructors(A14UsbNub, IOService)
 
+extern "C" { uint32_t a14_ports_dock; }                  // a USB device was seen on the second USB-C port, for A14Audio.cpp
 extern "C" { volatile uint32_t a14_usb_looks; }          // how often the timer below ran, for the log of A14CpuPower.cpp
 
 // AppleUSBXHCI::hardwareException: stops the controller, after which macOS's driver resets it and looks at every port again.
@@ -89,7 +94,8 @@ void a14UsbException(AppleUSBXHCI *controller, uint32_t reason);
 class A14Xhci final : public AppleUSBXHCI {
     OSDeclareDefaultStructors(A14Xhci)
     IOTimerEventSource *timer;
-    uint64_t active, window;            // the last transfer, and how long after it to look often
+    IOFilterInterruptEventSource *stream;
+    uint64_t active, window;            // the last transfer, and how long after it every look comes soon
     static volatile uint32_t *at(void *base, uint32_t offset) {
         return reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset);
     }
@@ -109,7 +115,12 @@ class A14Xhci final : public AppleUSBXHCI {
         const volatile uint32_t *op = self->registers + (self->registers[0] & 0xff) / 4;
         if ((op[0] & 1) && !(op[1] & 1)) {
             const uint64_t before = place2(self);
-            self->isochronousInterrupt(nullptr, 0);
+            const uint64_t at = self->place(2);
+            streamFilter(self, self->stream);
+            const uint32_t read = uint32_t(self->place(2) - at) / 16 % 1024;      // the ring holds 1024
+            self->streamEvents += read;
+            if (read > self->streamMost) self->streamMost = read;
+            streamed(self, self->stream, 0);
             for (unsigned i = 0; i < 16; ++i) {
                 const uint64_t from = self->place(1);
                 self->ioInterrupt(nullptr, 0);
@@ -117,14 +128,27 @@ class A14Xhci final : public AppleUSBXHCI {
             }
             if (place2(self) != before) __atomic_store_n(&self->active, mach_absolute_time(), __ATOMIC_RELAXED);
         }
-        const bool often = mach_absolute_time() - __atomic_load_n(&self->active, __ATOMIC_RELAXED) < self->window;
-        source->setTimeoutUS(often ? 100 : self->used ? 4000 : 20000);
+        uint64_t since = 0;
+        const uint64_t last = __atomic_load_n(&self->active, __ATOMIC_ACQUIRE);
+        absolutetime_to_nanoseconds(mach_absolute_time() - last, &since);
+        source->setTimeoutUS(a14::lookAgainUs(since / 1000, self->used));
+        // A transfer that began just now set its own time, which the line above replaced.
+        if (__atomic_load_n(&self->active, __ATOMIC_ACQUIRE) != last) source->setTimeoutUS(a14::kSoonUs);
+    }
+    // The ring of the isochronous transfers (cameras, sound) is only read in the filter, which marks what is done; the action then hands that to
+    // whoever waits. When the filter ran for a millisecond it calls the action through its source, which here has no interrupt of its own.
+    static bool streamFilter(OSObject *object, IOFilterInterruptEventSource *source) {
+        return static_cast<A14Xhci *>(object)->isochronousFilterInterrupt(source);
+    }
+    static void streamed(OSObject *object, IOInterruptEventSource *source, int count) {
+        static_cast<A14Xhci *>(object)->isochronousInterrupt(source, count);
     }
     static uint64_t place2(const A14Xhci *self) { return self->place(1) ^ self->place(2) << 1; }
 public:
     volatile uint32_t *registers;
     bool lowFirst;          // the emulator's controller takes the halves of a 64-bit register the other way round
     bool used;              // something is plugged in
+    uint32_t streamEvents, streamMost;      // read from the ring of the isochronous transfers, in all and at most in one look, for the log
     bool restart;           // asks the timer for a new start of the controller
     // What macOS's driver writes to the log: bit 0 (its default) faults, 1 errors, 2 the result of each command, 3 the steps of adding a device.
     // On for good: these are lines per device and per failure, not per transfer, and the first transfer that fails is what has to be read.
@@ -137,30 +161,39 @@ public:
     }
     bool start(IOService *provider) override {
         if (!AppleUSBXHCI::start(provider)) return false;
-        nanoseconds_to_absolutetime(20000000, &window);
+        nanoseconds_to_absolutetime(a14::kAtFirstUs * 1000ull, &window);
         IOWorkLoop *loop = getWorkLoop();
+        stream = IOFilterInterruptEventSource::filterInterruptEventSource(this, streamed, streamFilter, nullptr);
         timer = IOTimerEventSource::timerEventSource(this, look);
-        if (!loop || !timer || loop->addEventSource(timer) != kIOReturnSuccess) {
-            OSSafeReleaseNULL(timer);
+        if (!loop || !stream || !timer || loop->addEventSource(stream) != kIOReturnSuccess || loop->addEventSource(timer) != kIOReturnSuccess) {
+            dropSources();
             AppleUSBXHCI::stop(provider);
             return false;
         }
+        stream->enable();
         timer->setTimeoutUS(4000);
         return true;
     }
-    void stop(IOService *provider) override {
-        if (timer) {
-            timer->cancelTimeout();
-            if (IOWorkLoop *loop = timer->getWorkLoop()) loop->removeEventSource(timer);
-            OSSafeReleaseNULL(timer);
+    void dropSources() {
+        if (timer) timer->cancelTimeout();
+        IOEventSource *const sources[] = {timer, stream};
+        for (IOEventSource *source : sources) {
+            if (!source) continue;
+            if (IOWorkLoop *loop = source->getWorkLoop()) loop->removeEventSource(source);
+            source->release();
         }
+        timer = nullptr;
+        stream = nullptr;
+    }
+    void stop(IOService *provider) override {
+        dropSources();
         AppleUSBXHCI::stop(provider);
     }
     IOReturn ringDoorbell(uint32_t slot, uint32_t target) override {
         const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, target);
         const uint64_t now = mach_absolute_time();
         const bool idle = now - __atomic_exchange_n(&active, now, __ATOMIC_RELAXED) >= window;
-        if (idle && timer) timer->setTimeoutUS(100);
+        if (idle && timer) timer->setTimeoutUS(a14::kSoonUs);
         return result;
     }
     // In a system sleep the controller goes to its state 2: it runs on without interrupts, and its ports are suspended (U3) with their devices, which
@@ -231,10 +264,85 @@ struct Hardware {
     void delay(unsigned us) const { IODelay(us); }
 };
 
+// The 5 Gbit/s part of the second USB-C port (A14UsbFast.h). Off until "sysctl kern.a14_usb3=1", which counts from the next start on and is kept in
+// a byte of the header of a14-adsp.bin: 1 on, 2 a start with it that has not run for a minute yet. The start after such a one has it off again.
+constexpr uint32_t kFastAt = 40, kFastFresh = 0x100;
+struct Fast {
+    struct Engine {
+        Window window;
+        uint32_t read(uint32_t reg) const { return window.read(reg); }
+        void write(uint32_t reg, uint32_t value) const { window.write(reg, value); }
+        void delay(unsigned us) const { IODelay(us); }
+        void sleep(unsigned ms) const { IOSleep(ms); }
+    };
+    using Bus = a14::GeniI2c<Engine>;
+    using Part = a14::UsbFast<Hardware, Bus>;
+    Hardware hardware;
+    Engine engine;
+    Bus bus{engine};
+    Part part{hardware, bus};
+    bool runs = false;
+
+    // The supplies, the pins and the bus to the chip.
+    A14_RARE bool open() {
+        A14Rpmh<Window> rails("A14 ports");
+        if (!rails.open()) return false;
+        // The PHY's and the reference clock's supplies, the latter as x1e80100_tcsr_tx0_rpt4_rx4_regulators. HDMI has the first two as well.
+        rails.rail("ldod2", 912);
+        rails.rail("ldoj2", 1256);
+        rails.rail("ldod1", 880);
+        rails.rail("ldoj3", 880);
+        rails.buffer("clka4");
+        bool good = hardware.add(a14::kGcc, 0xb0000) && hardware.add(a14::kTcsr + 0x15000, 0x1000) && hardware.add(Part::kPhy, 0x3000);
+        constexpr uint32_t pins[] = {Part::kData, Part::kClock, Part::kUpsideDown, Part::kReset, Part::k3300, Part::k1150, Part::k1800};
+        for (const uint32_t pin : pins)
+            good = good && hardware.add(a14::kTlmm + 0x1000 * pin, 0x1000);
+        IOLog("A14 ports: USB-C 2 pins");
+        for (unsigned i = 3; i < hardware.count; ++i) IOLog(" %x/%x", hardware.windows[i].read(0), hardware.windows[i].read(4));
+        IOLog("\n");
+        return good && part.bus() && engine.window.open(0x00b9c000, 0x4000) && bus.init();
+    }
+    A14_RARE bool start() {
+        const bool on = open();
+        const a14::FastStep step = on ? part.start() : a14::kFastNoBus;
+        runs = step == a14::kFastReady;
+        IOLog("A14 ports: USB 3 on USB-C 2: step=%d engine=%x/%x chip=%x upside down=%u failures=%u/%u\n", step, bus.firmware, bus.disabled, part.state,
+              unsigned(part.turned), bus.failures, bus.timeouts);
+        if (on && !runs) part.hide();
+        return runs;
+    }
+    A14_RARE void turn(const a14::UsbCore &core, const Hardware &all) {
+        const a14::FastStep step = part.turn();
+        runs = step == a14::kFastReady;
+        if (part.turns <= 20 || !runs) IOLog("A14 ports: USB 3 turned, upside down=%u step=%d chip=%x\n", unsigned(part.turned), step, part.state);
+        if (runs) return;
+        part.hide();
+        a14::UsbPower<const Hardware>(all, core).slow();
+    }
+};
+Fast *fast;
+Fast *screenPart;                       // the same chip for a screen, of A14Hdmi.cpp's thread
+volatile uint32_t fastAsked;            // by the sysctl, with kFastFresh, until it is on the drive
+uint32_t fastNow;                       // what the next start does
+
+int chooseFast(struct sysctl_oid *oid, void *, int, struct sysctl_req *request)
+{
+    int value = int(fastNow);
+    const int error = sysctl_handle_int(oid, &value, 0, request);
+    if (error || !request->newptr) return error;
+    if (value < 0 || value > 1) return EINVAL;
+    fastNow = uint32_t(value);
+    __atomic_store_n(&fastAsked, uint32_t(value) | kFastFresh, __ATOMIC_RELEASE);
+    return 0;
+}
+struct sysctl_oid fastChoice = SYSCTL_STRUCT_INIT(_kern, OID_AUTO, a14_usb3, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0,
+                                                  chooseFast, "I", "");
+
 struct Host {
     A14Xhci *driver;
     const char *name;
     uint32_t now, told, same, reports, asleep;
+    uint32_t streams, streamLines, streamRound;     // the events of isochronous transfers as last written to the log
     uint32_t ports[8], changes;         // PORTSC as last written to the log
     a14::Stuck stuck;
     const a14::UsbCore *core;
@@ -448,11 +556,19 @@ A14_RARE void look(Host &host, bool force)
     power(host.driver, 3, nullptr);
     visit(host.driver, 0, seen, false);
     host.driver->used = seen.devices != 0;
+    if (host.driver->used && &host == &hosts[1]) __atomic_store_n(&a14_ports_dock, 1, __ATOMIC_RELAXED);
     if (seen.asleep && host.asleep < 20) {
         const volatile uint32_t *op = host.driver->registers + (host.driver->registers[0] & 0xff) / 4;
         IOLog("A14 ports: %s has %u suspended port(s) below a device that is on, asked for them (%u):", host.name, seen.asleep, ++host.asleep);
         for (uint32_t i = 0; i < host.driver->registers[1] >> 24 && i < 8; ++i) IOLog(" %x", op[0x100 + 4 * i]);
         IOLog("\n");
+    }
+    // Cameras and sound: a line as they begin and then every ten seconds. When the numbers stop while a camera is on, nothing arrives any more.
+    if (++host.streamRound >= 50 && host.streams != host.driver->streamEvents && host.streamLines < 60) {
+        host.streams = host.driver->streamEvents;
+        host.streamRound = 0;
+        ++host.streamLines;
+        IOLog("A14 ports: %s stream events=%u, at most %u in one look\n", host.name, host.streams, host.driver->streamMost);
     }
     // Said once it has been the same for two seconds, and not forever if a device keeps coming and going.
     const uint32_t now = seen.sum + seen.others;
@@ -485,7 +601,7 @@ A14_RARE bool prepare(const a14::UsbCore &core, Hardware &hardware, Window &smmu
     }
     IOLog("\n");
     a14::UsbStep links[2] = {};
-    const a14::UsbStep step = usb.start(links);
+    const a14::UsbStep step = usb.start(links, [&core] { return fast && &core == &a14::kUsbCores[1] && fast->start(); });
     IOLog("A14 ports: %s start=%d fast=%d %d", core.name, step, links[0], links[1]);
     if (step == a14::kUsbReady || step >= a14::kUsbNoCore)
         IOLog(" id=%x version=%x cap=%x params=%x control=%x general=%x", usb.dwc(0xc120), usb.dwc(0xc1a0), usb.dwc(0), usb.dwc(4), usb.dwc(0xc110), usb.dwc(0xf8808));
@@ -582,6 +698,15 @@ void work(void *mode, wait_result_t)
     }
     if (go && registerClasses()) {
         matchInput();
+        if (!emulator) {
+            const int kept = a14_drive_mark(kFastAt, -1);
+            if (kept == 1 && a14_drive_mark(kFastAt, 2) == 2) fast = IONew(Fast, 1);
+            if (fast) new (fast) Fast;
+            else if (kept > 0) (void)a14_drive_mark(kFastAt, 0);
+            fastNow = fast != nullptr;
+            IOLog("A14 ports: USB 3 on USB-C 2 wanted=%u (%d)\n", fastNow, kept);
+        }
+        sysctl_register_oid(&fastChoice);
         if (emulator) startEmulator();
         else startPorts();
         for (unsigned round = 0;; ++round) {
@@ -592,6 +717,10 @@ void work(void *mode, wait_result_t)
             }
             // Alive for ten seconds with the ports on.
             if (round == 50 && !emulator) (void)a14_drive_mark(kMarkAt, 0);
+            if (fast && fast->runs && hosts[1].driver && fast->part.moved()) fast->turn(*hosts[1].core, *hosts[1].hardware);
+            if (round == 300 && fast && fastNow) (void)a14_drive_mark(kFastAt, 1);
+            if (const uint32_t asked = __atomic_exchange_n(&fastAsked, 0u, __ATOMIC_ACQUIRE); asked && !emulator)
+                IOLog("A14 ports: USB 3 from the next start on=%u kept=%d\n", asked & 1, a14_drive_mark(kFastAt, int(asked & 1)));
             IOSleep(200);
         }
     }
@@ -599,6 +728,39 @@ void work(void *mode, wait_result_t)
 }
 
 }  // namespace
+
+// For A14Hdmi.cpp: the second USB-C port's lines go to a screen (A14PortTalk.h, `screen`), or with 0 back. Not together with kern.a14_usb3, which has
+// the PHY for itself.
+extern "C" A14_RARE bool a14_ports_screen(uint32_t how, bool again)
+{
+    static bool ready;
+    if (!how) {
+        if (ready) screenPart->part.rest();
+        return true;
+    }
+    if (fast) {
+        IOLog("A14 ports: no screen on USB-C 2, USB 3 is on there (kern.a14_usb3)\n");
+        return false;
+    }
+    if (!screenPart) {
+        screenPart = IONew(Fast, 1);
+        if (!screenPart) return false;
+        new (screenPart) Fast;
+        ready = screenPart->open();
+    }
+    Fast &f = *screenPart;
+    const bool turned = how & 0x80;
+    const a14::FastStep step = ready ? f.part.screen(turned, how & 0x3f, again) : a14::kFastNoBus;
+    IOLog("A14 ports: a screen on USB-C 2: step=%d pins=%u upside down=%u/%u engine=%x/%x chip=%x failures=%u/%u\n", step, how & 0x3f, unsigned(turned),
+          unsigned(ready && f.part.upsideDown()), f.bus.firmware, f.bus.disabled, f.part.state, f.bus.failures, f.bus.timeouts);
+    uint8_t bytes[16] = {};
+    if (ready && f.part.look(bytes, sizeof bytes)) {
+        char text[3 * sizeof bytes + 1] = {};
+        for (unsigned i = 0; i < sizeof bytes; ++i) snprintf(text + 3 * i, 4, " %02x", bytes[i]);
+        IOLog("A14 ports: the chip at USB-C 2, reset=%u:%s\n", unsigned(again), text);
+    }
+    return step == a14::kFastReady;
+}
 
 // For A14Sleep.cpp, on the last core with interrupts off: whether a suspended device asks for the wake. Its port then stays in "resume" (15) until
 // macOS's driver finishes that. A device behind a hub asks through the hub.

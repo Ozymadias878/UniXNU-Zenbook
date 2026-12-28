@@ -75,6 +75,11 @@ bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired, uint32_
 }
 
 #include "YogaPresenter.h"
+#include "A14SurfaceLock.h"
+
+static A14SurfaceLocks surfaceLocks;
+static void surfaceLock(OSObject *client, uint32_t surface, uint32_t options) { surfaceLocks.lock(client, surface, options); }
+
 #include "YogaSwapTest.h"
 
 extern "C" {
@@ -200,6 +205,7 @@ void native_legacy_display_late_probe(void) {
     const bool running_display = linked && display->start(nub);
     if (running_display) {
         started = display;
+        a14_surface_lock = surfaceLock;
         // Publish the fully attached DT provider for catalogue matching.
         nub->registerService();
     }
@@ -378,8 +384,9 @@ void yoga_display_report(void) {
               uint64_t(pictures - lastPictures) * 1000000 / (now - lastUs), shown - lastShown,
               shown != lastShown ? (waitUs - lastWaitUs) / (shown - lastShown) : 0, sample(presenter.gpuMostUs),
               sample(presenter.unfinished));
-    IOLog("A14 beam: on=%u pictures=%u waited_ms=%u missed=%u early=%u late=%u copies take %u to %u us\n", unsigned(beam.on), sample(beam.waits),
-          sample(beam.waitedUs) / 1000, sample(beam.missed), sample(beam.early), sample(beam.late), sample(beam.leastUs), sample(beam.mostUs));
+    surfaceLocks.report();
+    IOLog("A14 beam: on=%u pictures=%u waited_ms=%u missed=%u early=%u late=%u copies take %u to %u us, a sleep up to %u us late\n", unsigned(beam.on), sample(beam.waits),
+          sample(beam.waitedUs) / 1000, sample(beam.missed), sample(beam.early), sample(beam.late), sample(beam.leastUs), sample(beam.mostUs), sample(beam.oversleptUs));
     IOLog("A14 beam: pictures came in the quarters of a refresh %u %u %u %u, twice in one=%u\n", sample(beam.came[0]), sample(beam.came[1]),
           sample(beam.came[2]), sample(beam.came[3]), sample(beam.again));
     lastUs = now;

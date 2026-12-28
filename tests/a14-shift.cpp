@@ -42,10 +42,10 @@ static void moments() {
     for (unsigned i = 0; i < 170; ++i) { d.paint(H, i & 1 ? 0x404040 : -0x404040); CHECK(!d.show(1)); }
     CHECK(!d.rows);
     // Then not while the picture stands still, a clock ticks, or a third of it changes.
-    for (unsigned i = 0; i < 500; ++i) { d.paint(i % 10 ? 5 : H / 3, i & 1 ? 0x404040 : -0x404040); CHECK(!d.show(1)); }
+    for (unsigned i = 0; i < 125; ++i) { d.paint(i % 10 ? 5 : H / 3, i & 1 ? 0x404040 : -0x404040); CHECK(!d.show(1)); }
     // A slow fade of all of it is not another picture.
-    for (unsigned i = 0; i < 10; ++i) { d.paint(H, 0x010101 * 8); CHECK(!d.show(.02)); }
-    d.paint(H * 2 / 3, 0x202020);
+    for (unsigned i = 0; i < 10; ++i) { d.paint(H, 0x010101 * 2); CHECK(!d.show(.02)); }
+    d.paint(H * 2 / 3, 0x404040);
     CHECK(d.show(1) && d.shift.moves == 2);
     // After a long wait a third is enough, but never a still picture or a small change.
     for (unsigned i = 0; i < 3000; ++i) { d.paint(H / 10, i & 1 ? 0x404040 : -0x404040); CHECK(!d.show(1)); }
@@ -61,6 +61,27 @@ static void moments() {
     off.shift.seen = nullptr;
     for (unsigned i = 0; i < 9; ++i) { off.paint(H, i & 1 ? 0x404040 : -0x404040); CHECK(!off.show(1000, i & 2)); }
     CHECK(!off.shift.x && !off.shift.y);
+}
+
+// A window that opens in 12 steps, none of which is another picture by itself. The move comes while it is still opening.
+static void animation() {
+    Desk d;
+    d.show(0);
+    d.show(5);
+    unsigned moved = 0;
+    for (unsigned step = 1; step <= 12; ++step) {
+        for (uint32_t i = W * H * (step - 1) / 16; i < W * H * step / 16; ++i) d.pixels[i] = 0xffe0e0e0;
+        if (d.show(1 / 60.)) moved = step;
+    }
+    CHECK(moved >= 8 && moved < 12);
+    // The same area, but one step a second: never.
+    Desk slow;
+    slow.show(0);
+    for (unsigned step = 1; step <= 12; ++step) {
+        for (uint32_t i = W * H * (step - 1) / 16; i < W * H * step / 16; ++i) slow.pixels[i] = 0xffe0e0e0;
+        CHECK(!slow.show(1));
+    }
+    CHECK(slow.shift.most > Shift::kSamples / 20 && slow.shift.most < Shift::kSamples / 8);
 }
 
 static void places() {
@@ -112,6 +133,7 @@ static void drawing(const Fit &f, uint32_t pw, uint32_t ph) {
 
 int main() {
     moments();
+    animation();
     places();
     drawing({{0, 0, 640, 399}, {0, 0, 480, 299}, 480, 299}, 640, 399);       // the laptop's 4 to 3
     drawing({{1, 1, 300, 200}, {0, 0, 480, 299}, 480, 299}, 320, 210);

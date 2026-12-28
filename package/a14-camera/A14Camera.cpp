@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// The laptop's colour camera, an OmniVision OV02C10 on the chip's own camera inputs (not USB). Stages 1 and 2 of 4: once after each start
+// The laptop's colour camera, an OmniVision OV02C10 on the chip's own camera inputs (not USB). Stages 1 to 3 of 4: once after each start
 // this gives the sensor power for a few seconds, with the white light next to the lens on, asks it over the control bus who it is, starts the
-// clocks and the power domain of the picture path and asks its parts what they are, lets the sensor send a few raw pictures into a buffer,
-// counts what arrived, wipes the buffer, and switches everything off again. Nothing reads the pictures and nothing keeps them.
+// clocks and the power domain of the picture path and asks its parts what they are, lets the sensor send raw pictures into three buffers
+// in turn for three seconds, sets exposure and white balance from them, turns some into colour to see how long that takes, wipes all of
+// it, and switches everything off again. Nothing shows the pictures and nothing keeps them.
 // The wiring is that of Linux x1-asus-zenbook-a14.dtsi in github.com/sppidy/linux (a14/jg-qcom-7.1-rc-6): control bus CCI 1, bus 1, address
 // 0x36; clock CAM_CC_MCLK4 on GPIO 100; reset GPIO 237, active low; supplies L3M (1.8 V) and L7B (2.8 V); light GPIO 110, active high.
 // A14CamPower.h is the only place that gives the sensor power, and it keeps the light on for as long as the sensor has any.
@@ -21,10 +22,13 @@
 #include "../yoga-usb/A14Smmu.h"
 #include "A14CamCapture.h"
 #include "A14CamClock.h"
+#include "A14CamColour.h"
 #include "A14CamCsid.h"
+#include "A14CamExposure.h"
 #include "A14CamPhy.h"
 #include "A14CamPower.h"
 #include "A14CamSensor.h"
+#include "A14CamShare.h"
 #include "A14CamWriter.h"
 #include "A14Cci.h"
 
@@ -33,9 +37,16 @@ bool yoga_safe_mmio_rd32(const volatile uint32_t *, uint32_t *, uint64_t *);
 bool yoga_safe_mmio_wr32(volatile uint32_t *, uint32_t, uint64_t *);
 int a14_drive_mark(uint32_t at, int value);     // YogaUsbTransport.cpp
 void a14_camera_probe(void);
+bool a14_camera_publish(void);          // A14CameraService.cpp
+bool a14_camera_run(uint8_t *out);
+void a14_camera_asleep(void);
+bool a14_mxc_want(bool on);
+uint32_t a14_camera_shown(void);
 // Low memory in one piece that the kernel keeps back for the camera at its start (patches/xnu); 0 where there is none.
 extern uint64_t a14_camera_block_base, a14_camera_block_size;
 vm_map_address_t phystokv(uint64_t pa);
+uint64_t mach_absolute_time(void);
+void absolutetime_to_nanoseconds(uint64_t, uint64_t *);
 }
 
 // The kernel's __TEXT is nearly full, and this runs once.
@@ -49,22 +60,23 @@ constexpr unsigned kBus = 1, kAddress = 0x36;
 constexpr unsigned kLight = 110, kClockPin = 100, kReset = 237, kSda = 235, kScl = 236;
 constexpr uint16_t kIdRegister = 0x300a, kId = 0x5602;
 constexpr uint32_t kMarkAt = 29;        // in the header of a14-adsp.bin (A14Adsp.h)
-constexpr int kTry = 2;                 // the mark is kTry << 2 | starts that did not come back
+constexpr int kTry = 3;                 // the mark is kTry << 2 | starts that did not come back
 constexpr unsigned kStartAfterMs = 60000, kLightMs = 3000;
 constexpr uint32_t kSmmu = 0x15000000;
 constexpr uint16_t kStreams[] = {0x800, 0x820, 0x840, 0x860};      // the camera's names at the SMMU (Linux hamoa.dtsi, camss)
 // One picture: 10 bits a point, four points in five bytes, lines of a multiple of 16 bytes (Linux camss).
 constexpr uint32_t kStride = 2416, kLines = 1092, kPictureBytes = kStride * kLines;
-// The writer's address is watched over three pictures' room (A14CamCapture.h). One more picture could be written before a stray address is
-// seen, so the buffer has five.
-constexpr uint32_t kWatched = 3 * kPictureBytes, kBufferBytes = 5 * kPictureBytes;
-constexpr unsigned kPictures = 4, kMostMs = 1000;
+// Three pictures in turn, and three pictures' room behind them that has to stay untouched. A stray address is seen within a picture's time.
+constexpr unsigned kTurns = 3;
+constexpr uint32_t kBufferBytes = 6 * kPictureBytes;
+constexpr unsigned kRunMs = 3000;
 constexpr uint8_t kFill = 0x5a;
 
 struct Window {
     volatile uint32_t *base = nullptr;
     bool plain = false;     // the emulator's: memory, where nothing ever changes by itself
     A14_RARE bool open(uint64_t address, uint32_t bytes) {
+        if (base) return true;      // opened by an earlier run
         if (plain) {
             base = static_cast<volatile uint32_t *>(IOMallocZeroData(bytes));
             return base != nullptr;
@@ -148,17 +160,22 @@ struct Buffer {
 };
 
 struct Camera {
-    Window gcc, tlmm, cc, cci;
+    Window gcc, tlmm, cc, cci, phy, csid, wrapper, ife, smmu;
+    // For an app (A14CameraService.cpp): where the colour pictures go, two places written in turn; the newest one's number and place;
+    // the wish to stop; and whether a run has the hardware.
+    uint8_t *out;
+    uint32_t shown, stop, busy;
     const A14Rpmh<Window> *rails;       // null: the supplies cannot be switched, so the sensor stays off
     unsigned mode;
 };
 Camera cam;
+constinit A14Rpmh<Window> rails{"A14 camera"};      // its windows are opened once
 
 A14_RARE void next(const char *what)
 {
     // The log gets time to reach the USB drive, so that a step that hangs the machine is its last line.
     IOLog("A14 camera: next: %s\n", what);
-    IOSleep(300);
+    if (!cam.out) IOSleep(300);     // an app's run goes the way that the self-test went at this start
 }
 
 // TLMM: bits 1:0 pull (1 down, 3 up), 5:2 function, 8:6 strength (2 mA steps), 9 output. An egpio pin (bit 11) obeys this processor only
@@ -208,12 +225,12 @@ A14_RARE void logState(const char *when)
           cam.cc.read(Clock::AxiSource + 4), cam.cc.read(Clock::Cci1Source + 4), cam.cc.read(Clock::Mclk4Source + 4));
 }
 
-// Stage 2b: a few raw pictures from the sensor into a buffer, and what arrived, in counts. The caller has the picture path on and takes it
-// off again; the sensor has power, so the light is on.
-A14_RARE void takePictures(Bus &bus, const Power &power, Window &phyIo, Window &csidIo, Window &wrapper, Window &ife, Buffer &buffer)
+// Stages 2b and 3: raw pictures from the sensor into buffers for a few seconds; exposure, white balance and colour from them; and what
+// happened, in counts. The caller has the picture path on and takes it off again; the sensor has power, so the light is on.
+A14_RARE void takePictures(Bus &bus, const Power &power, Buffer &buffer)
 {
+    Window &phyIo = cam.phy, &csidIo = cam.csid, &wrapper = cam.wrapper, &ife = cam.ife, &smmu = cam.smmu;
     // The writer reaches memory through the SMMU, which lets its streams through to the same addresses (A14Smmu.h).
-    Window smmu;
     bool through = smmu.open(kSmmu, 0x100000);
     int answers[4] = {-1, -1, -1, -1};
     for (unsigned i = 0; through && i < 4; ++i) {
@@ -228,26 +245,99 @@ A14_RARE void takePictures(Bus &bus, const Power &power, Window &phyIo, Window &
     a14::CamPhy<Window> phy{phyIo};
     a14::CamCsid<Window, Window> csid{csidIo, wrapper};
     a14::CamWriter<Window> writer{ife};
-    next("pictures from the sensor into memory");
-    const a14::CamShot shot = a14::camCapture(sensor, phy, csid, writer, ife, buffer.at, kWatched, kStride, kLines, Clock::kTimerHz, kPictures, kMostMs);
-    IOLog("A14 camera: pictures=%u in %u ms, addresses taken=%u, sensor error=%d settings=%u stopped=%u, decoder reset=%u packets=%u crc errors=%u\n",
-          shot.pictures, shot.ms, shot.updates, shot.sensorError, shot.settings, unsigned(shot.sensorStopped), unsigned(shot.decoderReset), shot.packets,
-          shot.crcErrors);
-    IOLog("A14 camera: events top=%08x lanes=%08x stream=%08x, writer took %x..%x strayed=%u faults=%x/%x/%x, bus events=%08x\n", shot.top, shot.rx,
-          shot.rdi, shot.firstAddress, shot.lastAddress, unsigned(shot.strayed), shot.faults[0], shot.faults[1], shot.faults[2], bus.lastStatus);
+    // Room for one picture's points and for one picture in colour; not reached by the hardware.
+    uint8_t *work = static_cast<uint8_t *>(IOMallocData(a14::CamColour::kRawBytes + a14::CamColour::kOutBytes));
+    if (!work) return;
+    a14::CamColour colour;
+    using Sensor = a14::CamSensor<Bus, Power>;
+    a14::CamExposure exposure{Sensor::kLeastLines, Sensor::kMostLines, Sensor::kLeastGain, Sensor::kMostGain, 0x46c, Sensor::kLeastGain};
+    const uint32_t turns[kTurns] = {buffer.at, buffer.at + kPictureBytes, buffer.at + 2 * kPictureBytes};
+    unsigned settledAt = 0, coloured = 0, busErrors = 0;
+    uint64_t colourNs = 0, mostNs = 0, longestNs = 0;      // the longest stay in the lines below without colour: it has to be short
+    a14::CamLevels levels;
+    next("pictures from the sensor into memory, with exposure and colour");
+    unsigned place = 0;
+    // An app's pictures go into its own two places, so the room for a picture in colour is free then: it keeps the brightness of the
+    // picture before, for the grain.
+    static_assert(a14::CamColour::kPastBytes <= a14::CamColour::kOutBytes);
+    // Off: with it the live view has trails (a14-usb-74). The limit let something that moves trail by up to half of its own
+    // brightness in a dim room. convert() keeps the step; it comes back only with a limit that follows the grain's real size.
+    int16_t *const past = nullptr;
+    // For an app: every picture in colour into the place that the app does not read now, until the app has enough. A picture takes 17 ms
+    // (a14-usb-50), and the raw one stays untouched for two pictures' time.
+    const a14::CamRun run = cam.out ? a14::camStream(sensor, phy, csid, writer, ife, turns, kTurns, kStride, kLines, Clock::kTimerHz, ~0u,
+        [&](unsigned index, unsigned number) {
+            uint8_t *raw = buffer.bytes + index * kPictureBytes;
+            for (uint32_t i = 0; i < kPictureBytes; i += 64) __asm__ volatile("dc civac, %0" :: "r"(raw + i) : "memory");
+            __asm__ volatile("dsb sy" ::: "memory");
+            levels = a14::CamColour::levels(raw);
+            colour.balance(levels);
+            if (number == 1 || (number % 4 == 0 && exposure.step(levels.meter))) busErrors += sensor.expose(exposure.lines, exposure.gain) != 0;
+            // A dark room: the sensor is at its longest time and highest gain, and the rest is made up here.
+            colour.darken(levels);
+            colour.brighten(levels.meter, a14::CamExposure::kAim, exposure.lines == Sensor::kMostLines && exposure.gain == Sensor::kMostGain);
+            // Timed here too: the test at the start has the processor to itself, an app's run does not (a14-usb-71).
+            uint64_t ns = 0;
+            const uint64_t from = mach_absolute_time();
+            colour.grain = colour.convert(raw, reinterpret_cast<uint16_t *>(work), cam.out + place * kA14CameraPlaceBytes, past);
+            absolutetime_to_nanoseconds(mach_absolute_time() - from, &ns);
+            colourNs += ns;
+            if (ns > mostNs) mostNs = ns;
+            __atomic_store_n(&cam.shown, number << 1 | place, __ATOMIC_RELEASE);
+            place ^= 1;
+            ++coloured;
+            return true;
+        }, &cam.stop) : a14::camStream(sensor, phy, csid, writer, ife, turns, kTurns, kStride, kLines, Clock::kTimerHz, kRunMs,
+        [&](unsigned index, unsigned number) {
+            uint64_t ns = 0;
+            const uint64_t entered = mach_absolute_time();
+            uint8_t *raw = buffer.bytes + index * kPictureBytes;
+            for (uint32_t i = 0; i < kPictureBytes; i += 64) __asm__ volatile("dc civac, %0" :: "r"(raw + i) : "memory");
+            __asm__ volatile("dsb sy" ::: "memory");
+            levels = a14::CamColour::levels(raw);
+            colour.balance(levels);
+            // The tables leave the sensor at eight times gain; the first picture sets it to where the control starts.
+            if (number == 1) busErrors += sensor.expose(exposure.lines, exposure.gain) != 0;
+            else if (number % 4 == 0) {
+                if (exposure.step(levels.meter)) busErrors += sensor.expose(exposure.lines, exposure.gain) != 0;
+                else if (exposure.settled && !settledAt) settledAt = number;
+            }
+            absolutetime_to_nanoseconds(mach_absolute_time() - entered, &ns);
+            if (ns > longestNs) longestNs = ns;
+            if (number % 16 == 10) {
+                const uint64_t from = mach_absolute_time();
+                colour.grain = colour.convert(raw, reinterpret_cast<uint16_t *>(work), work + a14::CamColour::kRawBytes);
+                absolutetime_to_nanoseconds(mach_absolute_time() - from, &ns);
+                colourNs += ns;
+                if (ns > mostNs) mostNs = ns;
+                ++coloured;
+            }
+            return true;
+        });
+    memset(work, 0, a14::CamColour::kRawBytes + a14::CamColour::kOutBytes);
+    IOFreeData(work, a14::CamColour::kRawBytes + a14::CamColour::kOutBytes);
+    IOLog("A14 camera: ran %u ms: pictures=%u late=%u strayed=%u, sensor error=%d stopped=%u, decoder reset=%u packets=%u crc errors=%u stream=%08x\n",
+          run.ms, run.pictures, run.late, unsigned(run.strayed), run.sensorError, unsigned(run.sensorStopped), unsigned(run.decoderReset), run.packets,
+          run.crcErrors, run.rdi);
+    // A light meter's numbers, nothing of the picture: the sensor's settings, and how far red and blue are from green.
+    IOLog("A14 camera: exposure: lines=%u gain=%u/16 steps=%u settled=%u at picture %u, level=%u of 959, top=%u of 1000, bus errors=%u\n",
+          exposure.lines, exposure.gain, exposure.steps, unsigned(exposure.settled), settledAt, levels.meter, levels.clipped, busErrors);
+    IOLog("A14 camera: colour: %u pictures, %u us each, slowest %u us, balance red=%u green=%u blue=%u lift=%u of 256 shade=%u floor=%u grain=%u, levels and exposure took at most %u us\n",
+          coloured, coloured ? unsigned(colourNs / coloured / 1000) : 0, unsigned(mostNs / 1000), colour.redGain, colour.greenGain, colour.blueGain, colour.lift, colour.shade, levels.floor, colour.grain,
+          unsigned(longestNs / 1000));
     // Counts only.
     buffer.settle();
-    const a14::CamCount picture = a14::camCount(buffer.bytes, kStride, kLines, kFill);
-    const a14::CamCount behind = a14::camCount(buffer.bytes + kPictureBytes, kStride, 4 * kLines, kFill);
-    IOLog("A14 camera: arrived: bytes=%u of %u lines=%u of %u values=%u, behind the picture bytes=%u\n", picture.changed, kPictureBytes, picture.lines,
-          kLines, picture.kinds, behind.changed);
+    const a14::CamCount behind = a14::camCount(buffer.bytes + kTurns * kPictureBytes, kStride, 3 * kLines, kFill);
+    unsigned whole = 0;
+    for (unsigned i = 0; i < kTurns; ++i) whole += a14::camCount(buffer.bytes + i * kPictureBytes, kStride, kLines, kFill).lines == kLines;
+    IOLog("A14 camera: arrived: whole buffers=%u of %u, behind them bytes=%u\n", whole, kTurns, behind.changed);
 }
 
 // Stage 2: the picture path's hardware comes up and says what it is, and takes a few pictures. Runs while the sensor has power, so with
 // the light on. Answers whether every part answered.
 A14_RARE bool picturePath(const Clock &clock, Bus &bus, const Power &power)
 {
-    Window phyIo, csid, wrapper, ife;
+    Window &phyIo = cam.phy, &csid = cam.csid, &wrapper = cam.wrapper, &ife = cam.ife;
     Buffer buffer;
     if (!phyIo.open(kPhy, 0x2000) || !csid.open(kCsid, 0x1000) || !wrapper.open(kCsidWrapper, 0x1000) || !ife.open(kIfe, 0x4000)) return false;
     // The receiver's own supplies (Linux: vdda-0p9 and vdda-1p2 of csiphy4), which feed nothing else.
@@ -274,7 +364,7 @@ A14_RARE bool picturePath(const Clock &clock, Bus &bus, const Power &power)
         const uint32_t versions[4] = {phy.version(), csid.read(0), wrapper.read(0), ife.read(0)};
         ready = versions[0] != ~0u && versions[1] != ~0u && versions[2] != ~0u && versions[3] != ~0u;
         IOLog("A14 camera: receiver=%08x decoder=%08x wrapper=%08x writer=%08x\n", versions[0], versions[1], versions[2], versions[3]);
-        if (ready) takePictures(bus, power, phyIo, csid, wrapper, ife, buffer);
+        if (ready) takePictures(bus, power, buffer);
     }
     next("the picture path, off");
     clock.pictureOff();
@@ -293,13 +383,13 @@ A14_RARE bool picturePath(const Clock &clock, Bus &bus, const Power &power)
 // Stages 1 and 2. Answers whether the sensor said who it is.
 A14_RARE bool selfTest()
 {
-    cam.gcc.plain = cam.tlmm.plain = cam.cc.plain = cam.cci.plain = cam.mode == 2;
+    cam.gcc.plain = cam.tlmm.plain = cam.cc.plain = cam.cci.plain = cam.phy.plain = cam.csid.plain = cam.wrapper.plain = cam.ife.plain =
+        cam.smmu.plain = cam.mode == 2;
     if (!cam.gcc.open(kGcc, 0x60000) || !cam.tlmm.open(kTlmm, 0x100000) || !cam.cc.open(kCamCc, 0x20000) || !cam.cci.open(kCci, 0x1000) ||
         cam.tlmm.read(kLight * 0x1000) == ~0u || cam.gcc.read(Clock::GccCameraAhb) == ~0u) {
         IOLog("A14 camera: this machine has no such hardware\n");
         return false;
     }
-    A14Rpmh<Window> rails{"A14 camera"};
     cam.rails = cam.mode != 2 && rails.open() ? &rails : nullptr;
     IOLog("A14 camera: found, light=%x/%x reset=%x/%x gcc=%08x/%08x supplies=%u\n", cam.tlmm.read(kLight * 0x1000), cam.tlmm.read(kLight * 0x1000 + 4),
           cam.tlmm.read(kReset * 0x1000), cam.tlmm.read(kReset * 0x1000 + 4), cam.gcc.read(Clock::GccCameraAhb), cam.gcc.read(Clock::GccCameraXo),
@@ -317,7 +407,7 @@ A14_RARE bool selfTest()
     int clockStep = -1;
     for (unsigned rung = 0; rung < 2 && clockStep && cam.rails; ++rung) {
         next(rung == 0 ? "the camera's voltage (MXC, low)" : "the camera's voltage (MXC, nominal)");
-        const bool asked = cam.rails->floor("mxc.lvl", kMxc[rung]);
+        const bool asked = rung == 0 ? a14_mxc_want(true) : cam.rails->floor("mxc.lvl", kMxc[rung]);
         IOSleep(20);
         if (clockStep > 0) clock.off();     // the last round's request
         next("the camera's clocks and power domain");
@@ -354,7 +444,7 @@ A14_RARE bool selfTest()
                 IOLog("A14 camera: sensor id=%02x%02x error=%d events=%08x answered=%u (an OV02C10 says 5602)\n", id[0], id[1], error,
                       bus.lastStatus, unsigned(answered));
                 if (answered) (void)picturePath(clock, bus, power);
-                IOSleep(kLightMs);      // long enough to see the light
+                if (!cam.out) IOSleep(kLightMs);    // long enough to see the light
                 power.off();
             }
         }
@@ -365,8 +455,8 @@ A14_RARE bool selfTest()
     if (cam.rails) {
         // With the camera off it needs no MXC.
         next("the camera's voltage, off");
-        (void)cam.rails->floor("mxc.lvl", 0);
-        IOSleep(2000);      // the mark is cleared only after the machine has lived through this
+        (void)a14_mxc_want(false);
+        if (!cam.out) IOSleep(2000);    // the mark is cleared only after the machine has lived through this
     }
     cam.rails = nullptr;
     return answered;
@@ -384,7 +474,8 @@ A14_RARE void begin(void *, wait_result_t)
     if (cam.mode == 2) {
         IOSleep(3000);
         const bool answered = selfTest();
-        IOLog("A14 camera: self-test ended, answered=%u\n", unsigned(answered));
+        IOLog("A14 camera: self-test ended, answered=%u, for apps=%u\n", unsigned(answered), unsigned(a14_camera_publish()));
+        __atomic_store_n(&cam.busy, 0u, __ATOMIC_RELEASE);
         end();
     }
     IOSleep(kStartAfterMs);
@@ -399,7 +490,21 @@ A14_RARE void begin(void *, wait_result_t)
     if (go) {
         const bool answered = selfTest();
         IOLog("A14 camera: self-test ended, answered=%u, mark cleared=%d\n", unsigned(answered), a14_drive_mark(kMarkAt, 0));
+        // Apps get the camera only at a start where it has just worked.
+        if (answered) IOLog("A14 camera: for apps=%u\n", unsigned(a14_camera_publish()));
     } else IOLog("A14 camera: left alone at this start\n");
+    __atomic_store_n(&cam.busy, 0u, __ATOMIC_RELEASE);
+    end();
+}
+
+// An app's run: the same way as the self-test, until the app has enough or the pictures stop coming.
+A14_RARE void serve(void *, wait_result_t)
+{
+    thread_set_thread_name(current_thread(), "a14-camera");
+    const bool answered = selfTest();
+    IOLog("A14 camera: an app's run ended, answered=%u, pictures=%u\n", unsigned(answered), __atomic_load_n(&cam.shown, __ATOMIC_ACQUIRE) >> 1);
+    cam.out = nullptr;
+    __atomic_store_n(&cam.busy, 0u, __ATOMIC_RELEASE);
     end();
 }
 
@@ -410,6 +515,74 @@ extern "C" A14_RARE void a14_camera_probe(void)
     cam.mode = 1;
     PE_parse_boot_argn("a14-camera", &cam.mode, sizeof cam.mode);
     if (!cam.mode) return;
+    cam.busy = 1;       // the self-test's, until it has ended
     thread_t thread = nullptr;
     if (kernel_thread_start(begin, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+
+// out: room for kA14CameraMemoryBytes, and the camera goes on, with its light; answers once the first picture is there. Null: off, and
+// answers whether nothing writes there any more. One run at a time.
+extern "C" A14_RARE bool a14_camera_run(uint8_t *out)
+{
+    const auto ended = [](unsigned tenths) {
+        for (unsigned i = 0; i < tenths * 10 && __atomic_load_n(&cam.busy, __ATOMIC_ACQUIRE); ++i) IOSleep(10);
+        return !__atomic_load_n(&cam.busy, __ATOMIC_ACQUIRE);
+    };
+    if (!out) {
+        __atomic_store_n(&cam.stop, 1u, __ATOMIC_RELEASE);
+        return ended(100);
+    }
+    uint32_t free = 0;
+    if (!__atomic_compare_exchange_n(&cam.busy, &free, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return false;
+    cam.out = out;
+    __atomic_store_n(&cam.stop, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cam.shown, 0u, __ATOMIC_RELEASE);
+    thread_t thread = nullptr;
+    if (kernel_thread_start(serve, nullptr, &thread) != KERN_SUCCESS) {
+        cam.out = nullptr;
+        __atomic_store_n(&cam.busy, 0u, __ATOMIC_RELEASE);
+        return false;
+    }
+    thread_deallocate(thread);
+    for (unsigned i = 0; i < 600 && !a14_camera_shown() && __atomic_load_n(&cam.busy, __ATOMIC_ACQUIRE); ++i) IOSleep(10);
+    if (a14_camera_shown()) return true;
+    __atomic_store_n(&cam.stop, 1u, __ATOMIC_RELEASE);
+    (void)ended(100);
+    return false;
+}
+
+// The MXC voltage, which the camera's and the video decoder's clock controllers both need. This processor has one vote for it, and a
+// new vote replaces the old one, so the two drivers ask here and the voltage stays while either wants it. (a14-usb-65: the video test
+// ended a second after an app had switched the camera on and voted for 0. The camera's clock controller lost its voltage under a
+// running stream, and one of its clock sources would not switch again until the restart: "picture clocks failed at=33".)
+extern "C" A14_RARE bool a14_mxc_want(bool on)
+{
+    static uint32_t held, wanted;
+    while (__atomic_exchange_n(&held, 1u, __ATOMIC_ACQUIRE)) IOSleep(1);
+    bool done = true;
+    if (on) {
+        if (!wanted) done = rails.open() && rails.floor("mxc.lvl", 64);
+        if (done) ++wanted;
+    } else if (wanted && !--wanted) done = rails.open() && rails.floor("mxc.lvl", 0);
+    IOLog("A14 camera: MXC wanted by %u, done=%u\n", wanted, unsigned(done));
+    __atomic_store_n(&held, 0u, __ATOMIC_RELEASE);
+    return done;
+}
+
+// Before a sleep (A14Sleep.cpp): an app's run ends here, with the sensor, the light and the picture path's clocks off in their order.
+// A sleep takes the camera's power away under a run that goes on, and what state its clocks are in afterwards nobody has set. The app sees
+// its pictures stop and has to ask again after the wake.
+extern "C" A14_RARE void a14_camera_asleep(void)
+{
+    if (!cam.out || !__atomic_load_n(&cam.busy, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&cam.stop, 1u, __ATOMIC_RELEASE);
+    unsigned waited = 0;
+    for (; waited < 800 && __atomic_load_n(&cam.busy, __ATOMIC_ACQUIRE); ++waited) IOSleep(10);
+    IOLog("A14 camera: off for a sleep after %u ms, ended=%u\n", waited * 10, unsigned(!__atomic_load_n(&cam.busy, __ATOMIC_ACQUIRE)));
+}
+
+// The newest picture's number, times two, plus its place; 0 before the first.
+extern "C" uint32_t a14_camera_shown(void)
+{
+    return __atomic_load_n(&cam.shown, __ATOMIC_ACQUIRE);
 }

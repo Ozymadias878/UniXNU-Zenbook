@@ -15,6 +15,7 @@
 #include <unistd.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreImage/CoreImage.h>
+#import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
@@ -182,8 +183,157 @@ static float component(const uint8_t *row, MTLPixelFormat format, NSUInteger x, 
 }
 @end
 
+// A white picture of Photo Booth's size, blurred so that the GPU has some milliseconds of work, taken out as Photo Booth does it. Rows that
+// are not white were copied before the GPU had drawn them (black upper parts of two photos, a14-usb-65).
+static NSString *checkPictures(id<MTLDevice> device)
+{
+    const size_t width = 1440, height = 960;
+    CIContext *context = [CIContext contextWithMTLDevice:device];
+    NSMutableData *white = [NSMutableData dataWithLength:width * height * 4];
+    memset(white.mutableBytes, 255, white.length);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CIImage *source = [CIImage imageWithBitmapData:white bytesPerRow:width * 4 size:CGSizeMake(width, height) format:kCIFormatRGBA8 colorSpace:space];
+    if (!context || !source) { CGColorSpaceRelease(space); return @" could not start"; }
+    const CGRect all = CGRectMake(0, 0, width, height);
+    NSMutableString *line = [NSMutableString string];
+    // One thread, then two that share the context.
+    for (int threads = 1; threads <= 2; ++threads) {
+        const int rounds = 12;
+        __block _Atomic int missing = 0, incomplete = 0;
+        __block _Atomic long worst = 0, slowest = 0;
+        dispatch_apply(threads, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t thread) {
+            for (int round = 0; round < rounds; ++round) @autoreleasepool {
+                CIImage *image = [[[source imageByClampingToExtent] imageByApplyingGaussianBlurWithSigma:20 + round + thread] imageByCroppingToRect:all];
+                const CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
+                CGImageRef picture = [context createCGImage:image fromRect:all];
+                CFDataRef pixels = picture ? CGDataProviderCopyData(CGImageGetDataProvider(picture)) : NULL;
+                const long took = (long)((CFAbsoluteTimeGetCurrent() - began) * 1e6);
+                if (took > slowest) slowest = took;
+                if (!pixels || CGImageGetBitsPerPixel(picture) != 32) ++missing;
+                else {
+                    const size_t row = CGImageGetBytesPerRow(picture);
+                    long bad = 0;
+                    for (size_t y = 0; y < height; ++y)
+                        for (size_t x = 0; x < width; x += 16)
+                            if (CFDataGetBytePtr(pixels)[y * row + x * 4 + 1] < 250) { ++bad; break; }
+                    if (bad) ++incomplete;
+                    if (bad > worst) worst = bad;
+                }
+                if (pixels) CFRelease(pixels);
+                if (picture) CGImageRelease(picture);
+            }
+        });
+        [line appendFormat:@" threads=%d pictures=%d missing=%d incomplete=%d worst=%ld rows slowest=%ld us;", threads, threads * rounds, missing, incomplete,
+            worst, slowest];
+    }
+    CGColorSpaceRelease(space);
+    return line;
+}
+
 // What the depth check is doing, for the crash report below.
+// The same white picture drawn into an IOSurface, which is locked and copied while the GPU may still draw, as QuartzCore does for a picture
+// that a program saves. The lock has to wait for the GPU (package/yoga-usb/A14SurfaceLock.h).
+static NSString *checkLock(id<MTLDevice> device)
+{
+    const size_t width = 1440, height = 960;
+    CIContext *context = [CIContext contextWithMTLDevice:device];
+    CIImage *white = [[CIImage imageWithColor:CIColor.whiteColor] imageByCroppingToRect:CGRectMake(0, 0, width, height)];
+    IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth: @(width), (id)kIOSurfaceHeight: @(height),
+        (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((unsigned)'BGRA')});
+    if (!context || !white || !surface) return @" could not start";
+    const size_t row = IOSurfaceGetBytesPerRow(surface);
+    NSMutableData *copy = [NSMutableData dataWithLength:row * height];
+    const int rounds = 12;
+    int missing = 0, incomplete = 0;
+    long worst = 0, slowest = 0;
+    for (int round = 0; round < rounds; ++round) @autoreleasepool {
+        CIImage *image = [[[white imageByClampingToExtent] imageByApplyingGaussianBlurWithSigma:20 + round]
+            imageByCroppingToRect:CGRectMake(0, 0, width, height)];
+        IOSurfaceLock(surface, 0, NULL);
+        memset(IOSurfaceGetBaseAddress(surface), 0, row * height);
+        IOSurfaceUnlock(surface, 0, NULL);
+        CIRenderDestination *to = [[CIRenderDestination alloc] initWithIOSurface:(__bridge IOSurface *)surface];
+        CIRenderTask *task = to ? [context startTaskToRender:image toDestination:to error:NULL] : nil;
+        if (!task) { ++missing; continue; }
+        const CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
+        IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL);
+        const long took = (long)((CFAbsoluteTimeGetCurrent() - began) * 1e6);
+        memcpy(copy.mutableBytes, IOSurfaceGetBaseAddress(surface), row * height);
+        IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+        [task waitUntilCompletedAndReturnError:NULL];
+        long bad = 0;
+        for (size_t y = 0; y < height; ++y)
+            for (size_t x = 0; x < width; x += 16)
+                if (((const uint8_t *)copy.bytes)[y * row + x * 4 + 1] < 250) { ++bad; break; }
+        if (bad) ++incomplete;
+        if (bad > worst) worst = bad;
+        if (took > slowest) slowest = took;
+    }
+    CFRelease(surface);
+    return [NSString stringWithFormat:@" locked=%d missing=%d incomplete=%d worst=%ld rows, longest lock %ld us", rounds, missing, incomplete, worst, slowest];
+}
+
 // A white square from 16 to 48 of 80, whose blurred shadow lies 12 to the right and below it, once into a bitmap and once into an IOSurface.
+static CVPixelBufferRef videoPicture(size_t width, size_t height, OSType format)
+{
+    CVPixelBufferRef buffer = NULL;
+    NSDictionary *attributes = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}, (id)kCVPixelBufferMetalCompatibilityKey: @YES};
+    if (CVPixelBufferCreate(NULL, width, height, format, (__bridge CFDictionaryRef)attributes, &buffer) != kCVReturnSuccess) return NULL;
+    CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+    return buffer;
+}
+
+// Photo Booth records video by letting Core Image write each frame into a 4:2:0 picture. In a14-usb-65 the program for that was missing, the
+// frames stayed empty, and an empty 4:2:0 picture is green. Here a light grey picture goes the same way and must arrive as light grey.
+static NSString *checkVideo(id<MTLDevice> device)
+{
+    CIContext *context = [CIContext contextWithMTLDevice:device];
+    NSMutableString *line = [NSMutableString string];
+    const struct { size_t fromWidth, fromHeight; OSType from; size_t width, height; } runs[] = {
+        {1280, 720, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, 1440, 960}, {1280, 720, kCVPixelFormatType_32BGRA, 1440, 960},
+        {1920, 1080, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, 1280, 720}, {1440, 960, kCVPixelFormatType_32BGRA, 1440, 960}};
+    for (unsigned i = 0; i < sizeof(runs) / sizeof(*runs); ++i) @autoreleasepool {
+        const size_t width = runs[i].width, height = runs[i].height;
+        CVPixelBufferRef from = videoPicture(runs[i].fromWidth, runs[i].fromHeight, runs[i].from);
+        CVPixelBufferRef to = videoPicture(width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        if (!from || !to) { [line appendFormat:@" %zux%zu no buffer;", width, height]; if (from) CFRelease(from); if (to) CFRelease(to); continue; }
+        CVPixelBufferLockBaseAddress(from, 0);
+        if (CVPixelBufferIsPlanar(from)) {
+            memset(CVPixelBufferGetBaseAddressOfPlane(from, 0), 180, CVPixelBufferGetBytesPerRowOfPlane(from, 0) * runs[i].fromHeight);
+            memset(CVPixelBufferGetBaseAddressOfPlane(from, 1), 128, CVPixelBufferGetBytesPerRowOfPlane(from, 1) * (runs[i].fromHeight / 2));
+        } else memset(CVPixelBufferGetBaseAddress(from), 190, CVPixelBufferGetBytesPerRow(from) * runs[i].fromHeight);
+        CVPixelBufferUnlockBaseAddress(from, 0);
+        // Mirrored and enlarged, as Photo Booth shows it.
+        const CGFloat scale = MAX((CGFloat)width / runs[i].fromWidth, (CGFloat)height / runs[i].fromHeight);
+        CIImage *image = [[CIImage imageWithCVPixelBuffer:from] imageByCroppingToRect:CGRectMake(0, 0, runs[i].fromWidth, runs[i].fromHeight)];
+        image = [image imageByApplyingTransform:CGAffineTransformMake(-scale, 0, 0, scale, runs[i].fromWidth * scale, 0)];
+        const CFAbsoluteTime began = CFAbsoluteTimeGetCurrent();
+        [context render:image toCVPixelBuffer:to];
+        const long took = (long)((CFAbsoluteTimeGetCurrent() - began) * 1e6);
+        CVPixelBufferLockBaseAddress(to, kCVPixelBufferLock_ReadOnly);
+        long empty = 0, strange = 0, colour = 0;
+        const uint8_t *luma = CVPixelBufferGetBaseAddressOfPlane(to, 0), *chroma = CVPixelBufferGetBaseAddressOfPlane(to, 1);
+        const size_t lumaRow = CVPixelBufferGetBytesPerRowOfPlane(to, 0), chromaRow = CVPixelBufferGetBytesPerRowOfPlane(to, 1);
+        for (size_t y = 0; y < height; y += 8)
+            for (size_t x = 0; x < width; x += 8) {
+                const uint8_t l = luma[y * lumaRow + x];
+                if (l == 0) ++empty; else if (l < 150 || l > 215) ++strange;
+                const uint8_t *c = chroma + y / 2 * chromaRow + x / 2 * 2;
+                if (c[0] < 124 || c[0] > 132 || c[1] < 124 || c[1] > 132) ++colour;
+            }
+        const uint8_t *middle = chroma + height / 4 * chromaRow + width / 4 * 2;
+        [line appendFormat:@" %zux%zu from %s empty=%ld strange=%ld colour=%ld of %zu middle=%u/%u/%u %ld us;", width, height,
+            CVPixelBufferIsPlanar(from) ? "420" : "BGRA", empty, strange, colour, (width / 8) * (height / 8), luma[height / 2 * lumaRow + width / 2],
+            middle[0], middle[1], took];
+        CVPixelBufferUnlockBaseAddress(to, kCVPixelBufferLock_ReadOnly);
+        CFRelease(from);
+        CFRelease(to);
+    }
+    return line;
+}
+
 static NSString *checkCoreImage(id<MTLDevice> device)
 {
     const size_t size = 80;
@@ -501,6 +651,15 @@ int main(int argc, char **argv)
         }
         gStep = "Core Image";
         printf("%s Core Image%s\n", title.UTF8String, checkCoreImage(device).UTF8String);
+        fflush(stdout);
+        gStep = "the large pictures";
+        printf("%s pictures%s\n", title.UTF8String, checkPictures(device).UTF8String);
+        fflush(stdout);
+        gStep = "the locked pictures";
+        printf("%s lock%s\n", title.UTF8String, checkLock(device).UTF8String);
+        fflush(stdout);
+        gStep = "the video pictures";
+        printf("%s video%s\n", title.UTF8String, checkVideo(device).UTF8String);
         fflush(stdout);
         printf("%s depth levels%s\n", title.UTF8String, checkDepthLevels(device).UTF8String);
     }

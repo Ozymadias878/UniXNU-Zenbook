@@ -38,5 +38,10 @@ a14-camera-memory.patch
 a14-slow-registers.patch
 a14-usb-power-tree.patch
 a14-new-link-index.patch
+a14-honest-space.patch
 a14-timer-set.patch
 a14-store-bypass.patch
+a14-idle-flush.patch
+a14-system-volume.patch
+a14-fault-around.patch
+a14-surface-lock.patch

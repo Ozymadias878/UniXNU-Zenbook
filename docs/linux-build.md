@@ -61,10 +61,10 @@ on a Mac.
 
 ## Host tests
 
-Run from this repository. Expected: a line with PASS for each of the 34 tests.
+Run from this repository. Expected: a line with PASS or `checks passed` for each of the 40 tests.
 
     for t in tests/a14-*.cpp tests/yoga-data-*.cpp; do
-      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I package/a14-camera -I package/a14-video -I tests "$t" -o /tmp/host-test &&
+      g++ -std=c++20 -O1 -pthread -w -I package/yoga-usb -I package/a14-ports -I package/a14-hdmi -I package/a14-nvme -I package/a14-bluetooth -I package/a14-camera -I package/a14-video -I package/a14-wifi -I tests "$t" -o /tmp/host-test &&
         /tmp/host-test | tail -n 1
     done
 
@@ -111,6 +111,10 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   `g++ -std=c++20 -I package/yoga-usb tests/a14-input.cpp -o /tmp/a14-input && /tmp/a14-input`. The same goes for `a14-usb-tune` (the USB speed settings), `a14-scale` (the
   scaling of pictures), `a14-shift` (the pixel shift), `yoga-data-telemetry` and `yoga-data-store` (saving through power cuts and drive errors) and
   `a14-boot-reads` (reading ahead at the start; for these two add `-pthread -O1 -fsanitize=address,undefined`).
+- **Backup test:** `PWSH=/path/to/pwsh python3 tests/backup-mac-data.py` copies, restores and damages a file that the kernel's own store
+  wrote. It needs PowerShell 7 and takes about a minute. Expected: six lines that end in `PASS`.
+- **Space test:** in a build for the internal drive, add `a14-space=1`. Expected: `owner Data: N MB of the disk are not on the drive, set aside N`
+  and `status 0`, and at the next start the same N after `before`.
 - **Keyboard light test:** the input test also publishes the keyboard's light, sets it as macOS does, and presses F4 twice. Expected:
   `A14 input test: keyboard light PASS`. `up=` and `down=` are the presses of the brighter and the dimmer key that came out of Apple's event
   driver. `alone=2` with 5 presses each way is right in QEMU, where no program answers them. The levels, F4 and sleep
@@ -123,12 +127,13 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   keyboard. Their part has a host test: `g++ -std=c++20 tests/a14-sleep.cpp -o /tmp/a14-sleep && /tmp/a14-sleep`.
 
 - **Temperature test:** in the same copy, add `a14-heat=2`. Expected: `A14 heat test: least=50 gpu=-9999 PASS`. QEMU has neither the sensors nor the fan's controller. Their part has a host test: `tests/a14-heat.cpp`. With
-  `a14-heat=3` the emergency shutdown for a chip that is too hot runs 60 s after the start: `A14 heat: TOO HOT`. Without a root volume there is no
+  `a14-heat=3` the emergency shutdown for a chip that is too hot runs 60 s after the start: `A14 power: too hot, shutting down`. Without a root volume there is no
   launchd to shut down, so 30 s later `still TOO HOT, power off` and `Yoga power: off` have to follow. QEMU has no SMC and stops there.
-- **Processor speed and rest test:** in the same copy, add `a14-cpu-power=79 a14-sleep-test=5 cpus=1`. The speeds then go nowhere, but every decision
+- **Processor speed and rest test:** in the same copy, add `a14-cpu-power=127 a14-sleep-test=5 cpus=1`. The speeds then go nowhere, but every decision
   is made and counted. The deep rest is real when the `method` of `/psci` in the test copy's device tree is `hvc`: QEMU then answers
   `CPU_SUSPEND`. Expected: `A14 CPU: PSCI rest features=0, deep rest on`, then lines with rising `changes`, `lowered` and `deep`, `refused=0`, a
-  `woken per s` line for each cluster (one core in QEMU has only `timer`), `early looks` above 0 while it works, and
+  `woken per s` line for each cluster (one core in QEMU has only `timer`), `early looks` above 0 while it works, after the
+  sleep `cluster rests asleep=0 refused=-2` (QEMU does not know the cluster's state), and
   the sleep and display tests pass as before. QEMU has no CPUCP. The messages to it and the decisions have a host test:
   `g++ -std=c++20 -I package/yoga-usb tests/a14-cpu-power.cpp -o /tmp/a14-cpu-power && /tmp/a14-cpu-power` (add `-fsanitize=address,undefined`).
 - **Ports test:** in the same copy, add `a14-ports=2` and give QEMU a second controller: `-machine highmem-ecam=off -device qemu-xhci,id=x2
@@ -152,12 +157,14 @@ Put `esp/EFI` on a FAT32 image and start it with Ubuntu's `qemu-system-arm` and 
   its changes. Expected: two `A14 battery:` lines and `A14 battery test: found=1 told=1 PASS`. The messages have a host test:
   `g++ -std=c++20 -I package/yoga-usb tests/a14-battery.cpp -o /tmp/a14-battery && /tmp/a14-battery`.
 - **HDMI test:** in the same copy, add `a14-hdmi=2`. The kernel then has a simulated screen on the second display and
-  sends it four pictures as WindowServer does. Expected: `A14 HDMI test: PASS`. The hardware part has a host test:
-  `g++ -std=c++20 -I package/a14-hdmi tests/a14-hdmi.cpp -o /tmp/a14-hdmi && /tmp/a14-hdmi`.
+  sends it four pictures as WindowServer does. Then two faster modes "fail" and another one stands in for each. Expected: `A14 HDMI test: PASS`
+  three times and `modes=5 done`. With `a14-sleep-test=5 cpus=1` as well the link goes off for the sleep: `off for a sleep`,
+  `back after a sleep=1` and a fourth `PASS`. The hardware part has a host test:
+  `g++ -std=c++20 -I package/a14-hdmi -I package/yoga-usb tests/a14-hdmi.cpp -o /tmp/a14-hdmi && /tmp/a14-hdmi`.
 - **Internal drive test:** make a drive with `python3 tests/emulator/nvme-image.py nvme.img`, note its `sha256sum`, add `a14-nvme=2` in the same
   copy and give QEMU `-machine highmem-ecam=off -drive if=none,id=n,format=raw,file=nvme.img -device nvme,serial=test,drive=n,mdts=5`. The kernel
   reads 600 pieces of many sizes, up to 24 at a time, and 60 more while the controller goes off, and then tries to write in every way
-  macOS has. Expected: three partitions with `writable=0`, that hold `FAT`, `BitLocker` and `something else`, `A14 NVMe test: reads=600 of 600 bad=0` and `A14 NVMe test: PASS`, and the same `sha256sum` of the image afterwards.
+  macOS has. Expected: three partitions with `writable=0`, that hold `FAT`, `BitLocker` and `something else`, `A14 NVMe test: reads=600 of 600 bad=0` `A14 NVMe test: off=1, on again times=1` (the drive goes off after 15 s without a read, 30 s on the laptop) and `A14 NVMe test: PASS`, and the same `sha256sum` of the image afterwards.
   Do it again with blocks of 4096 bytes: `nvme-image.py nvme.img 4096` and `logical_block_size=4096,physical_block_size=4096` on the device.
   The host test sends all 65,536 possible command codes at the innermost function, and has a model of the PCIe link:
   `g++ -std=c++20 -I package/a14-nvme tests/a14-nvme.cpp -o /tmp/a14-nvme && /tmp/a14-nvme` (add `-fsanitize=address,undefined`).
@@ -193,7 +200,8 @@ After changing the Rust or C++ part, run their own tests on Linux in the patched
 
 QEMU has no GPU, so `tools/gpu-check/gpu-check.m` tests the bundle on the laptop. It renders a gradient, an enlarged texture
 and a soft shadow, the last also by way of a transparent layer, and compares every pixel. It also fills the mip levels of a depth
-and stencil texture one from another and compares those. The account below runs it 30 seconds after
+and stencil texture one from another and compares those. It has Core Image draw a white picture of 1440x960 again and again, as Photo
+Booth takes its photos, and counts those with rows that were copied before they were drawn. The account below runs it 30 seconds after
 the login, with compressed surfaces (UBWC) off, as they are by default, and on. The results are in the boot log as `A14 GPU check:`.
 With the argument `gl` the program reads depths back through OpenGL (`A14 GL check:`), as Chess does to find the square under the
 pointer, and with `modes` it lists the display modes (`A14 modes:`). `A14 driver:` lines are the Metal bundle's complaints about apps.
@@ -242,6 +250,11 @@ The add-on contains three more parts:
 In QEMU, `wifi=3` starts the driver on memory that answers like the chip up to its version. Expected: the driver stops by itself
 (`A14 wifi: self-test`) and the system still runs. The remaining steps need the laptop.
 
+macOS's `airportd` asks the driver about `en0` when it starts, which is before the radio is there, and without an answer it ignores the driver until the
+next start. The driver therefore announces `en0` again once the radio is there, and then says that Wi-Fi has become available, after a wake too, until
+there is a link (`WifiAvailable.h`, log lines `announcing en0 to macOS` and `telling macOS that Wi-Fi is available`). Any `wifi-aj` value leaves this
+out. The times have a host test: `g++ -std=c++20 -I package/a14-wifi tests/a14-wifi-available.cpp -o /tmp/a14-wifi-available && /tmp/a14-wifi-available`.
+
 ## Bluetooth
 
 The driver is [QcaBluetooth](https://github.com/UniXNU/QcaBluetooth), which loads the chip's firmware with Linux's `btqca.c` and gives macOS's own
@@ -268,6 +281,10 @@ The boot log has a line for each step of a connection (`A14 bluetooth: link:`), 
 reason of each break. The numbers are the Bluetooth specification's. The lines never contain addresses, names, keys, passkeys or anything a device
 sent as a value.
 
+When the chip stops answering while `bluetoothd` has the device open, the driver sends the event Hardware Error before it closes the device.
+`bluetoothd` then starts itself again, and its open starts the chip (`the chip is lost`, at most 20 times). A start that fails is tried once more at
+once. After three failures in a row the next try comes a minute later, then after two minutes, four and so on.
+
 The add-on contains two more parts:
 
 - The firmware: every `hpbtfw21.tlv`, `hpnv21*`, `wcnhpbtfw21.tlv` and `wcnhpnv21*` of `qca` in linux-firmware, at the commit in
@@ -276,13 +293,15 @@ The add-on contains two more parts:
   places that do, builds the library that the changed program loads, and a small replacement for `BlueTool`. The kernel shows them over
   `/usr/sbin` and `/usr/lib` (`macos-addon-sbin.patch`); the system volume stays as it is. With the tools and the variables of the Metal bundle:
 
-      git -C QCABLUETOOTH apply "$PWD/patches/qcabluetooth/link-ready.patch"
+      git -C QCABLUETOOTH apply "$PWD/patches/qcabluetooth/link-ready.patch" "$PWD/patches/qcabluetooth/packet-timer.patch"
       python3 QCABLUETOOTH/tools/build-userland.py OUT --bluetoothd bluetoothd --os macos27
       python3 tests/a14-bluetooth-ready.py OUT/bin/bluetoothd
 
-  The patch: after the features reply of a new LE device, `bluetoothd` waits for an event about longer packets or the 2M radio mode if both sides
-  have them. It never asks for that change, because Apple's chips start it by themselves. Now it does not wait. The test runs the
-  program's own handlers in Unicorn (`pip install unicorn`). Expected: `a14-bluetooth-ready: PASS`.
+  The first patch: after the features reply of a new LE device, `bluetoothd` waits for an event about longer packets or the 2M radio mode if both
+  sides have them. It never asks for that change, because Apple's chips start it by themselves. Now it does not wait. The second patch: the rest of
+  a packet may take ten seconds and not one before `bluetoothd` resets the chip. The program itself can be busy for longer than a second between
+  the two steps in which it reads a packet, for example while it saves a pairing. The test runs the program's own handlers in Unicorn
+  (`pip install unicorn`). Expected: `a14-bluetooth-ready: PASS`.
 
   `OUT/report.json` has the three CDHashes. All of them have to be in the trust cache.
 
@@ -295,12 +314,25 @@ them on to the speakers. `loud.h` amplifies them by up to 9 dB for the speakers,
 allows. Without speakers it only supplies a clock, because Safari plays no video when macOS has no sound output.
 It is also macOS's microphone, which `A14SoundRecorder.h` feeds. The microphones are on only while something records, except for 1.5 seconds
 after each start: that test puts how loud it was into the boot log ("A14 audio: microphones rest"), and nothing else.
+While a screen at the HDMI socket takes sound, the plug-in has a second output with the screen's name (`A14HdmiSound.h`). It has no volume of
+its own. The boot log then has "A14 HDMI sound" lines.
 `coreaudiod` loads it from `/Library/Audio/Plug-Ins/HAL`. Its Info.plist names the kernel's class, or the helper's sandbox refuses it. Build it with the tools of the Metal bundle:
 
     UNIXNU_SDKROOT=SDK python3 tools/silent-output/build.py A14Output
 
 It prints two CDHashes, one for each processor type. Both have to be in the trust cache. Pass the file to `make-account-addon.py` as
 `--sound-output A14Output`. The boot log then has "A14 account: sound" lines with the outputs macOS found.
+
+## The camera extension
+
+`package/a14-camera/extension` is the camera that apps see. It needs the SDK and the toolchain of the Metal bundle, `rcodesign` and
+`ld64.lld-18`:
+
+    UNIXNU_SDKROOT=SDK XNU_TOOLCHAIN_BIN=/opt/unixnu-linux/CommandLineTools/usr/bin scripts/build-a14-camera-extension.py OUT
+
+It prints one CDHash, which has to be in the trust cache: the entitlement that lets it be a camera extension and open the kernel's
+`A14CameraService` counts only for programs that the system knows. Pass the directory to `make-account-addon.py` as
+`--camera-extension OUT`. The boot log has "A14 camera: opened by pid=N result=0" when an app first asks for the camera.
 
 ## The account
 

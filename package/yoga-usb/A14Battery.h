@@ -172,27 +172,33 @@ private:
 
 // When macOS should go to sleep because the battery is almost empty. The files are saved before a sleep, and the battery runs out later. Three
 // readings in a row have to say so, at least 10 s apart, and after a wake there is a minute to connect the charger.
+// When the laptop is still awake at 1 percent, because the sleep did not happen or someone goes on working, macOS shuts down while it still can.
+// That needs a voltage that fits, 3.5 V for each of the three cells: a wrong level alone must not close anyone's programs.
 class LowBattery {
 public:
+    enum What : uint8_t { Nothing, Sleep, ShutDown };
+    static constexpr int kEmptyPercent = 1, kEmptyMillivolts = 10500;
     static constexpr int kPercent = 3;
     static constexpr uint32_t kReadings = 3, kApartMs = 9000, kAgainMs = 60000;
 
-    bool step(uint32_t now, const BatteryReading &r) {
+    What step(uint32_t now, const BatteryReading &r) {
         if (r.external || !r.discharging || r.percent > kPercent) {
-            count = 0;
-            return false;
+            count = empty = 0;
+            return Nothing;
         }
-        if (count && now - last < kApartMs) return false;
+        if (count && now - last < kApartMs) return Nothing;
         last = now;
-        if (++count < kReadings || (asked && now - askedAt < kAgainMs)) return false;
+        empty = r.percent <= kEmptyPercent && r.millivolts && r.millivolts < kEmptyMillivolts ? empty + 1 : 0;
+        if (empty == kReadings) return ShutDown;            // once
+        if (++count < kReadings || (asked && now - askedAt < kAgainMs)) return Nothing;
         count = 0;
         asked = true;
         askedAt = now;
-        return true;
+        return Sleep;
     }
 
 private:
-    uint32_t count = 0, last = 0, askedAt = 0;
+    uint32_t count = 0, empty = 0, last = 0, askedAt = 0;
     bool asked = false;
 };
 

@@ -422,7 +422,8 @@ struct YogaGpuBringup {
                     IcachePagePa icachePagePa,
                     CleanVa cleanVa, DelayUs delayUs,
                     YogaGpuBringupReport &rep,
-                    bool keepGmuLive = false) {
+                    bool keepGmuLive = false,
+                    bool again = false) {      // after A14GpuRest.h: clocks and translation still stand
         rep = {};
         if (!arena.cb1TablesVa || !arena.gmuMiscVa || !arena.icacheVa ||
             arena.icacheBytes < kGmuIcacheSize || !gmuFw || gmuFwLen < 16u ||
@@ -549,7 +550,7 @@ struct YogaGpuBringup {
             return;
         }
         if ((rep.clkReadyMask & (1u << 7)) == 0 || numCb < 2u || numSmr < 6u ||
-            pageSz != 0x1000u || cbBase != 0x20000u || rep.smmuValidSmr != 0u) {
+            pageSz != 0x1000u || cbBase != 0x20000u || (!again && rep.smmuValidSmr != 0u)) {
             rep.phase = "smmu-guard";
             restoreClocks();
             return;

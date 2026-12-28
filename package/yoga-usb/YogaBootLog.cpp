@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+#include "A14LogNoise.h"
 #include "YogaUsbTransport.h"
 #include "usb_msc.h"
 
@@ -14,6 +15,7 @@ extern "C" void a14_heat_leave(void);
 extern "C" void yoga_power_down(bool);
 extern "C" void yoga_data_commit(void) __attribute__((weak));
 extern "C" void a14_nvme_farewell(void);              // package/a14-nvme
+extern "C" void a14_hdmi_farewell(void);              // package/a14-hdmi
 extern "C" unsigned yoga_paced_opens(void);
 static void storeByte(uint64_t index, char value);
 
@@ -308,6 +310,7 @@ extern "C" void yoga_bootlog_putc(char value)
 extern "C" void yoga_bootlog_write(const char *text, int size)
 {
     if (!text || size <= 0) return;
+    if (__atomic_load_n(&lineStart, __ATOMIC_RELAXED) && a14::logNoise(text, size)) return;
     char stamp[26];
     unsigned used = 0;
     if (__atomic_exchange_n(&lineStart, text[size - 1] == '\n', __ATOMIC_RELAXED) && text[0] != '\n') {
@@ -339,6 +342,7 @@ extern "C" void yoga_power_down(bool restart)
 {
     if (yoga_data_commit) yoga_data_commit();
     a14_nvme_farewell();
+    a14_hdmi_farewell();
     a14_heat_leave();
     IOLog("Yoga power: %s\n", restart ? "restart" : "off");
     yoga_bootlog_critical();

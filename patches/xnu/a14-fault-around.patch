@@ -1,0 +1,153 @@
+--- a/bsd/dev/arm64/sysctl.c
++++ b/bsd/dev/arm64/sysctl.c
+@@ -73,6 +73,12 @@ static
+ SYSCTL_UINT(_machdep, OID_AUTO, a14_idle_flush,
+     CTLFLAG_RW, &a14_idle_flush, 0,
+     "");
++
++extern unsigned int a14_fault_pages;
++static
++SYSCTL_UINT(_machdep, OID_AUTO, a14_fault_pages,
++    CTLFLAG_RW, &a14_fault_pages, 0,
++    "");
+ #endif
+ 
+ extern uint64_t wfe_rec_override_mat;
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -5001,6 +5001,113 @@ protection_failure:
+ 	return KERN_SUCCESS;
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++/*
++ * A14: macOS on Apple's processors has 16 KB pages, this kernel has 4 KB, so a
++ * program took four faults for memory that it gets with one there. When a program
++ * writes new memory in order, a fault also gives it the next pages. In order means
++ * that the page before is there and so is the one N before. Most programs touch a
++ * page here and there: giving those more too took 30 percent more memory in QEMU.
++ * N is a14_fault_pages, the pages of one fault, 2 to 16; 1 is off, the default.
++ * Boot argument a14-fault-pages=N, sysctl machdep.a14_fault_pages=N.
++ */
++TUNABLE_WRITEABLE(unsigned int, a14_fault_pages, "a14-fault-pages", 1);
++extern unsigned int memorystatus_vm_pressure_level;
++
++/*
++ * Called in the zero-fill path of vm_fault_internal() after the faulting page is
++ * mapped: the map entry is locked, and so is the object, exclusively. Every page
++ * here is optional, so anything unusual is left to a fault of its own.
++ */
++static __attribute__((noinline)) void
++a14_fault_around(
++	vm_map_entry_t          entry,
++	vm_object_t             object,
++	vm_object_offset_t      offset,
++	pmap_t                  pmap,
++	vm_map_offset_t         vaddr,
++	vm_prot_t               prot,
++	vm_prot_t               caller_prot,
++	vm_grab_options_t       grab_options,
++	vm_object_fault_info_t  fault_info,
++	unsigned int            pages)
++{
++	vm_map_offset_t end, va;
++
++	pages = MIN(pages, 16);
++	if (pages < 2 || vaddr - entry->vme_start < (vm_map_offset_t)pages * PAGE_SIZE) {
++		return;
++	}
++	offset = vm_object_trunc_page(offset);
++	if (vm_page_lookup(object, offset - PAGE_SIZE) == VM_PAGE_NULL ||
++	    vm_page_lookup(object, offset - (vm_object_offset_t)pages * PAGE_SIZE) == VM_PAGE_NULL) {
++		return;
++	}
++	/* not beyond the entry, nor into the next page table, which may not exist */
++	end = MIN(vaddr + (vm_map_offset_t)pages * PAGE_SIZE, entry->vme_end);
++	end = MIN(end, (vaddr | (PAGE_SIZE / sizeof(uint64_t) * PAGE_SIZE - 1)) + 1);
++
++	if (object->shadow != VM_OBJECT_NULL ||
++	    object->vo_copy != VM_OBJECT_NULL ||
++	    object->purgable != VM_PURGABLE_DENY ||
++	    object->phys_contiguous ||
++	    object->blocked_access ||
++	    object->all_reusable ||
++	    !HAS_DEFAULT_CACHEABILITY(object->wimg_bits & VM_WIMG_MASK) ||
++	    entry->behavior == VM_BEHAVIOR_RANDOM ||
++	    fault_info->fi_used_for_tpro) {
++		return;
++	}
++
++	for (va = vaddr + PAGE_SIZE; va < end; va += PAGE_SIZE) {
++		vm_object_offset_t at = offset + (va - vaddr);
++		int type_of_fault = DBG_ZERO_FILL_FAULT;
++		vm_prot_t page_prot = prot;
++		uint8_t lock_type = OBJECT_LOCK_EXCLUSIVE;
++		bool data_sync = false, sleep_needed = false, need_retry = false;
++		kern_return_t kr;
++		vm_page_t m;
++
++		if (vm_page_lookup(object, at) != VM_PAGE_NULL) {
++			return;
++		}
++		/* a page that lies in the compressor is not a new one */
++		if (object->pager_created &&
++		    vm_object_compressor_pager_state_get(object, at) != VM_EXTERNAL_STATE_ABSENT) {
++			return;
++		}
++		if (vm_page_free_count <= vm_page_free_min ||
++		    memorystatus_vm_pressure_level != kVMPressureNormal) {
++			return;
++		}
++		m = vm_page_grab_options(grab_options | VM_PAGE_GRAB_NOPAGEWAIT | VM_PAGE_GRAB_ZERO_FILL);
++		if (m == VM_PAGE_NULL) {
++			return;
++		}
++		vm_page_insert_internal(m, object, at, VM_KERN_MEMORY_NONE, VMPI_NONE, NULL);
++		vm_fault_cs_clear(m);
++		m->vmp_pmapped = TRUE;
++		kr = vm_fault_enter_prepare(m, pmap, va, &page_prot, caller_prot,
++		    PAGE_SIZE, 0, caller_prot, fault_info, &type_of_fault, &data_sync, &sleep_needed);
++		if (kr == KERN_SUCCESS) {
++			/*
++			 * Never waits. Without the mapping the page stays in the
++			 * object, and the next fault finds it there.
++			 */
++			kr = vm_fault_pmap_enter_with_object_lock(object, pmap, va,
++			    PAGE_SIZE, 0, m, &page_prot, caller_prot, caller_prot, false,
++			    fault_info->pmap_options, &need_retry, &lock_type);
++		}
++		vm_fault_enqueue_throttled(object, m);
++		vm_fault_enqueue_page(object, m, false, false, VM_KERN_MEMORY_NONE, false, &type_of_fault, kr);
++		vm_page_wakeup_done(object, m);
++		if (kr != KERN_SUCCESS) {
++			return;
++		}
++	}
++}
++#endif /* ARM64_BOARD_CONFIG_BCM2837 */
++
+ kern_return_t
+ vm_fault_internal(
+ 	vm_map_t           map,
+@@ -6617,6 +6724,21 @@ zero_fill_cleanup:
+ 				vm_fault_enqueue_throttled(object, m);
+ 				vm_fault_enqueue_page(object, m, wired, fault_info->fi_change_wiring, wire_tag, fault_info->no_cache, &type_of_fault, kr);
+ 
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++				if (a14_fault_pages > 1 && kr == KERN_SUCCESS && !need_retry &&
++				    type_of_fault == DBG_ZERO_FILL_FAULT &&
++				    (caller_prot & VM_PROT_WRITE) && (prot & VM_PROT_WRITE) &&
++				    !(prot & VM_PROT_EXECUTE) &&
++				    map == original_map && real_map == map &&
++				    pmap != kernel_pmap && caller_pmap == PMAP_NULL &&
++				    fault_page_size == PAGE_SIZE && object->internal &&
++				    !wired && !fault_info->fi_change_wiring && !fault_info->no_cache &&
++				    !resilient_media_retry && !rtfault) {
++					a14_fault_around(entry, object, offset, pmap, vaddr, prot,
++					    caller_prot, grab_options, fault_info, a14_fault_pages);
++				}
++#endif /* ARM64_BOARD_CONFIG_BCM2837 */
++
+ 				if (__improbable(rtfault &&
+ 				    !m->vmp_realtime &&
+ 				    vm_pageout_protect_realtime)) {

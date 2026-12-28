@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // The battery for macOS: an IOPMPowerSource, which powerd finds by its class and reads whenever it says that it changed. The readings come from
 // A14Audio.cpp, which has the link to the audio processor. After UniXNU-sheng ShengBattery.cpp.
-// Boot argument a14-battery: 0 off, 3 without the USB-C ports (A14PortTalk.h), 2 is the emulator's test with a made-up battery, else on.
+// Boot argument a14-battery: 0 off, 3 without the USB-C ports (A14PortTalk.h), 4 without the vote for the supply bob1 (A14Audio.cpp), 2 is
+// the emulator's test with a made-up battery, else on.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -19,6 +20,8 @@ void a14_battery_classes(void) __asm__("__GLOBAL__sub_I_A14BatteryService.cpp");
 bool a14_battery_wanted(void);
 bool a14_battery_ports(void);
 void a14_battery_took(const a14::BatteryReading *reading, const char *model);
+void a14_shut_down(const char *why);                        // A14Heat.cpp
+void a14_cpu_on_battery(bool yes);               // A14CpuPower.cpp
 }
 
 class A14Battery final : public IOPMPowerSource {
@@ -122,10 +125,10 @@ A14_RARE void serve(void *, wait_result_t) {
         // Until told otherwise the power manager takes it that the charger is connected.
         if (root && (first || r.external != before.external))
             root->receivePowerNotification(r.external ? kIOPMSetACAdaptorConnected | kIOPMSetValue : kIOPMSetACAdaptorConnected);
-        if (root && !testing && low.step(milliseconds(), r)) {
-            IOLog("A14 battery: almost empty, going to sleep\n");
-            root->receivePowerNotification(kIOPMSleepNow);
-        }
+        const auto what = testing ? low.Nothing : low.step(milliseconds(), r);
+        if (what) IOLog("A14 battery: %d%% %d mV, %s\n", r.percent, r.millivolts, what == low.Sleep ? "almost empty, going to sleep" : "empty");
+        if (what == low.Sleep && root) root->receivePowerNotification(kIOPMSleepNow);
+        if (what == low.ShutDown) a14_shut_down("battery empty");
         before = r;
         first = false;
     }
@@ -184,12 +187,13 @@ static unsigned mode = ~0u;
 extern "C" A14_RARE bool a14_battery_wanted(void) {
     mode = 1;
     PE_parse_boot_argn("a14-battery", &mode, sizeof mode);
-    return mode == 1 || mode == 3;
+    return mode == 1 || mode == 3 || mode == 4;
 }
-extern "C" bool a14_battery_ports(void) { return mode == 1; }
+extern "C" bool a14_battery_ports(void) { return mode == 1 || mode == 4; }
 
 // From one thread only. The first reading makes the service, so that macOS never sees a battery without values.
 extern "C" A14_RARE void a14_battery_took(const a14::BatteryReading *reading, const char *model) {
+    a14_cpu_on_battery(!reading->external);
     const bool first = !lock;
     if (first && !(lock = IOLockAlloc())) return;
     IOLockLock(lock);

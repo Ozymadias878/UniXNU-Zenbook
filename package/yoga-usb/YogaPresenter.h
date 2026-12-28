@@ -56,9 +56,11 @@ struct BeamBus {
     void sleep(uint32_t us) {
         uint64_t deadline;
         clock_interval_to_deadline(us, kMicrosecondScale, &deadline);
-        assert_wait_deadline(this, THREAD_UNINT, deadline);
+        // The usual kind of sleep may end up to a millisecond late, to save power, and that is longer than the time for a fast copy.
+        assert_wait_deadline_with_leeway(this, THREAD_UNINT, TIMEOUT_URGENCY_SYS_CRITICAL, deadline, 0);
         thread_block(THREAD_CONTINUE_NULL);
     }
+    void pause(uint32_t us) { IODelay(us); }
     template<class... T> void say(const char *format, T... values) { IOLog(format, values...); }
 
     // What a later version needs to show a picture where it is, without a copy: the layers in use, and whether the controller's addresses
@@ -212,8 +214,9 @@ struct YogaPresenter {
         const uint32_t us = microseconds(mach_absolute_time() - since);
         if (us > shiftMostUs) shiftMostUs = us;
         if (moved)
-            IOLog("A14 shift: %d,%d waited %llu s, dark=%u changed=%u of %u, a look takes up to %u us\n", shift.x, shift.y,
-                  planned ? (now - planned) / 1000000000 : 0ULL, unsigned(dark), shift.changed, a14::Shift::kSamples, shiftMostUs);
+            IOLog("A14 shift: %d,%d waited %llu s, dark=%u changed=%u of %u, before at most %u, a look takes up to %u us\n", shift.x, shift.y,
+                  planned ? (now - planned) / 1000000000 : 0ULL, unsigned(dark), shift.changed, a14::Shift::kSamples, shift.most, shiftMostUs);
+        if (moved) shift.most = 0;
     }
     // Copies rows until there are none left. The threads take turns, so that the picture grows from the top.
     void rows(unsigned index) {

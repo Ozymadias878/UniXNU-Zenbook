@@ -189,7 +189,7 @@ def adapt_transport():
 
 def adapt_ram_block(native):
     native = replace(native, '#include "SparseDisk.h"',
-                     '#include "SparseDisk.h"\n#include "YogaDataOverlay.h"\n#include "YogaDataStore.h"')
+                     '#include "SparseDisk.h"\n#include "YogaDataOverlay.h"\n#include "YogaDataStore.h"\n#include <sys/sysctl.h>\n#include <sys/errno.h>')
     native = replace(native, '  bool isBig = false;', '  bool isBig = false;\n  YogaDataOverlay yogaData;\n  YogaDataStore yogaStore;')
     native = replace(native, '  memcpy(native_ram_block_seed_sha256,seedHash,32);',
                      '''  if (isBig) yogaData.limit = max_mem / 5 * 2;
@@ -238,10 +238,12 @@ def adapt_ram_block(native):
     if (!saved) return;
     setProperty("YogaDataFileBytes", yogaStore.blocks * 4096ULL, 64);
     yogaSaved = this;
+    offerSpaceChoice();
     thread_t thread;
     if (kernel_thread_start(commitYogaStore, this, &thread) == KERN_SUCCESS) thread_deallocate(thread);
   }
   static NativeRamBlock *yogaSaved;
+  static void offerSpaceChoice();
   static YogaDataStore *savedStore() { return yogaSaved ? &yogaSaved->yogaStore : nullptr; }
   static void commitYogaStore(void *self, wait_result_t) {
     YogaDataStore &store = static_cast<NativeRamBlock *>(self)->yogaStore;
@@ -286,6 +288,30 @@ extern "C" void yoga_data_commit(void) {
   const bool ok = store.commit();
   printf("Yoga Data: %s, save %llu\\n", ok ? "everything is on the drive" : "the last changes are NOT on the drive", (unsigned long long)store.generation);
 }
+// How much of the disk has no room in its file on the drive, for a14_space_reserve (a14-honest-space.patch): what the store keeps for its
+// own leaves, roots and commits doesn't count as room. 0 without a file, or while the switch is off. The switch is "sysctl kern.a14_space=1",
+// byte 41 in the header of a14-adsp.bin, and counts from the next start on. The boot argument a14-space goes first.
+extern "C" int a14_drive_mark(uint32_t at, int value);
+extern "C" uint64_t yoga_data_shortfall(void) {
+  if (!NativeRamBlock::savedStore()) return 0;
+  uint32_t on = 0;
+  if (!PE_parse_boot_argn("a14-space", &on, sizeof(on))) on = a14_drive_mark(41, -1) == 1;
+  if (on != 1) return 0;
+  const YogaDataStore &store = *NativeRamBlock::savedStore();
+  const uint64_t margin = 1ULL << 18, kept = YogaDataStore::firstBlock + YogaDataStore::spareBlocks + store.cacheLimit + store.leafCount + store.rootCount + margin;
+  const uint64_t room = store.blocks > kept ? store.blocks - kept : 0;
+  return store.pages > room ? (store.pages - room) * 4096 : 0;
+}
+static int yoga_data_space_choice(struct sysctl_oid *oid, void *, int, struct sysctl_req *request) {
+  int value = a14_drive_mark(41, -1) == 1;
+  const int error = sysctl_handle_int(oid, &value, 0, request);
+  if (error || !request->newptr) return error;
+  if (value != 0 && value != 1) return EINVAL;
+  return a14_drive_mark(41, value) == value ? 0 : EIO;
+}
+static struct sysctl_oid yoga_data_space = SYSCTL_STRUCT_INIT(_kern, OID_AUTO, a14_space, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0,
+                                                             yoga_data_space_choice, "I", "macOS sees only the space that its file on the drive has: 1, from the next start on");
+void NativeRamBlock::offerSpaceChoice() { sysctl_register_oid(&yoga_data_space); }
 extern "C" void yoga_data_report(void) {
   if (!NativeRamBlock::savedStore()) return;
   const YogaDataStore &store = *NativeRamBlock::savedStore();
@@ -393,20 +419,21 @@ def main():
     includes += ['-I', str(adapted), '-I', str(yoga), '-I', str(ROOT / 'drivers/RamBlock')]
     sources = [base, adapted / 'NativeUfs.cpp', adapted / 'NativeRamBlock.cpp',
                adapted / 'SourceStorage.cpp', adapted / 'SourceRootPolicies.cpp',
-               reference / 'SourceRootBinding.cpp', yoga / 'YogaUsbTransport.cpp', yoga / 'YogaBootLog.cpp', yoga / 'YogaKeyEvents.cpp', yoga / 'YogaWatchdog.cpp',
+               reference / 'SourceRootBinding.cpp', yoga / 'YogaUsbTransport.cpp', yoga / 'YogaBootLog.cpp', yoga / 'YogaKeyEvents.cpp', yoga / 'YogaWatchdog.cpp', yoga / 'A14SystemVolume.cpp',
                nvme / 'A14Nvme.cpp',
                cdc / 'YogaUsbConsole.cpp', cdc / 'qcom-dwc3.c',
                yoga / 'xhci.c', yoga / 'usb_msc.c', ROOT / 'kits/VerifiedRoot/src/verified_root.c',
                ROOT / 'kits/VerifiedRoot/adapters/xnu_crypto.c', anchor]
     latency = None
 ''' + script[last:]
-    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'A14Nvme.cpp'):")
+    script = replace(script, "'NativeRamBlock.cpp'):", "'NativeRamBlock.cpp', 'YogaKeyEvents.cpp', 'YogaWatchdog.cpp', 'A14SystemVolume.cpp', 'A14Nvme.cpp'):")
     script = replace(script, '        if source == base:\n',
                      "        if source in (base, adapted / 'NativeUfs.cpp'):\n")
-    # The kernel's __TEXT has no room left for messages (kits/XnuPrelink), so those of the USB transport go where the Wi-Fi module's are.
+    # The kernel's __TEXT has no room left for messages (kits/XnuPrelink), so those of the USB transport go where the Wi-Fi module's are,
+    # and so do NativeUfs's tables (150 KB).
     script = replace(script, '        target.check_object(output.read_bytes(), source.name)\n',
                      '        target.check_object(output.read_bytes(), source.name)\n'
-                     f"        if source.parent in (yoga, nvme):\n            __import__('runpy').run_path({str(DEVICE / 'scripts/build-a14-wifi.py')!r})"
+                     f"        if source.parent in (yoga, nvme) or source.name == 'NativeUfs.cpp':\n            __import__('runpy').run_path({str(DEVICE / 'scripts/build-a14-wifi.py')!r})"
                      "['constants_to_data'](output)\n")
     script = replace(script, "    (out / 'root-policies.bin').write_bytes(bundle)",
                      f"    if len(bundle) > {POLICY_LIMIT}:\n"

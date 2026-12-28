@@ -1,0 +1,76 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8248,6 +8248,11 @@
+ 	cache_authorized = cache_authorized && native_union;
+ #endif
+ 	if (!cache_authorized) { error = EAUTH; goto done; }
++#if defined(XNU_OWNER_UNION_SYSTEMOS) && XNU_OWNER_UNION_SYSTEMOS && XNU_TARGET_OS_OSX
++	/* macOS is told that "/" is this volume, so it needs the root volume's role: without one Installer refuses every package. */
++	extern int a14_system_volume_role(dev_t under, dev_t over);
++	(void)a14_system_volume_role(root_device, actual);
++#endif
+ 	native_owner_cache_stage = 5;
+ #if !defined(XNU_OWNER_UNION_SYSTEMOS) || !XNU_OWNER_UNION_SYSTEMOS
+ 	if ((error = copyout(environment, environment_vector[0], strlen(environment) + 1)) != 0 ||
+--- a/bsd/vfs/kpi_vfs.c
++++ b/bsd/vfs/kpi_vfs.c
+@@ -760,6 +760,49 @@
+ 	return &mp->mnt_vfsstat;
+ }
+ 
++#if XNU_TARGET_OS_OSX
++/*
++ * The SystemOS volume that stands in for the root volume (native_union_identity) is an image that is full, and new files go to the
++ * Data volume. On a Mac both are in one container, so "/" has the size and the free space of the disk. Report the Data volume's
++ * for "/" too, or programs find no room for anything. Everything else, also the space the volume uses, stays its own.
++ */
++static void
++a14_union_space(mount_t mp, struct vfs_attr *vfa, vfs_context_t ctx)
++{
++	extern volatile dev_t native_owner_data_device;   /* kern_exec.c */
++	const dev_t device = native_owner_data_device;
++	vnode_t covered = mp->mnt_vnodecovered;
++	struct vfs_attr space;
++
++	if (device == NODEV || !(mp->mnt_flag & MNT_UNION) || covered == NULLVP || !(covered->v_flag & VROOT) ||
++	    covered->v_mount == NULL || !(covered->v_mount->mnt_flag & MNT_ROOTFS) ||
++	    !(VFSATTR_IS_ACTIVE(vfa, f_blocks) || VFSATTR_IS_ACTIVE(vfa, f_bfree) || VFSATTR_IS_ACTIVE(vfa, f_bavail))) {
++		return;
++	}
++	mount_t data = mount_lookupby_volfsid(device, 1);
++	if (data == NULL) {
++		return;
++	}
++	VFSATTR_INIT(&space);
++	VFSATTR_WANTED(&space, f_bsize);
++	VFSATTR_WANTED(&space, f_blocks);
++	VFSATTR_WANTED(&space, f_bfree);
++	VFSATTR_WANTED(&space, f_bavail);
++	if (VFS_GETATTR(data, &space, ctx) == 0 && VFSATTR_ALL_SUPPORTED(&space) && space.f_bsize == mp->mnt_vfsstat.f_bsize) {
++		if (VFSATTR_IS_SUPPORTED(vfa, f_blocks)) {
++			vfa->f_blocks = space.f_blocks;
++		}
++		if (VFSATTR_IS_SUPPORTED(vfa, f_bfree)) {
++			vfa->f_bfree = space.f_bfree;
++		}
++		if (VFSATTR_IS_SUPPORTED(vfa, f_bavail)) {
++			vfa->f_bavail = space.f_bavail;
++		}
++	}
++	vfs_unbusy(data);
++}
++#endif
++
+ int
+ vfs_getattr(mount_t mp, struct vfs_attr *vfa, vfs_context_t ctx)
+ {
+@@ -768,6 +811,9 @@
+ 	if ((error = VFS_GETATTR(mp, vfa, ctx)) != 0) {
+ 		return error;
+ 	}
++#if XNU_TARGET_OS_OSX
++	a14_union_space(mp, vfa, ctx);
++#endif
+ 
+ 	/*
+ 	 * If we have a filesystem create time, use it to default some others.

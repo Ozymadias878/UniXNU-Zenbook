@@ -5,6 +5,9 @@
 #include "A14Touchpad.h"
 #include <cstdio>
 #include <cstdlib>
+#include <array>
+#include <string>
+#include <utility>
 #include <vector>
 using namespace a14;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
@@ -146,6 +149,55 @@ static Sent decode(const uint8_t *b, uint32_t n) {   // as Linux hid-magicmouse.
     return s;
 }
 
+// Hands of 1 to 5 fingers in 0.1 mm, y from the top; what is expected is the thumb's place, or -1.
+static void thumbs() {
+    struct Hand { const char *what; int thumb; std::vector<std::pair<int, int>> at; };
+    const Hand hands[] = {
+        {"one finger", -1, {{600, 700}}},
+        {"two fingers side by side", -1, {{500, 350}, {700, 330}}},
+        {"two fingers at a slant", -1, {{500, 450}, {650, 300}}},
+        {"a thumb resting below one finger", 0, {{550, 710}, {400, 300}}},
+        {"a thumb resting below two fingers", 1, {{500, 450}, {450, 710}, {700, 430}}},
+        {"three fingers", -1, {{500, 360}, {700, 330}, {900, 380}}},
+        {"thumb and three fingers spread", 0, {{420, 630}, {500, 270}, {690, 220}, {870, 270}}},
+        {"thumb and three fingers together", 3, {{580, 390}, {650, 370}, {730, 390}, {560, 500}}},
+        {"the same with the left hand", 0, {{740, 500}, {580, 390}, {650, 370}, {730, 390}}},
+        {"thumb and four fingers spread", 0, {{360, 630}, {440, 300}, {600, 220}, {760, 230}, {930, 300}}},
+        {"thumb and four fingers together", 0, {{530, 500}, {550, 390}, {610, 360}, {690, 370}, {770, 410}}},
+        {"four fingers of a flat hand", -1, {{450, 380}, {630, 330}, {810, 330}, {990, 430}}},
+        {"four fingers, the little one far down", -1, {{450, 380}, {630, 330}, {810, 330}, {980, 510}}},
+        {"four fingers at a slant", -1, {{400, 260}, {570, 330}, {730, 430}, {880, 570}}},
+        {"four fingers in one column", -1, {{500, 200}, {500, 300}, {500, 400}, {500, 480}}},
+    };
+    for (const Hand &h : hands) {
+        TouchFrame::Touch t[5] = {};
+        for (size_t i = 0; i < h.at.size(); ++i) { t[i].id = uint8_t(i); t[i].x = h.at[i].first * 10; t[i].y = h.at[i].second * 10; }
+        const int got = thumbOf(t, uint32_t(h.at.size()));
+        if (got != h.thumb) printf("%s: %d\n", h.what, got);
+        CHECK(got == h.thumb);
+    }
+
+    // In the frames: the thumb's type is 1, it stays when the hand comes together, and a finger that lands much later does not take it away.
+    TrackpadFrames frames(12420, 7560);
+    std::vector<Sent> sent;
+    uint64_t us = 1000000;
+    uint16_t scan = 0;
+    const auto step = [&](std::vector<std::array<int, 3>> at) {
+        TouchFrame f;
+        f.count = uint32_t(at.size());
+        for (size_t i = 0; i < at.size(); ++i) { f.touch[i].id = uint8_t(at[i][0]); f.touch[i].x = at[i][1]; f.touch[i].y = at[i][2]; }
+        f.scan = scan = uint16_t(scan + 80);
+        frames.push(f, us += 8000, [&](const uint8_t *p, uint32_t n) { sent.push_back(decode(p, n)); });
+    };
+    const auto types = [&] { std::string s; for (const Seen &f : sent.back().fingers) s += char('0' + f.type); return s; };
+    step({{0, 5000, 2700}}); CHECK(types() == "2");
+    step({{0, 5000, 2700}, {1, 4200, 6300}}); CHECK(types() == "21");
+    step({{0, 5000, 2700}, {1, 4200, 6300}, {2, 6900, 2200}, {3, 8700, 2700}}); CHECK(types() == "2145");
+    for (int i = 0; i < 20; ++i) step({{0, 5000, 2700}, {1, 4200, 6300}, {2, 6900, 2200}, {3, 8700, 2700}});
+    step({{0, 5800, 3900}, {1, 5600, 4000}, {2, 6500, 3700}, {3, 7300, 3900}}); CHECK(types() == "2145");
+    step({}); step({{4, 4200, 7000}}); CHECK(types() == "2");   // a new touch starts anew
+}
+
 static void touchpad() {
     TouchpadLayout l;
     CHECK(parseTouchpad(pixart, sizeof pixart, l) && l.touches() && l.mouse());
@@ -158,7 +210,7 @@ static void touchpad() {
 
     TouchFrame f;
     auto r = padReport({{0, 3, 3911, 2382}, {1, 2, 5, 5}, {2, 1, 9, 9}}, true, 0x1234);   // a finger, a palm, one just lifted
-    CHECK(readTouches(l, r.data(), uint32_t(r.size()), f) && f.count == 1 && f.button && f.scan == 0x1234);
+    CHECK(readTouches(l, r.data(), uint32_t(r.size()), f) && f.count == 1 && f.button && f.scan == 0x1234 && f.palms == 2);
     CHECK(f.touch[0].id == 0 && f.touch[0].x == 12420 && f.touch[0].y == 7560);
     CHECK(readTouches(l, r.data(), 9, f) && !readTouches(l, r.data(), 1, f));
     r[0] = 1; CHECK(!readTouches(l, r.data(), uint32_t(r.size()), f));
@@ -242,6 +294,30 @@ static void touchpad() {
     for (unsigned i = 0; i <= 10; ++i) feed({{1, 3, 3000, 1200}, {2, 3, uint16_t(100 + 31 * i), 100}}, true);
     CHECK(buttons == 1 && x > 100);                          // one finger holds, another drags
     feed({}); CHECK(buttons == 0);
+    // A thumb that presses while a finger points is the left button, two fingers beside each other are the right one.
+    feed({{1, 3, 2000, 700}, {2, 3, 1800, 1900}}, true); CHECK(buttons == 1);
+    feed({}); CHECK(buttons == 0);
+    feed({{1, 3, 2000, 700}, {2, 3, 2500, 900}}, true); CHECK(buttons == 2);
+    feed({});
+    feed({{1, 3, 2000, 700}, {2, 3, 2500, 900}, {3, 3, 1800, 1900}}, true); CHECK(buttons == 2);
+    feed({});
+    // The other choices of Settings.
+    feed({{1, 3, 3700, 2200}}, true); CHECK(buttons == 1);
+    feed({});
+    m.rule.width = int32_t(l.width); m.rule.height = int32_t(l.height);
+    m.rule.two = false; m.rule.corner = ClickRule::RightCorner;
+    feed({{1, 3, 3700, 2200}}, true); CHECK(buttons == 2);
+    feed({});
+    feed({{1, 3, 200, 2200}}, true); CHECK(buttons == 1);
+    feed({});
+    feed({{1, 3, 3700, 900}}, true); CHECK(buttons == 1);
+    feed({});
+    feed({{1, 3, 2000, 700}, {2, 3, 2500, 900}}, true); CHECK(buttons == 1);
+    feed({});
+    m.rule.corner = ClickRule::LeftCorner;
+    feed({{1, 3, 200, 2200}}, true); CHECK(buttons == 2);
+    feed({});
+    m.rule = ClickRule();
     m.reset(); x = y = w = 0;
     const uint8_t plain[] = {1, 2, 0xfe, 3, 0xff};         // the pad's own mouse mode
     m.motion(l, plain, sizeof plain); us += 8000; drain();
@@ -285,11 +361,12 @@ static void presses() {
             else seen[f.id].state = 0;
         }
     };
-    const auto step = [&](std::vector<TouchFrame::Touch> at, bool pressed, unsigned times = 1) {
+    const auto step = [&](std::vector<TouchFrame::Touch> at, bool pressed, unsigned times = 1, uint16_t palms = 0) {
         for (; times; --times, us += 8000) {
             TouchFrame f, idle;
             for (const TouchFrame::Touch &t : at) f.touch[f.count++] = t;
             f.button = pressed;
+            f.palms = palms;
             f.scan = uint16_t(us / 100);
             frames.push(held.follow(f, us), us, send);
             for (unsigned ms = 1; ms < 8; ++ms) if (held.waiting(us + ms * 1000, idle)) frames.push(idle, us + ms * 1000, send);
@@ -328,6 +405,86 @@ static void presses() {
     step({}, false); CHECK(!down && taps == 1 && touches == 4);                // too long for a tap: ends at once
     step({}, true, 5); step({}, false); rest(600); CHECK(!down && touches == 4 && buttons == 5);   // a press without a finger
     step({{0, 5000, 5000}}, false, 5); step({}, false); CHECK(!down && taps == 2);
+    // A hand that the pad takes for a finger first: no tap. A tap beside a hand that rests there stays one.
+    step({{0, 500, 7000}}, false, 5); step({}, false, 5, 1); CHECK(down == 1 && held.palms == 1);
+    step({}, false); rest(600); CHECK(!down && taps == 2);
+    step({}, false, 100, 1); step({{1, 5000, 3000}}, false, 6, 1); step({}, false, 1, 1); CHECK(!down && taps == 3);
+    step({}, false, 100, 1); CHECK(taps == 3 && held.palms == 1);
+}
+
+// Palms on the pad while someone types.
+static void typing() {
+    constexpr uint64_t ms = 1000;
+    struct Run {
+        TypingGuard g;
+        HeldTouches h{12420, 7560};
+        uint64_t key = 0; bool several = false;
+        TouchFrame at(uint64_t us, std::vector<TouchFrame::Touch> t, bool button = false) {
+            TouchFrame f;
+            for (const auto &x : t) f.touch[f.count++] = x;
+            f.button = button;
+            g.filter(f, us, key, several);
+            return f;
+        }
+    };
+    const uint64_t t0 = 5000 * ms;
+    {   // nobody types: nothing changes
+        Run r;
+        CHECK(r.at(t0, {{1, 6000, 3000}}).count == 1);
+        r.key = t0 - 600 * ms; r.several = true;
+        r.at(t0 + ms, {});
+        TouchFrame f = r.at(t0 + 5 * ms, {{1, 6000, 3000}}, true);
+        CHECK(f.count == 1 && f.button && !f.noTap && !r.g.touches && !r.g.presses);
+    }
+    {   // a palm that lands between keys, presses, and leaves
+        Run r; r.key = t0; r.several = true;
+        for (unsigned i = 0; i < 300; i += 5) {
+            if (i % 100 == 0) r.key = t0 + i * ms;
+            const TouchFrame f = r.at(t0 + (i + 40) * ms, {{2, 2000, int32_t(4000 + i)}}, i > 100 && i < 200);
+            CHECK(!f.count && !f.button);
+        }
+        CHECK(!r.at(t0 + 345 * ms, {}).count && r.g.touches == 1 && r.g.presses == 1);
+    }
+    {   // one key alone: a finger that lands 250 ms later is one, also for a tap and a press
+        Run r; r.key = t0;
+        const TouchFrame f = r.at(t0 + 250 * ms, {{1, 6000, 3000}}, true);
+        CHECK(f.count == 1 && f.button && !f.noTap);
+    }
+    {   // a finger that lands right after the last word points as soon as the typing is over, but is no tap
+        Run r; r.key = t0; r.several = true;
+        CHECK(!r.at(t0 + 400 * ms, {{1, 6000, 3000}}).count);
+        const TouchFrame f = r.at(t0 + 505 * ms, {{1, 6010, 3000}});
+        CHECK(f.count == 1 && f.noTap);
+        CHECK(r.at(t0 + 600 * ms, {{1, 6500, 3000}}, true).button);
+    }
+    {   // a palm that stays after the typing: hidden while it rests, a finger once it moves on purpose
+        Run r; r.key = t0; r.several = true;
+        r.at(t0 + 10 * ms, {{1, 6000, 5000}});
+        r.key = t0 + 100 * ms;
+        for (unsigned i = 0; i < 9; ++i) CHECK(!r.at(t0 + (700 + 10 * i) * ms, {{1, int32_t(6000 + 100 * i), 5000}}).count);
+        CHECK(r.at(t0 + 800 * ms, {{1, 7200, 5000}}).count == 1);
+    }
+    {   // a finger that points already goes on when a key comes, and its short touch is no tap
+        Run r;
+        CHECK(!r.at(t0, {{1, 6000, 3000}}).noTap);
+        r.key = t0 + 20 * ms;
+        TouchFrame f = r.at(t0 + 30 * ms, {{1, 6050, 3000}});
+        CHECK(f.count == 1 && f.noTap);
+        r.h.follow(f, t0 + 30 * ms);
+        r.h.follow(r.at(t0 + 50 * ms, {}), t0 + 50 * ms);
+        TouchFrame out;
+        CHECK(r.h.waiting(t0 + 400 * ms, out) && out.count == 1);          // still down for macOS, so no tap
+        CHECK(r.h.waiting(t0 + 600 * ms, out) && !out.count);
+        CHECK(!r.at(t0 + 60 * ms, {{1, 6000, 3000}}, true).button);        // and no press right after a key
+    }
+    {   // a press that began before a key stays one
+        Run r;
+        r.at(t0, {{1, 6000, 3000}});
+        CHECK(r.at(t0 + ms, {{1, 6000, 3000}}, true).button);
+        r.key = t0 + 50 * ms; r.several = true;
+        CHECK(r.at(t0 + 60 * ms, {{1, 6200, 3000}}, true).button);
+        CHECK(!r.at(t0 + 70 * ms, {{1, 6200, 3000}}).button);
+    }
 }
 
 int main() {
@@ -359,7 +516,9 @@ int main() {
     m.reg[GeniFwRevision / 4] = 1u << 8; CHECK(!bus.init());    // an engine that runs SPI
     m.reg[GeniFwRevision / 4] = 3u << 8; m.reg[GeniIfDisable / 4] = 1; CHECK(!bus.init());   // DMA only
     std::puts("A14 HID over I2C PASS");
+    thumbs();
     touchpad();
     presses();
+    typing();
     std::puts("A14 touchpad PASS");
 }

@@ -2,8 +2,10 @@
 // Host test of package/yoga-usb/A14CpuPower.h:
 //   g++ -std=c++20 -Wall -Wextra -fsanitize=address,undefined -I package/yoga-usb tests/a14-cpu-power.cpp -o /tmp/a14-cpu-power && /tmp/a14-cpu-power
 #include "A14CpuPower.h"
+#include <atomic>
 #include <cassert>
 #include <cstdio>
+#include <thread>
 #include <vector>
 
 // CPUCP: it looks at the page when the bell rings and answers some waits later.
@@ -182,8 +184,9 @@ static void pace() {
 
 // The start of work after a pause, as the kernel sees it: no interrupt comes while a core computes, except the looks that soonUs asks for.
 // Answers how much of the highest speed there was in the first `ms`, in percent. slow: the others of the cluster are not all resting.
-static uint32_t burst(bool early, uint32_t ms, bool others, uint32_t *looks = nullptr) {
+static uint32_t burst(bool early, uint32_t ms, bool others, uint32_t *looks = nullptr, bool runs = true, bool battery = false) {
     Run r;
+    r.pace.saver = battery;
     r.pace.early = early;
     r.go(400, [](uint32_t) { return false; });
     uint64_t done = 0;
@@ -192,7 +195,9 @@ static uint32_t burst(bool early, uint32_t ms, bool others, uint32_t *looks = nu
         for (auto &x : r.rest) x += 200000;
         r.pace.now = r.pace.woke(r.us, r.rest);
     }
-    uint64_t at = r.us + r.pace.soonUs(r.us);
+    const uint64_t from = r.us;
+    const auto run = [&] { return runs ? r.us - from : 0; };
+    uint64_t at = r.us + (runs ? r.pace.soonUs(r.us, 0) : r.pace.soonUs(r.us));
     const uint32_t top = r.speeds.khz[11];
     for (uint32_t i = 0; i < ms * 10; ++i) {
         r.us += 100;
@@ -200,8 +205,8 @@ static uint32_t burst(bool early, uint32_t ms, bool others, uint32_t *looks = nu
         done += r.speeds.khz[r.pace.now];
         if (r.pace.early && at && r.us >= at) {
             if (looks) ++*looks;
-            if (r.pace.due(r.us)) r.pace.now = r.pace.look(r.us, r.rest);
-            const uint32_t next = r.pace.soonUs(r.us);
+            if (r.pace.due(r.us, run())) r.pace.now = r.pace.look(r.us, r.rest, run());
+            const uint32_t next = runs ? r.pace.soonUs(r.us, run()) : r.pace.soonUs(r.us);
             at = next ? r.us + next : 0;
         }
     }
@@ -211,9 +216,29 @@ static uint32_t burst(bool early, uint32_t ms, bool others, uint32_t *looks = nu
 static void bursts() {
     uint32_t looks = 0;
     const uint32_t before = burst(false, 10, false), now = burst(true, 10, false, &looks), others = burst(true, 10, true);
-    printf("first 10 ms after a pause: %u%% of the highest speed without early looks, %u%% with them (%u looks), %u%% beside another core\n",
-           before, now, looks, others);
-    assert(before < 60 && now >= 93 && looks <= 3 && others >= 75);
+    const uint32_t averaged = burst(true, 10, true, nullptr, false), battery = burst(true, 10, true, nullptr, true, true);
+    printf("first 10 ms after a pause: %u%% of the highest speed without early looks, %u%% with them (%u looks), %u%% beside another core, "
+           "%u%% there from the cluster's average alone, %u%% there on battery\n", before, now, looks, others, averaged, battery);
+    assert(before < 60 && now >= 93 && looks <= 3 && others >= 93 && averaged < 85 && battery < 85);
+    // Pieces of work shorter than kRunUs beside another core leave the speed low, and one of 1 ms keeps it up for 20 ms only.
+    Run q;
+    q.pace.early = true;
+    q.go(400, [](uint32_t) { return false; });
+    const auto piece = [&](uint64_t work, uint64_t pause) {
+        for (uint64_t run = 0; run < work; run += 100) {
+            q.us += 100;
+            for (uint32_t c = 1; c < 4; ++c) q.rest[c] += 100;
+            if (q.pace.due(q.us, run + 100)) q.pace.now = q.pace.look(q.us, q.rest, run + 100);
+        }
+        q.us += pause;
+        for (auto &x : q.rest) x += pause;
+        if (q.pace.due(q.us, 0)) q.pace.now = q.pace.look(q.us, q.rest, 0);
+    };
+    for (unsigned i = 0; i < 500; ++i) { piece(200, 1800); assert(q.pace.now == 0); }
+    piece(1000, 3000);
+    assert(q.pace.now == 11);
+    for (unsigned i = 0; i < 25; ++i) piece(100, 3900);
+    assert(q.mhz() < 1000);
     // Small work after each long rest stays at the speed it starts with, and one long piece does not keep the highest one.
     Run r;
     r.pace.early = true;
@@ -252,6 +277,81 @@ static void bursts() {
     assert(p.pace.soonUs(p.us) == 3000);
 }
 
+// Two threads that hand a piece of work to each other, each on its own core, as an app and WindowServer do. `across`: in different clusters.
+// Every piece takes 2 us at the highest speed and 1 us to arrive. Answers the clock of cluster 0 after 300 ms, in MHz.
+static uint32_t handovers(bool shared, bool across, bool battery, uint32_t pauseUs = 0) {
+    Run r[2];
+    a14::CoreRest core[8];
+    a14::GroupRest group[2], everybody;
+    uint64_t t = 1000 * 24, next[2] = {0, 0};
+    const auto begin = [&](uint32_t i) { if (group[i / 4].begin(t, 4)) (void)everybody.begin(t, 2); core[i].begin(t); };
+    const auto end = [&](uint32_t i) { if (group[i / 4].end(t, 4, 50 * 24)) (void)everybody.end(t, 2, 50 * 24); (void)core[i].end(t, 600 * 24); };
+    for (uint32_t i = 0; i < 8; ++i) begin(i);
+    for (auto &x : r) { x.pace.early = true; x.pace.saver = battery; x.pace.now = 11; x.pace.held = x.speeds.khz[11]; }
+    for (uint32_t n = 0; t < 301000 * 24; ++n) {
+        const uint32_t i = n & 1 ? (across ? 4 : 1) : 0, c = i / 4;
+        end(i);
+        t += uint64_t(2 * 24) * r[c].speeds.khz[11] / r[c].speeds.khz[r[c].pace.now];
+        const uint64_t us = t / 24;
+        if (us >= next[c]) {
+            uint64_t rest[4], quiet[2] = {group[c].total / 24, everybody.total / 24};
+            for (uint32_t k = 0; k < 4; ++k) rest[k] = core[4 * c + k].soFar(t) / 24;
+            if (r[c].pace.due(us)) r[c].pace.now = r[c].pace.look(us, rest, 0, shared ? quiet : nullptr);
+            next[c] = us + 500;
+        }
+        begin(i);
+        t += 24 + (n % 100 == 99 ? pauseUs * 24 : 0);
+    }
+    return r[0].mhz();
+}
+static void chains() {
+    const uint32_t before = handovers(false, false, false), same = handovers(true, false, false), across = handovers(true, true, false);
+    const uint32_t battery = handovers(true, false, true), rare = handovers(true, false, false, 5000);
+    printf("work that goes from core to core: %u MHz from each core alone, %u together, %u between clusters, %u on battery, %u when it is rare\n",
+           before, same, across, battery, rare);
+    assert(before == 710 && same >= 3000 && across >= 3000 && battery >= 2000 && battery < 2600 && rare <= 1000);
+    // The order in which two cores say that they begin and end doesn't matter.
+    a14::GroupRest g;
+    (void)g.end(100, 2, 0);
+    assert(!g.begin(100, 2) && (g.state & 0xff) == 0);
+    assert(!g.begin(200, 2) && g.begin(300, 2) && g.end(1000, 2, 700) && g.total == 700);
+    assert(g.begin(2000, 2) && g.end(2600, 2, 700) && g.total == 700);
+    // Eight cores at once: nobody gets lost, and the time without work is never more than there was.
+    a14::GroupRest group[2], everybody;
+    std::vector<std::thread> cores;
+    std::atomic<uint64_t> clock{1};
+    for (uint32_t i = 0; i < 8; ++i) cores.emplace_back([&, i] {
+        for (uint32_t n = 0; n < 200000; ++n) {
+            if (group[i / 4].begin(++clock, 4)) (void)everybody.begin(++clock, 2);
+            if (group[i / 4].end(++clock, 4, 0)) (void)everybody.end(++clock, 2, 0);
+        }
+    });
+    for (auto &x : cores) x.join();
+    assert(!(group[0].state & 0xff) && !(group[1].state & 0xff) && !(everybody.state & 0xff));
+    assert(group[0].total <= clock && group[1].total <= clock && everybody.total <= clock);
+}
+
+// On battery: the highest speeds only for work without a pause.
+static void saver() {
+    Run r;
+    r.pace.early = r.pace.saver = true;
+    const uint32_t cap = r.speeds.khz[r.speeds.atLeast(r.speeds.khz[11] / 100 * 76)] / 1000;
+    assert(cap < 2600);
+    for (int i = 0; i < 100; ++i) {                             // 8 ms of work for every picture
+        r.go(16, [](uint32_t ms) { return ms < 8; });
+        assert(r.mhz() <= cap);
+    }
+    uint32_t ms = 0;
+    for (; r.pace.now != 11 && ms < 100; ++ms) r.go(1, [](uint32_t) { return true; });
+    assert(ms >= 8 && ms <= 24);
+    r.go(500, [](uint32_t) { return true; });
+    assert(r.pace.now == 11);
+    r.go(200, [](uint32_t) { return false; });
+    r.pace.saver = false;                                       // the charger is in: as before
+    for (ms = 0; r.pace.now != 11 && ms < 100; ++ms) r.go(1, [](uint32_t) { return true; });
+    assert(ms <= 8);
+}
+
 static void rest() {
     a14::CoreRest r;
     assert(r.deep(~0ull, 600) && !r.deep(599, 600));
@@ -274,6 +374,8 @@ int main() {
     questions();
     pace();
     bursts();
+    chains();
+    saver();
     rest();
     puts("a14-cpu-power: PASS");
 }

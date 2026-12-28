@@ -18,7 +18,9 @@
 #include "A14Adsp.h"
 #include "A14Battery.h"
 #include "A14PortTalk.h"
+#include "A14PdChip.h"
 #include "A14ChargeLog.h"
+#include "A14HdmiSound.h"
 #include "A14Headphones.h"
 #include "A14Rpmh.h"
 #include "A14Smem.h"
@@ -38,8 +40,11 @@ extern "C" void CleanPoC_DcacheRegion(vm_offset_t va, size_t length);
 extern "C" bool yoga_safe_mmio_rd32(const volatile uint32_t *addr, uint32_t *out, uint64_t *fault_esr);
 extern "C" bool yoga_safe_mmio_wr32(volatile uint32_t *addr, uint32_t val, uint64_t *fault_esr);
 extern "C" bool a14_sound_publish(void);  // A14SoundService.cpp
+extern "C" void a14_sound_news(void);
 extern "C" bool a14_battery_wanted(void);  // A14BatteryService.cpp
 extern "C" bool a14_battery_ports(void);
+extern "C" { uint32_t a14_ports_video; }  // a screen on the second USB-C port, for A14Hdmi.cpp (A14PortTalk.h, `screen`)
+extern "C" uint32_t a14_ports_dock;       // A14Ports.cpp: a USB device is on the second USB-C port
 extern "C" void a14_battery_took(const a14::BatteryReading *reading, const char *model);
 extern "C" volatile uint64_t a14_asleep_ticks;  // YogaUsbTransport.cpp: grows with every sleep
 extern "C" bool a14_sound_mark(bool on) __attribute__((weak));  // YogaUsbTransport.cpp: leaves sound out at the next start
@@ -242,6 +247,10 @@ using Jack = a14::Headphones<SpeakerRegisters>;
 Player *player;      // all stay
 Recorder *recorder;
 Jack *jack;
+using Screen = a14::HdmiSound<SpeakerRegisters>;
+Screen *screen;
+// From A14Hdmi.cpp, which may come first. named: such a screen is there; offered: and its link is up.
+struct { bool (*lanes)(bool); char name[16]; uint32_t named, offered; } hdmi;
 constexpr uint32_t kMacRecords = 1, kTestRecords = 2, kTestMs = 1500;  // who wants the microphones; the test only logs how loud it is
 
 // The audio processor's way to our memory.
@@ -269,7 +278,8 @@ struct SoundLink {
     // The battery's channel. Its longest answer has 740 bytes.
     static constexpr uint32_t kBatteryIntent = 1024, kBatteryIntents = 16;
     a14::BatteryTalk battery;
-    uint32_t batteryShown, batteryBeat, rareShown;
+    uint32_t batteryShown, batteryBeat, rareShown, linesShown;
+    bool chipsNow;
     bool batteryWoke;
     a14::PortTalk ports;                    // the USB-C ports, on the same channel
     uint32_t portWords[a14::PortTalk::kMostBytes / 4], portBytes;
@@ -313,7 +323,9 @@ A14_RARE void batteryGot(void *context, QcomGlinkChannel *, const uint8_t *data,
     uint32_t owner = 0;
     if (length >= 12) memcpy(&owner, data, 4);
     const bool rare = owner != a14::BatteryTalk::kOwner && owner != a14::PortTalk::kOwner && link->rareShown++ < 40;
-    if (link->batteryShown++ < 12 || rare) {
+    // What each USB-C port's lines are for, whenever that changes: with a screen or a dock it says which pins the picture has to go to.
+    const bool lines = link->ports.differs(data, length) && link->linesShown++ < 100;
+    if (link->batteryShown++ < 12 || rare || lines) {
         uint32_t w[11] = {};
         memcpy(w, data, length < sizeof w ? length : sizeof w);
         IOLog("A14 battery: at %u ms %u bytes from %u: %x %x, %x %x %x %x %x %x %x %x\n", link->ms, length, w[0], w[1], w[2], w[3], w[4], w[5],
@@ -322,6 +334,7 @@ A14_RARE void batteryGot(void *context, QcomGlinkChannel *, const uint8_t *data,
     if (const uint32_t which = link->ports.answer(data, length)) {
         const a14::PortStatus &p = link->ports.port[which - 1];
         if (link->ms > a14::ChargeLog::kStartMs) link->chargeLog.look(link->ms);
+        link->chipsNow = true;                                  // the chips are printed with every announcement
         IOLog("A14 battery: at %u ms USB-C port %u connected=%u gives=%u power=%u partner=%u agreed=%x charging=%u, raw %x %x\n", link->ms, which,
               unsigned(p.connected()), unsigned(p.gives()), p.mode(), p.partner(), p.request(), p.charging(), p.word[0], p.word[2]);
     }
@@ -355,6 +368,7 @@ A14_RARE void linkGot(void *context, QcomGlinkChannel *, const uint8_t *data, ui
     memcpy(words, data, 4 * count);
     if (player && player->graph().answer(words, length / 4)) return;
     if (recorder && recorder->answer(words, length / 4)) return;
+    if (screen && screen->answer(words, length / 4)) return;
     const bool ours = link->sound.answer(link->ms, words, length / 4);
     // The framework may say "not yet" many times.
     if (link->sound.step == step && ours && link->sound.asks % 10 != 1) return;
@@ -384,9 +398,9 @@ A14_RARE void startPlayer(bool headphones)
     using G = a14::SoundGraph;
     if (a14_low_block_size < 0x10000) return;
     const uint64_t at = a14_low_block_base + a14_low_block_size - G::kRoom, heardAt = at - G::kRoom, earAt = heardAt - G::kRoom,
-                   headsetAt = earAt - G::kRoom;
-    auto *memory = static_cast<uint32_t *>(IOMalloc(2 * 4 * a14::SoundRing::kFrames));
-    struct All { SpeakerRegisters registers; Player player; Recorder recorder; Jack jack; };
+                   headsetAt = earAt - G::kRoom, hdmiAt = headsetAt - G::kRoom;
+    auto *memory = static_cast<uint32_t *>(IOMalloc(3 * 4 * a14::SoundRing::kFrames));
+    struct All { SpeakerRegisters registers; Player player; Recorder recorder; Jack jack; Screen screen; };
     auto *fresh = static_cast<All *>(IOMalloc(sizeof(All)));
     if (!memory || !fresh) return;
     new (&fresh->registers) SpeakerRegisters();
@@ -395,18 +409,73 @@ A14_RARE void startPlayer(bool headphones)
     new (&fresh->recorder) Recorder(fresh->registers, heardAt, reinterpret_cast<uint32_t *>(phystokv(heardAt)), headsetAt,
                                     reinterpret_cast<uint32_t *>(phystokv(headsetAt)),
                                     memory + a14::SoundRing::kFrames);
+    new (&fresh->screen) Screen(fresh->registers, hdmiAt, reinterpret_cast<uint32_t *>(phystokv(hdmiAt)), memory + 2 * a14::SoundRing::kFrames);
     const bool open = openMemory() && fresh->registers.open();
     if (open) {
         fresh->recorder.wanted = kTestRecords;
         if (headphones) openJack(new (&fresh->jack) Jack(fresh->registers));
         fresh->player.jack = fresh->recorder.jack = jack;
         __atomic_store_n(&recorder, &fresh->recorder, __ATOMIC_RELEASE);
+        __atomic_store_n(&screen, &fresh->screen, __ATOMIC_RELEASE);
         __atomic_store_n(&player, &fresh->player, __ATOMIC_RELEASE);
     }
     IOLog("A14 audio: speakers offered to macOS=%u\n", unsigned(open && a14_sound_publish()));
 }
 
 A14_RARE void linkBell(void *bells) { static_cast<Window *>(bells)->write(0xc, 3 << 16); }  // the audio processor's, for messages
+
+// The SPMI arbiter, for looking at the power delivery chips (A14PdChip.h). Without a mapping, or after a fault, a read says 0.
+struct ChipWindows {
+    static constexpr uint32_t kBase[3] = {0x0c400000, 0x0c432000, 0x0c440000}, kBytes[3] = {0x3000, 0x1000, 0x8000};
+    volatile uint32_t *at[3] = {};
+    volatile uint32_t *find(uint32_t address) const {
+        for (unsigned i = 0; i < 3; ++i) if (address - kBase[i] < kBytes[i] && at[i]) return at[i] + (address - kBase[i]) / 4;
+        return nullptr;
+    }
+    uint32_t read(uint32_t address) const {
+        uint32_t value = 0;
+        uint64_t esr = 0;
+        auto *reg = find(address);
+        return reg && yoga_safe_mmio_rd32(reg, &value, &esr) ? value : 0;
+    }
+    void write(uint32_t address, uint32_t value) const {
+        uint64_t esr = 0;
+        if (auto *reg = find(address)) (void)yoga_safe_mmio_wr32(reg, value, &esr);
+    }
+    void delay(uint32_t us) const { IODelay(us); }
+};
+constinit ChipWindows chipWindows = {};
+constinit a14::PdChips<ChipWindows> pdChips(chipWindows);
+
+A14_RARE void openPdChips()
+{
+    for (unsigned i = 0; i < 3; ++i) {
+        IODeviceMemory *memory = IODeviceMemory::withRange(ChipWindows::kBase[i], ChipWindows::kBytes[i]);
+        IOMemoryMap *map = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;     // for good
+        OSSafeReleaseNULL(memory);
+        if (!map) return;
+        chipWindows.at[i] = reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress());
+    }
+    const uint32_t found = pdChips.find();
+    IOLog("A14 battery: %u power delivery chips, devices %x %x %x, owners %u %u %u, Type-C parts %u %u %u\n", found, pdChips.device[0],
+          pdChips.device[1], pdChips.device[2], pdChips.owner[0], pdChips.owner[1], pdChips.owner[2], unsigned(pdChips.has[0][1]),
+          unsigned(pdChips.has[1][1]), unsigned(pdChips.has[2][1]));
+}
+
+A14_RARE void lookAtPdChips(uint32_t ms)
+{
+    const uint64_t from = mach_absolute_time();
+    const uint32_t before = pdChips.lines;
+    pdChips.look([ms](uint32_t device, const a14::PdChips<ChipWindows>::Reading &r) {
+        IOLog("A14 battery: at %u ms chip %x: 40=%02x 46=%02x 48=%02x 4a=%02x 4b=%02x 4c=%02x, Type-C 06=%02x 08=%02x 09=%02x 0b=%02x, failed=%x why=%u\n",
+              ms, device, r.byte[0], r.byte[1], r.byte[2], r.byte[3], r.byte[4], r.byte[5], r.byte[6], r.byte[7], r.byte[8], r.byte[9], r.failed,
+              r.why);
+    });
+    if (before == pdChips.lines || pdChips.lines % 16) return;
+    uint64_t ns = 0;                                    // now and then, what a look costs
+    absolutetime_to_nanoseconds(mach_absolute_time() - from, &ns);
+    IOLog("A14 battery: that look at the chips took %llu us, look %u\n", ns / 1000, pdChips.looks);
+}
 
 A14_RARE void talk(void *, wait_result_t)
 {
@@ -446,6 +515,9 @@ A14_RARE void talk(void *, wait_result_t)
             const uint64_t start = mach_absolute_time();
             uint32_t question[a14::SoundGraph::kMost], words = 0, reported = 0, testing = 0, looked = 0;
             bool started = false;
+            uint32_t chipsAt = 0;
+            bool videoSaid = false;
+            if (logChannel) openPdChips();
             // The processor may block when nobody reads its messages, so this goes on, but slowly.
             for (;;) {
                 uint64_t ns;
@@ -453,10 +525,19 @@ A14_RARE void talk(void *, wait_result_t)
                 link->ms = uint32_t(ns / 1000000);
                 (void)qcom_glink_poll(&link->glink);
                 const bool quick = link->ports.quick(link->ms);
+                // The chips, every pass while a port is busy (3 ms) and once a second otherwise; only changes are printed.
+                if (link->chipsNow) {
+                    link->chipsNow = false;
+                    pdChips.mark();
+                    chipsAt = link->ms - 1000;
+                }
+                if (pdChips.chips && (quick || link->ms - chipsAt >= 1000)) {
+                    chipsAt = link->ms;
+                    lookAtPdChips(link->ms);
+                }
                 if (link->ports.awake(link->ms)) linkBell(&bells);          // nothing new for it, only so that it doesn't go to sleep
-                const uint32_t way = link->ports.way();
-                if (way == 2 && link->ports.looping(link->ms) && link->ports.loops % a14::PortTalk::kWayRounds == 3 && link->chargeLog.close(link->ms))
-                    IOLog("A14 charge log: closely from %u ms, the charger's round %u\n", link->ms, link->ports.loops);
+                if (link->ports.fresh() && !link->chargeLog.closely(link->ms) && link->chargeLog.close(link->ms))    // the first talk with a charger is the one that can work
+                    IOLog("A14 charge log: closely from %u ms, a charger was plugged in\n", link->ms);
                 if (batteryChannel && batteryChannel->up) {
                     if (const uint64_t sum = a14_asleep_ticks; slept != sum) {
                         uint64_t hz;
@@ -470,14 +551,20 @@ A14_RARE void talk(void *, wait_result_t)
                     if (!batteryWords) batteryWords = link->battery.next(link->ms, batteryQuestion);
                     if (batteryWords && qcom_glink_send(&link->glink, batteryChannel, batteryQuestion, 4 * batteryWords) != QcomGlinkAgain)
                         batteryWords = 0;
+                    if (__atomic_load_n(&a14_ports_dock, __ATOMIC_RELAXED)) link->ports.wantVideo();
+                    __atomic_store_n(&a14_ports_video, link->ports.screen, __ATOMIC_RELEASE);
+                    if (!videoSaid && link->ports.videoAsked()) {
+                        videoSaid = true;
+                        IOLog("A14 battery: at %u ms asked for the talk about video on the USB-C ports\n", link->ms);
+                    }
                     if (!link->portBytes && a14_battery_ports()) link->portBytes = link->ports.next(link->ms, link->portWords);
                     if (link->portBytes && qcom_glink_send(&link->glink, batteryChannel, link->portWords, link->portBytes) != QcomGlinkAgain)
                         link->portBytes = 0;
                 }
                 if (logChannel && logChannel->up) {                         // printing takes time, so it mostly waits until the ports are quiet
                     if (!logWords) {
-                        const bool ask = !quick || link->chargeLog.closely(link->ms);
-                        logWords = link->chargeLog.next(link->ms, logQuestion, a14::PortTalk::verbose(way), link->ports.load(link->ms), ask);
+                        const bool ask = !quick || link->chargeLog.closely(link->ms) || link->chargeLog.dock(link->ms);
+                        logWords = link->chargeLog.next(link->ms, logQuestion, link->ports.logs(), link->ports.load(link->ms), ask);
                     }
                     if (logWords && qcom_glink_send(&link->glink, logChannel, logQuestion, 4 * logWords) != QcomGlinkAgain) logWords = 0;
                 }
@@ -498,6 +585,13 @@ A14_RARE void talk(void *, wait_result_t)
                     if (jack->checked(looked)) IOLog("A14 audio: headset microphone=%u, %d mV\n", unsigned(jack->mic), jack->mv);
                 }
                 if (channel->up && !words && recorder) words = recorder->next(link->ms, question);
+                if (channel->up && !words && screen) {
+                    screen->lanes = hdmi.lanes;
+                    screen->offered = &hdmi.offered;
+                    const uint32_t before = screen->broken;
+                    words = screen->next(link->ms, question);
+                    if (screen->broken != before) a14_sound_news();  // macOS goes back to the speakers
+                }
                 const bool sent = words && qcom_glink_send(&link->glink, channel, question, 4 * words) != QcomGlinkAgain;
                 if (sent) words = 0;
                 const uint32_t due = !reported ? 5000 : reported == 1 ? 60000 : ~0u;
@@ -513,7 +607,7 @@ A14_RARE void talk(void *, wait_result_t)
                               link->ports.version, link->ports.cci, link->ports.failed, link->ports.lost, link->ports.news, link->ports.lines);
                 }
                 if (sent) continue;
-                const bool busy = quick || (player && player->busy()) || (recorder && recorder->busy()) || (!link->sound.done() && link->ms < 60000);
+                const bool busy = quick || (player && player->busy()) || (recorder && recorder->busy()) || (screen && screen->busy() && !screen->broken) || (!link->sound.done() && link->ms < 60000);
                 assert_wait_timeout(event_t(&player), THREAD_UNINT, busy ? 3 : 100, NSEC_PER_MSEC);
                 (void)thread_block(THREAD_CONTINUE_NULL);
             }
@@ -554,6 +648,52 @@ extern "C" bool a14_sound_write(const void *samples, uint32_t frames, uint32_t c
     __atomic_store_n(&p->asked, decibels, __ATOMIC_RELAXED);
     p->ring.write(static_cast<const uint32_t *>(samples), frames, cycle);
     return p->ears();
+}
+
+// A screen at the HDMI socket that takes sound (A14Hdmi.cpp). With a null name its link goes, and without lanes too the screen as well: that returns when
+// nothing uses the link any more, after at most two seconds.
+extern "C" bool a14_hdmi_sound(const char *name, bool (*lanes)(bool))
+{
+    if (name) {
+        strlcpy(hdmi.name, name, sizeof hdmi.name);
+        hdmi.lanes = lanes;
+        __atomic_store_n(&hdmi.offered, 1u, __ATOMIC_RELEASE);
+        if (!__atomic_exchange_n(&hdmi.named, 1u, __ATOMIC_ACQ_REL)) a14_sound_news();
+        return true;
+    }
+    if (!lanes && __atomic_exchange_n(&hdmi.named, 0u, __ATOMIC_ACQ_REL)) a14_sound_news();
+    if (!__atomic_exchange_n(&hdmi.offered, 0u, __ATOMIC_SEQ_CST)) return true;
+    thread_wakeup(event_t(&player));
+    Screen *s = __atomic_load_n(&screen, __ATOMIC_ACQUIRE);
+    for (uint32_t ms = 0; s && ms < 2000 && __atomic_load_n(&s->on, __ATOMIC_SEQ_CST); ms += 5) IOSleep(5);
+    return !s || !__atomic_load_n(&s->on, __ATOMIC_ACQUIRE);
+}
+
+// The same for macOS as a14_sound_run and a14_sound_write. The name, or false when there is no such screen.
+extern "C" bool a14_hdmi_sound_name(char *name, uint32_t bytes)
+{
+    Screen *s = __atomic_load_n(&screen, __ATOMIC_ACQUIRE);
+    if (!s || __atomic_load_n(&s->broken, __ATOMIC_RELAXED) || !__atomic_load_n(&hdmi.named, __ATOMIC_ACQUIRE)) return false;
+    strlcpy(name, hdmi.name, bytes);
+    return true;
+}
+extern "C" bool a14_hdmi_sound_run(bool on)
+{
+    Screen *s = __atomic_load_n(&screen, __ATOMIC_ACQUIRE);
+    if (!s) return false;
+    __atomic_store_n(&s->wanted, uint32_t(on), __ATOMIC_RELEASE);
+    if (!on) return true;
+    thread_wakeup(event_t(&player));
+    for (uint32_t ms = 0; ms < 2000 && !__atomic_load_n(&s->broken, __ATOMIC_ACQUIRE); ms += 5) {
+        if (__atomic_load_n(&s->playing, __ATOMIC_ACQUIRE)) return true;
+        IOSleep(5);
+    }
+    return false;
+}
+extern "C" void a14_hdmi_sound_write(const void *samples, uint32_t frames, uint32_t cycle)
+{
+    Screen *s = __atomic_load_n(&screen, __ATOMIC_ACQUIRE);
+    if (s && __atomic_load_n(&s->playing, __ATOMIC_ACQUIRE)) s->ring.write(static_cast<const uint32_t *>(samples), frames, cycle);
 }
 
 // The same for the microphones, from when macOS starts to record until it stops.
@@ -631,6 +771,14 @@ extern "C" A14_RARE int a14_adsp_start(const uint8_t *file, uint32_t bytes, bool
     rails.rail("ldob12", 1200);  // the amplifiers' supplies, which are on in Linux at all times
     rails.rail("ldob15", 1800);
     rails.rail("ldob1", 1800);   // and the microphones'
+    // The USB-C ports' power delivery transmitters are fed through ldob2 and ldob14, which the charging firmware asks for itself, and those
+    // through the converter bob1, which it does not. Linux asks for bob1 in its forced mode whenever one of its regulators is on; nothing
+    // here did. With the converter left in a light-load mode the first receipt for a charger's offer may come out too weak, and the logs
+    // of a14-usb-45 to 49 show just that receipt being lost and the next one being heard. Not proven. 3296 mV is inside Linux's range
+    // for this laptop (3008 to 3960) and leaves room above the 3072 mV regulators. a14-battery=4 leaves this vote out.
+    unsigned battery = 1;
+    PE_parse_boot_argn("a14-battery", &battery, sizeof battery);
+    if (battery != 4) rails.rail("bobb1", 3296);
 
     if (!leave(context)) return 0;
     const Answer small = call(kStop, 1, kSmallImage), smallTree = call(kStop, 1, kSmallTreeImage);

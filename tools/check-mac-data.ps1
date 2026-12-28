@@ -1,18 +1,20 @@
 <#
-Checks what macOS saved on the USB drive (mac-data.bin, package/yoga-usb/YogaDataStore.h) and copies it to this
-computer. It only reads the USB drive. Run it as administrator: Windows shows the file as empty after its first
+Checks what macOS saved on the USB drive (mac-data.bin, package/yoga-usb/YogaDataStore.h).
+It only reads the USB drive. Run it as administrator: Windows shows the file as empty after its first
 blocks, because macOS writes to the drive directly, so this has to read the drive the same way.
 
-  check-mac-data.ps1 [-Output FOLDER] [-NoBackup]
+  check-mac-data.ps1 [-Output FOLDER] [-Copy]
 
-FOLDER gets mac-data-check.txt and mac-data-backup.bin: every block of the last two saves, each as its number (4 bytes)
-and its content (4096 bytes).
+FOLDER gets mac-data-check.txt. With -Copy it also gets mac-data-backup.bin: every block of the last two saves, each as its
+number (4 bytes) and its content (4096 bytes). That is as large as the files in macOS, so a new copy replaces the last one
+once it is complete. For copies to keep, use backup-mac-data.ps1.
 #>
 param(
     [string]$Output = (Join-Path (Split-Path -Parent $PSScriptRoot) 'a14-parts'),
     [string]$Store,
     [string]$Device,
-    [switch]$NoBackup
+    [switch]$Copy,
+    [switch]$NoBackup    # no copy is the default now; older instructions still name this
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Store) {
@@ -233,7 +235,7 @@ public static class MacData {
                 }
                 Say("the two differ in {0} pages of {1} maps", pages, maps);
             }
-            if (backup != null) {
+            if (!string.IsNullOrEmpty(backup)) { // PowerShell hands a $null over as ""
                 all[1] = all[2] = 0;
                 List<uint> order = new List<uint>(all.Keys);
                 order.Sort();
@@ -269,11 +271,10 @@ public static class MacData {
 }
 '@
 
-Write-Output 'Checking what macOS saved, and copying it to this computer. This takes a minute or two...'
-$backup = $null
-if (-not $NoBackup) {
+$backup = ''
+if (-not $Copy -or $NoBackup) { Write-Output 'Checking what macOS saved...' } else {
+    Write-Output 'Checking what macOS saved, and copying it to this computer. This can take 10 minutes...'
     $backup = Join-Path $Output 'mac-data-backup.bin'
-    if ([IO.File]::Exists($backup)) { $backup = Join-Path $Output ('mac-data-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.bin') }
 }
 $text = [MacData]::Run($Device, $Store, $backup, $Device.StartsWith('\\.\'))
 $path = Join-Path $Output 'mac-data-check.txt'

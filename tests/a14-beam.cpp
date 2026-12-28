@@ -10,7 +10,7 @@
 #include <string>
 
 struct Model {
-    static constexpr uint32_t row = 2080, total = 1250, first = 40, height = 1200, at = 0x39000;
+    static constexpr uint32_t row = 1040, total = 1236, first = 36, height = 1200, at = 0x39000;
     std::map<uint32_t, uint32_t> regs{{at, 1}, {at + 0x8, row << 16 | 32}, {at + 0xc, row * total}, {at + 0x1c, row * first + 80},
                                       {at + 0x24, row * (first + height) + 79}, {at + 0xa8, 3}, {0x34000, 0}};
     std::map<uint32_t, uint32_t> clock{{0x9000, 0x80000000}, {0x80a8, 1}, {0x800c, 1}, {0x8024, 1}};
@@ -32,6 +32,7 @@ struct Model {
     uint32_t clocks(uint32_t reg) { return clock[reg]; }
     uint64_t now() { return uint64_t(time); }
     void sleep(uint32_t us) { time += us * 1e3 + random() % (lateUs * 1000); }
+    void pause(uint32_t us) { time += us * 1e3; }
     template<class... T> void say(const char *format, T... values) {
         char text[300];
         const int n = snprintf(text, sizeof(text), format, values...);
@@ -105,6 +106,26 @@ int main()
         const unsigned torn = play(m, beam, 3100, 3500, 2000);
         printf("up to 1.5 ms late: %u of 2000 torn, missed %u\n", torn, beam.missed);
         assert(torn <= 2 && beam.missed < 20);
+    }
+    for (const uint32_t late : {20u, 600u, 1200u}) {   // pictures of the panel's own size (a14-usb-70: 377 to 929 us, one in three missed)
+        Model m;
+        m.lateUs = late;
+        a14::Beam<Model> beam{m};
+        assert(beam.find(1197));
+        play(m, beam, 377, 929, 50);
+        beam.waits = beam.waitedUs = beam.missed = 0;
+        const unsigned torn = play(m, beam, 377, 929, 2000);
+        printf("copies of 0.4 to 0.9 ms, sleeps up to %u us late: %u of 2000 torn, %u us waited, missed %u\n", late, torn, beam.waitedUs / beam.waits, beam.missed);
+        assert(torn < 20 && beam.missed < 20 && beam.waitedUs / beam.waits < 12000);
+    }
+    {   // cores that change their clocks: mostly slow copies, and now and then a fast one
+        Model m;
+        a14::Beam<Model> beam{m};
+        assert(beam.find(1200));
+        unsigned torn = 0;
+        for (unsigned i = 0; i < 2000; ++i) torn += i % 40 ? play(m, beam, 3600, 4600, 1) : play(m, beam, 2200, 2300, 1);
+        printf("copies of 2.2 to 4.6 ms: %u of 2000 torn, %u us waited, early %u late %u\n", torn, beam.waitedUs / beam.waits, beam.early, beam.late);
+        assert(torn <= 2);
     }
     {   // the firmware left the counter off
         Model m;

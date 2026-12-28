@@ -139,7 +139,26 @@ def prepare(module):
          '\t\t\tif (ar && ar->state == ATH11K_STATE_RESTARTING)\n\t\t\t\tieee80211_restart_hw(ar->hw);\n\t\t}\n\t}\n')],
         '\n/* From the crash of the firmware until the new one is set up. */\nbool nw_ath11k_resetting(struct ieee80211_hw *hw)\n'
         '{\n\tstruct ath11k_base *ab = ((struct ath11k *)hw->priv)->ab;\n\n'
-        '\treturn ab->is_reset && !completion_done(&ab->reconfigure_complete);\n}\n')
+        '\treturn test_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags) ||\n\t       (ab->is_reset && !completion_done(&ab->reconfigure_complete));\n}\n'
+        '\n/* The firmware is dead: whatever waits for it ends now. The reset cannot start before that, because it waits for the mutexes. */\n'
+        'void nw_ath11k_crashed(struct ath11k_base *ab)\n{\n\tif (!test_bit(ATH11K_FLAG_REGISTERED, &ab->dev_flags))\n\t\treturn;\n'
+        '\tset_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags);\n\tset_bit(ATH11K_FLAG_RECOVERY, &ab->dev_flags);\n'
+        '\tfor (int i = 0; i < ab->num_radios; i++) {\n\t\tstruct ath11k *ar = ab->pdevs[i].ar;\n\n\t\tif (!ar)\n\t\t\tcontinue;\n'
+        '\t\tcomplete(&ar->peer_delete_done);\n\t\tcomplete(&ar->install_key_done);\n'
+        '\t\tcomplete(&ar->vdev_setup_done);\n\t\tcomplete(&ar->vdev_delete_done);\n\t}\n}\n')
+    edit(tree / 'mhi.c', [('\t\tath11k_warn(ab, "firmware crashed: MHI_CB_EE_RDDM\\n");\n',
+                           '\t\tath11k_warn(ab, "firmware crashed: MHI_CB_EE_RDDM\\n");\n\t\tnw_ath11k_crashed(ab);\n')])
+    edit(tree / 'wmi.c', [('\tint ret = -EOPNOTSUPP;\n\tstruct ath11k_base *ab = wmi_ab->ab;\n\n\tmight_sleep();\n',
+                           '\tint ret = -EOPNOTSUPP;\n\tstruct ath11k_base *ab = wmi_ab->ab;\n\n'
+                           '\tif (test_bit(ATH11K_FLAG_CRASH_FLUSH, &ab->dev_flags))\n\t\treturn -ESHUTDOWN;\n\tmight_sleep();\n')])
+    # Leaving a network waits until its last frames are sent. The work that sends them does not start by itself here while the caller
+    # holds its mutexes, so every leave took the full 5 seconds and the farewell went out after them. Run that work first.
+    edit(tree / 'mac.c', [('\tif (drop)\n\t\treturn;\n\n\tath11k_mac_flush_tx_complete(ar);\n',
+                           '\tif (drop)\n\t\treturn;\n\n\tflush_work(&ar->wmi_mgmt_tx_work);\n\tath11k_mac_flush_tx_complete(ar);\n'),
+                          ('(atomic_read(&ar->dp.num_tx_pending) == 0),',
+                           '(atomic_read(&ar->dp.num_tx_pending) == 0 || test_bit(ATH11K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)),'),
+                          ('(atomic_read(&ar->num_pending_mgmt_tx) == 0),',
+                           '(atomic_read(&ar->num_pending_mgmt_tx) == 0 || test_bit(ATH11K_FLAG_CRASH_FLUSH, &ar->ab->dev_flags)),')])
     edit(tree / 'mac.c', [('\tmutex_unlock(&ar->conf_mutex);\n\n\trcu_assign_pointer(ab->pdevs_active[ar->pdev_idx],\n\t\t\t   &ab->pdevs[ar->pdev_idx]);\n\n\treturn 0;\n',
                            '\tif (ar->state == ATH11K_STATE_ON) {\n\t\tif (ab->is_reset) {\n\t\t\tab->is_reset = false;\n'
                            '\t\t\tatomic_dec(&ab->reset_count);\n\t\t\tatomic_set(&ab->fail_cont_count, 0);\n\t\t\tcomplete(&ab->reset_complete);\n\t\t}\n'

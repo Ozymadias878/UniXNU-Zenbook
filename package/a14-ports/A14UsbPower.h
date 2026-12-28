@@ -63,7 +63,7 @@ constexpr UsbCore kUsbCores[] = {
     {"USB-A", 0x0a400000, 307 + 32, 0x1400, 0x17000, 0x17004, 0x1702c, 0x17158, 0x172a0, {0x173cc, 0x17018, 0x173d0, 0x17024, 0x17028}, {0x17288, 0x1728c}, 2,
      {{0x088e1000, 0x1200c, 0x1510c, 0x088e3000, 0x19000, 0x19004, 0x1900c, 0x17290, 0},
       {0x088e2000, 0x12010, 0x15110, 0x088e5000, 0x54000, 0x54004, 0x5400c, 0x17298, 184}}},
-    // USB 2 only for now: its USB 3 lanes go through a chip that has to know which way up the plug is.
+    // USB 2 here. Its USB 3 lanes go through a chip that has to know which way up the plug is: A14UsbFast.h.
     {"USB-C 2", 0x0a800000, 357 + 32, 0x1460, 0xa1000, 0xa1004, 0xa102c, 0xa1044, 0, {0xa108c, 0xa1018, 0xa1090, 0xa1024, 0xa1028}, {}, 1,
      {{0x00fd9000, 0x12004, 0x15114, 0, 0, 0, 0, 0, 0}, {}}},
 };
@@ -173,8 +173,20 @@ public:
         for (unsigned i = 0; i < core.phys; ++i) highSpeed(core.phy[i], slowClock);
         quirks();
     }
+    // The controller's own clock from the USB 2 part: it waits for the clock of the fast part otherwise (dwc3_qcom_select_utmi_clk).
+    void slow() const {
+        const uint32_t general = core.base + 0xf8808;
+        set(general, 0, 1u << 8);
+        io.sleep(1);
+        set(general, 0, 1u << 0 | 1u << 3);
+        io.sleep(1);
+        set(general, 1u << 8, 0);
+    }
     // Both parts of a USB-A port work without the fast one, so a fast part that does not start only takes its speed.
-    UsbStep start(UsbStep (&links)[2]) const {
+    UsbStep start(UsbStep (&links)[2]) const { return start(links, [] { return false; }); }
+    // other: starts a fast part that is not in kUsbCores, and says whether it runs.
+    template<class Fast>
+    UsbStep start(UsbStep (&links)[2], Fast &&other) const {
         if (!domain(core.power)) return kUsbNoPower;
         pulse(core.reset, 0, 200);
         if (!source(core.masterSource, 1u << 8 | 5) || !source(core.utmiSource, 0)) return kUsbNoSource;
@@ -183,18 +195,10 @@ public:
         bool fast = false;
         for (unsigned i = 0; i < core.phys; ++i) {
             highSpeed(core.phy[i]);
-            links[i] = core.phy[i].super ? superSpeed(core.phy[i]) : kUsbNoLink;
+            links[i] = core.phy[i].super ? superSpeed(core.phy[i]) : other() ? kUsbReady : kUsbNoLink;
             if (!i) fast = links[i] == kUsbReady;
         }
-        if (!fast) {
-            // dwc3_qcom_select_utmi_clk: the controller waits for the clock of the fast part otherwise.
-            const uint32_t general = core.base + 0xf8808;
-            set(general, 0, 1u << 8);
-            io.sleep(1);
-            set(general, 0, 1u << 0 | 1u << 3);
-            io.sleep(1);
-            set(general, 1u << 8, 0);
-        }
+        if (!fast) slow();
         const uint32_t id = dwc(0xc120);
         if (id >> 16 != 0x5533 && id >> 16 != 0x3331 && id >> 16 != 0x3332) return kUsbNoCore;
         quirks();
@@ -206,6 +210,17 @@ public:
 };
 
 // A port's PORTSC: something is connected, and it asks for a wake. All ones is a controller that does not answer.
+// How long the timer that stands in for the missing interrupts waits (A14Ports.cpp), by the time since the last transfer, both in microseconds.
+// Most transfers end within a millisecond. macOS has a keyboard, and a mouse receiver with a keyboard in it, repeat its report every 24 ms, and
+// 100 us for all of the 20 ms after each of those were 6200 looks a second for as long as it was plugged in. Now a transfer is seen at the latest
+// a quarter after its time.
+constexpr uint32_t kSoonUs = 100, kAtFirstUs = 1000;
+constexpr uint32_t lookAgainUs(uint64_t sinceUs, bool used) {
+    if (sinceUs < kAtFirstUs) return kSoonUs;
+    const uint64_t most = used ? 4000 : 20000;
+    return uint32_t(sinceUs / 4 < most ? sinceUs / 4 : most);
+}
+
 constexpr bool portResumes(uint32_t portsc) { return portsc != ~0u && (portsc & 1) && (portsc >> 5 & 15) == 15; }
 
 // Tells when a port needs a new start: something is plugged in, but for four seconds no device came of it. macOS gives up after eight tries in

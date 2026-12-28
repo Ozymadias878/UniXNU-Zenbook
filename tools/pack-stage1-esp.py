@@ -293,10 +293,11 @@ def main():
     (esp_dir / 'EFI/UniXNU/unixnu.toml').write_text(unixnu_toml)
     if usb_root:
         shutil.copy2(device_root / 'tools/deploy-usb-root.ps1', out_dir / 'deploy-usb.ps1')
-        extras = ['deploy-usb.ps1', 'write-usb-layout.ps1', 'make-usb.ps1', 'check-mac-data.ps1', 'USB-ROOT-NOTICE.txt']
+        extras = ['deploy-usb.ps1', 'write-usb-layout.ps1', 'make-usb.ps1', 'check-mac-data.ps1', 'backup-mac-data.ps1', 'USB-ROOT-NOTICE.txt']
         shutil.copy2(device_root / 'tools/write-usb-layout.ps1', out_dir)
         shutil.copy2(device_root / 'tools/make-usb.ps1', out_dir)
         shutil.copy2(device_root / 'tools/check-mac-data.ps1', out_dir)
+        shutil.copy2(device_root / 'tools/backup-mac-data.ps1', out_dir)
         shutil.copy2(device_root / 'tools/usb-root/NOTICE.txt', out_dir / 'USB-ROOT-NOTICE.txt')
         if args.usb_root_exe is not None:
             shutil.copy2(args.usb_root_exe, out_dir / 'usb-root.exe')

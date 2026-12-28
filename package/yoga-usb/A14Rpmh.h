@@ -65,6 +65,14 @@ public:
         IOLog("%s: supply %s %u mV address=%x\n", who, name, millivolts, address);
         return found;
     }
+    // A clock of the crystal's buffers on its way out of the chip.
+    bool buffer(const char *name) const {
+        uint32_t address = 0, aux[2] = {};
+        const bool found = find(name, address, aux);
+        if (found) send(address + 4, 1);
+        IOLog("%s: clock %s address=%x\n", who, name, address);
+        return found;
+    }
     // Off again, for a supply that feeds one thing only.
     bool railOff(const char *name) const {
         uint32_t address = 0, aux[2] = {};

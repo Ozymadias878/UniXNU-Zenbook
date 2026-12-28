@@ -18,10 +18,14 @@
 // That needs a drive that keeps what it says it has kept. If a part of the last commit is missing after all, the
 // one before it is still complete, because nothing it reaches was free yet, and the disk goes on from there.
 //
+// A drive that was away for a moment can have lost what it had taken but not yet kept, and no later request says so. So a commit
+// that sees the connection start again in its course counts as failed, and the next one writes all of it once more.
+//
 // Between commits, new pages are in memory. That joins small writes into long ones, which a flash drive needs.
 bool yogaStoreOpen(uint32_t &blocks, bool &enabled);
 bool yogaStoreIO(bool write, uint32_t block, uint8_t *data, uint32_t count);    // up to 16 blocks
 bool yogaStoreSync();
+uint32_t yogaStoreRestarts();                                                   // how often the connection to the drive was made again
 uint64_t yogaStoreNow();                                                        // microseconds
 
 struct YogaDataStore {
@@ -65,6 +69,7 @@ struct YogaDataStore {
     enum Fault : uint32_t { None, RootTwice, RootRead, RootSum, RootExtra, LeafTwice, LeafRead, LeafSum, LeafMemory, PageTwice, PageOutside };
     struct { Fault fault; uint32_t index, block; uint64_t generation; } skipped = {};
     uint32_t mended = 0;    // pages whose block something else had too
+    uint32_t connection = 0, torn = 0;  // yogaStoreRestarts() when the running commit began; commits given up because it changed
     uint8_t seedHash[32] = {};
     Leaf *leaves = nullptr;
     Ref *roots = nullptr;
@@ -521,6 +526,7 @@ struct YogaDataStore {
         if (state != State::Ready) return false;
         IOLockLock(committing);
         const uint64_t began = yogaStoreNow();
+        connection = yogaStoreRestarts();
         IOLockLock(lock);
         const bool nothing = !oldest || cached < least;
         if (!nothing) {
@@ -667,7 +673,7 @@ struct YogaDataStore {
 
     // The generation counts only commits that worked, so a retry goes to the same superblock and the last good one stays.
     bool writeSuper() {
-        if (!yogaStoreSync()) return false;
+        if (!yogaStoreSync() || !connected()) return false;
         memset(stage, 0, pageSize);
         Super &super = *reinterpret_cast<Super *>(stage);
         memcpy(super.magic, "YOGASUP1", 8);
@@ -678,8 +684,14 @@ struct YogaDataStore {
         super.roots = rootCount;
         memcpy(super.root, roots, rootCount * sizeof(Ref));
         super.crc = crc32(&super, offsetof(Super, crc));
-        if (!yogaStoreIO(true, 1 + super.generation % 2, stage, 1) || !yogaStoreSync()) return false;
+        if (!yogaStoreIO(true, 1 + super.generation % 2, stage, 1) || !yogaStoreSync() || !connected()) return false;
         ++generation;
         return true;
+    }
+
+    bool connected() {
+        if (yogaStoreRestarts() == connection) return true;
+        ++torn;
+        return false;
     }
 };

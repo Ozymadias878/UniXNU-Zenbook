@@ -694,6 +694,11 @@ bool yogaStoreSync()
     return ok;
 }
 
+uint32_t yogaStoreRestarts()
+{
+    return __atomic_load_n(&storage.restarts, __ATOMIC_RELAXED);
+}
+
 uint64_t yogaStoreNow()
 {
     return xhci_now_us();

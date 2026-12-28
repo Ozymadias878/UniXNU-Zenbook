@@ -29,6 +29,8 @@ struct dmi_system_id { struct dmi_strmatch matches[4]; void *driver_data; };
 #define devm_ioremap(d, a, n) ((void *)0)
 /* What this try of the chip's start does differently (A14Wifi.cpp). */
 #define NW_TRY_CONTEXTS_FIRST 1u
+struct ath11k_base;
+void nw_ath11k_crashed(struct ath11k_base *ab);
 struct mhi_controller;
 int nw_mhi_start(struct mhi_controller *c);
 void nw_mhi_write_reg(struct mhi_controller *c, void __iomem *addr, u32 val);

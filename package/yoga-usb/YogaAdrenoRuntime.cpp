@@ -38,6 +38,7 @@
 #include "NativeAdrenoUserClient.h"
 
 #include "A14GpuClock.h"
+#include "A14GpuRest.h"
 #include "YogaGpuBringup.h"
 
 extern "C" bool a14_heat_sensors(void);   // A14Heat.cpp
@@ -105,6 +106,7 @@ extern IOReturn native_adreno_publish(NativeAdrenoVm *vm, NativeAdrenoSubmit *su
     const NativeAdrenoRingClock *clock, const NativeAdrenoTimer *timer, const NativeAdrenoAbiDeviceInfo *info,
     uint32_t input_bits, uint32_t output_bits);
 extern void native_adreno_set_restart(NativeAdrenoRestart restart, void *cookie);
+extern IOReturn native_adreno_resume(void);         // added by scripts/build-yoga-adreno.py
 extern uint32_t native_adreno_publish_stats(uint32_t *closed);
 extern IOService *native_adreno_published_service(void);
 extern bool native_adreno_fences(uint32_t *submitted, uint32_t *retired);
@@ -846,6 +848,9 @@ struct {
     int32_t temperature, failed;    // tenths of a degree
 } gClock;
 
+volatile uint32_t gGpuAsleep;       // the level for the sleep that comes, 0 awake
+volatile uint32_t gGmuStarts;       // how often the GMU was started again after a sleep
+
 void clockThread(void *, wait_result_t) {
     const ClockBus bus = {gGmuMisc.va + 0x8000u};
     a14::GmuMail<const ClockBus> mail{bus};
@@ -855,10 +860,22 @@ void clockThread(void *, wait_result_t) {
     // Without a temperature the clock does not go above what it always was.
     if (sensors) top = gClock.count - 1;
     a14::GpuPace pace = {low, gClock.usual, top, gClock.usual};
+    uint32_t careful = 1;
+    PE_parse_boot_argn("a14-gpu-careful", &careful, sizeof(careful));
+    pace.careful = pace.easy = careful != 0;
     uint32_t at = gClock.usual;
+    uint32_t asleepLooks = 0, starts = 0;
     uint64_t lastUs = vmNowUs(), last = busyCount();
     while (!gClock.failed) {
-        bus.pause(pace.pauseUs());
+        bus.pause(asleepLooks ? 32000 : pace.pauseUs());
+        if (const uint32_t n = __atomic_load_n(&gGmuStarts, __ATOMIC_ACQUIRE); n != starts) {
+            starts = n;
+            countBusy();
+            at = pace.now = gClock.usual;
+            lastUs = vmNowUs();
+            last = busyCount();
+            continue;
+        }
         const uint64_t now = vmNowUs(), busy = busyCount();
         const uint32_t us = uint32_t(now - lastUs), busyUs = uint32_t((busy - last) * 10u / 192u);
         lastUs = now;
@@ -867,9 +884,19 @@ void clockThread(void *, wait_result_t) {
         // Sensors that say nothing count as hot.
         gClock.temperature = hottest;
         __atomic_fetch_add(&gClock.us[at], us, __ATOMIC_RELAXED);
-        const uint32_t next = pace.next(busyUs, us, hottest == -9999 ? a14::GpuPace::kHot : hottest);
+        uint32_t next = pace.next(busyUs, us, hottest == -9999 ? a14::GpuPace::kHot : hottest);
+        // The clock would stay as it is through the sleep otherwise. Level 1 is 280 MHz, 2 is 550.
+        // Programs may still draw until the sleep, and macOS may give it up without a word: 40 s of this at most while the cores run.
+        const uint32_t asleep = __atomic_load_n(&gGpuAsleep, __ATOMIC_ACQUIRE);
+        if (!asleep) asleepLooks = 0;
+        else if (++asleepLooks * 32u < 40000u) next = asleep < low ? asleep : low;
+        else __atomic_store_n(&gGpuAsleep, 0u, __ATOMIC_RELEASE);
         if (next == at) continue;
         gClock.failed = mail.vote(next);
+        if (gClock.failed && starts != __atomic_load_n(&gGmuStarts, __ATOMIC_ACQUIRE)) {      // asked before the sleep
+            gClock.failed = 0;
+            continue;
+        }
         at = next;
         ++gClock.changes;
     }
@@ -1227,6 +1254,77 @@ void runPublishedSelfTest(IOService *svc) {
           static_cast<unsigned long long>(boPar));
 }
 
+// The GMU's start, with the core's power on and the start clock. Also on the last core after a sleep, with interrupts off.
+YogaGpuDmaArena gArena;
+volatile const uint32_t *gCmdDb;
+void gmuStart(YogaGpuBringupReport &rep, bool again) {
+    uint32_t gmuFwLen = 0u, sqeFwLen = 0u;
+    const uint8_t *gmuFw = yoga_gen71500_gmu_fw(&gmuFwLen);
+    const uint8_t *sqeFw = yoga_gen71500_sqe_fw(&sqeFwLen);
+
+    YogaGpuBringup::run(
+        gArena,
+        gmuFw, gmuFwLen,
+        sqeFw, sqeFwLen,
+        [](uint32_t off, uint32_t &v, uint64_t &esr) {
+            if (off >= kGpuccSize) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(gCc + off / 4u, &v, &esr);
+        },
+        [](uint32_t off, uint32_t v, uint64_t &esr) {
+            if (off >= kGpuccSize) { esr = 0; return false; }
+            return yoga_safe_mmio_wr32(gCc + off / 4u, v, &esr);
+        },
+        [](uint32_t dw, uint32_t &v, uint64_t &esr) {
+            if ((dw * 4u) >= kGpuSize) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(gGpu + dw, &v, &esr);
+        },
+        [](uint32_t dw, uint32_t v, uint64_t &esr) {
+            if ((dw * 4u) >= kGpuSize) { esr = 0; return false; }
+            return yoga_safe_mmio_wr32(gGpu + dw, v, &esr);
+        },
+        [](uint32_t off, uint32_t &v, uint64_t &esr) {
+            if (off >= kSmmuSize) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(gSmmu + off / 4u, &v, &esr);
+        },
+        [](uint32_t off, uint32_t v, uint64_t &esr) {
+            if (off >= kSmmuSize) { esr = 0; return false; }
+            return yoga_safe_mmio_wr32(gSmmu + off / 4u, v, &esr);
+        },
+        [](uint32_t off, uint32_t &v, uint64_t &esr) {
+            if (off >= kCmdDbSize) { v = ~0u; esr = 0; return false; }
+            return yoga_safe_mmio_rd32(gCmdDb + off / 4u, &v, &esr);
+        },
+        [](uint32_t off) { return gIcache.pagePa(off); },
+        [](const void *va, size_t len) { cleanVa(va, len); },
+        [](unsigned us) { IODelay(us); },
+        rep,
+        /*keepGmuLive=*/true, again);
+}
+
+// The GPU off in a sleep (A14GpuRest.h), if A14Sleep.cpp asks for it. Nothing else runs then.
+struct RestGpu {
+    uint32_t read(uint32_t reg) const { return gpuRd(reg); }
+    void write(uint32_t reg, uint32_t value) const { gpuWr(reg, value); }
+    void delay(uint32_t us) const { IODelay(us); }
+    bool idle() const {
+        const NativeAdrenoRingClock clock{nullptr, ringNow, ringIdle};
+        return !gRing.idle(&clock, 100000u);
+    }
+    bool halt() const { return !gRing.busHalt(true, 1000000u); }
+    int slumber() const {
+        // Its answer is looked for without giving up the core, as nothing else is there to run.
+        struct Bus : ClockBus { void pause(uint32_t us) const { IODelay(us); } } const bus = {{gGmuMisc.va + 0x8000u}};
+        a14::GmuMail<const Bus> mail{bus};
+        return mail.slumber();
+    }
+};
+struct {
+    a14::GpuRest<RestGpu>::Result result;
+    bool off, stopped;              // the GMU is held; and its programs have to be started again
+    uint32_t tries, us;
+    YogaGpuBringupReport report;
+} gRest;
+
 void publishMetalAccelerator() {
     gMetalStage = 1u;
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -1423,7 +1521,8 @@ extern "C" bool yoga_gpu_live_bringup(void) {
     }
 
     // Step 2: Proven X1E GPUCC 8 clocks + SMMU CB1 + GMU CM3 + cmd-db + HFI + OOB GPU_SET -> GX ON (live).
-    YogaGpuDmaArena arena = {};
+    YogaGpuDmaArena &arena = gArena;
+    gCmdDb = cmdDb;                                 // both also for the start after a sleep
     arena.cb1TablesVa = gCb1Pt.va;
     arena.cb1TablesPa = gCb1Pt.pa;
     arena.cb1TablesBytes = gCb1Pt.bytes;
@@ -1437,51 +1536,8 @@ extern "C" bool yoga_gpu_live_bringup(void) {
     // As a6xx_gmu_acd_probe: the always-on processor has to know before the GMU starts.
     arena.acd = a14_power_say("{class: gpu, res: acd, val: 1}");
 
-    uint32_t gmuFwLen = 0u, sqeFwLen = 0u;
-    const uint8_t *gmuFw = yoga_gen71500_gmu_fw(&gmuFwLen);
-    const uint8_t *sqeFw = yoga_gen71500_sqe_fw(&sqeFwLen);
-
-    YogaGpuBringupReport rep4 = {};
-    YogaGpuBringup::run(
-        arena,
-        gmuFw, gmuFwLen,
-        sqeFw, sqeFwLen,
-        [](uint32_t off, uint32_t &v, uint64_t &esr) {
-            if (off >= kGpuccSize) { v = ~0u; esr = 0; return false; }
-            return yoga_safe_mmio_rd32(gCc + off / 4u, &v, &esr);
-        },
-        [](uint32_t off, uint32_t v, uint64_t &esr) {
-            if (off >= kGpuccSize) { esr = 0; return false; }
-            return yoga_safe_mmio_wr32(gCc + off / 4u, v, &esr);
-        },
-        [](uint32_t dw, uint32_t &v, uint64_t &esr) {
-            if ((dw * 4u) >= kGpuSize) { v = ~0u; esr = 0; return false; }
-            return yoga_safe_mmio_rd32(gGpu + dw, &v, &esr);
-        },
-        [](uint32_t dw, uint32_t v, uint64_t &esr) {
-            if ((dw * 4u) >= kGpuSize) { esr = 0; return false; }
-            return yoga_safe_mmio_wr32(gGpu + dw, v, &esr);
-        },
-        [](uint32_t off, uint32_t &v, uint64_t &esr) {
-            if (off >= kSmmuSize) { v = ~0u; esr = 0; return false; }
-            return yoga_safe_mmio_rd32(gSmmu + off / 4u, &v, &esr);
-        },
-        [](uint32_t off, uint32_t v, uint64_t &esr) {
-            if (off >= kSmmuSize) { esr = 0; return false; }
-            return yoga_safe_mmio_wr32(gSmmu + off / 4u, v, &esr);
-        },
-        [cmdDb](uint32_t off, uint32_t &v, uint64_t &esr) {
-            if (off >= kCmdDbSize) { v = ~0u; esr = 0; return false; }
-            return yoga_safe_mmio_rd32(cmdDb + off / 4u, &v, &esr);
-        },
-        [](uint32_t off) { return gIcache.pagePa(off); },
-        [](const void *va, size_t len) { cleanVa(va, len); },
-        [](unsigned us) { IODelay(us); },
-        rep4,
-        /*keepGmuLive=*/true);
-
-    cmdDbMap->release();
-    cmdDbMap = nullptr;
+    static YogaGpuBringupReport rep4;
+    gmuStart(rep4, false);
 
     gpuLog("Yoga GPU live GMU: phase=%s faults=%u ver=%x hfi=%x err=%d oob=%x pwr=%x gx_on=%u rbbm=%x\n",
           rep4.phase, rep4.faultCount, rep4.coreFwVer, rep4.hfiStepMask, rep4.hfiLastErr,
@@ -1544,6 +1600,8 @@ extern "C" bool yoga_gpu_live_bringup(void) {
           static_cast<unsigned long long>(gGpuBuffers[3].physical),
           static_cast<unsigned long long>(readParEl1(gGpuCpu[3])));
 
+    uint32_t sqeFwLen = 0u;
+    const uint8_t *sqeFw = yoga_gen71500_sqe_fw(&sqeFwLen);
     // Step 4: Load gen71500_sqe.fw (skip 4-byte header dword) into GpuSqeIova (0x100000).
     if (sqeFwLen < 8u || sqeFwLen - 4u > gGpuBuffers[0].bytes) {
         gpuLog("Yoga GPU live: SQE firmware size mismatch (%u > %llu)\n",
@@ -1707,3 +1765,41 @@ extern "C" bool yoga_gpu_live_bringup(void) {
     }
     return true;
 }
+
+// On the last core, before and after a sleep.
+extern "C" void a14_gpu_off(void) {
+    using Rest = a14::GpuRest<RestGpu>;
+    gRest.result = Rest::Nothing;
+    if (!gPublished || gClock.failed) return;
+    RestGpu gpu;
+    gRest.result = Rest{gpu}.off();
+    gRest.off = gRest.result == Rest::Off || gRest.result == Rest::NoSlumber || gRest.result == Rest::StillOn;
+}
+extern "C" void a14_gpu_on(void) {
+    if (!gRest.off) return;
+    const uint64_t began = vmNowUs();
+    for (gRest.tries = 1; gRest.tries <= 2; ++gRest.tries) {
+        gmuStart(gRest.report, true);
+        if (gRest.report.gxOn) break;
+    }
+    gRest.us = uint32_t(vmNowUs() - began);
+    gRest.off = false;
+    gRest.stopped = true;
+    __atomic_fetch_add(&gGmuStarts, 1u, __ATOMIC_RELEASE);
+}
+// In a thread, after both. The driver's own restart sets the core up and sends again what has come in since. False: it did not come back.
+extern "C" bool a14_gpu_back(void) {
+    if (gRest.result) {
+        IOLog("A14 GPU rest: result=%u (1 off, 2 busy, 3 bus, 4 no answer, 5 still on)\n", unsigned(gRest.result));
+        gRest.result = a14::GpuRest<RestGpu>::Nothing;
+    }
+    if (!__atomic_exchange_n(&gRest.stopped, false, __ATOMIC_ACQ_REL)) return true;
+    const YogaGpuBringupReport &r = gRest.report;
+    const IOReturn status = native_adreno_resume();
+    IOLog("A14 GPU rest: back in %u us, tries=%u phase=%s faults=%u hfi=%x err=%d power=%x, restart=%x\n", gRest.us, gRest.tries, r.phase,
+          r.faultCount, r.hfiStepMask, r.hfiLastErr, r.gxPwrStatus, unsigned(status));
+    return r.gxOn && !status;
+}
+
+// From the thread that prepares a sleep (A14CpuPower.cpp), and after it.
+extern "C" void a14_gpu_asleep(uint32_t level) { __atomic_store_n(&gGpuAsleep, level, __ATOMIC_RELEASE); }

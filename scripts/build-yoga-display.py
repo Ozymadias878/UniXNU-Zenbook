@@ -171,6 +171,9 @@ body = once(body,
 # IOSurface::getPlaneBytesPerRow(unsigned) const, which the pinned fixture does not bind.
 fixture['bindings']['_native_legacy_surface_plane_stride'] = '0xfffffe000aee2da4'
 fixture['checks'].append(['0xfffffe000aee2da4', '5f2403d57f2303d5fd7bbfa9fd03009108c040f9880400b4'])
+# IOSurfaceRootUserClient::retainSurfaceClient(unsigned) const: the caller's handle of a surface it locks (A14SurfaceLock.h).
+fixture['bindings']['_native_legacy_surface_client_retain'] = '0xfffffe000aeffde8'
+fixture['checks'].append(['0xfffffe000aeffde8', '5f2403d57f2303d5ff0301d1f44f02a9fd7b03a9fdc30091'])
 abi_path = stage / abi_path.name
 abi_path.write_text(json.dumps(fixture))
 staged.write_text(body)
@@ -400,10 +403,17 @@ extra_sources += [*sorted(p for p in bt_src.iterdir()), device / 'scripts/build-
 cam_src = device / 'package/a14-camera'
 cam_out = out / 'camera'
 cam_out.mkdir(parents=True, exist_ok=True)
-compile_cpp(cam_src / 'A14Camera.cpp', cam_out / 'A14Camera.o', ('-Oz',))
+# Without -fno-slp-vectorize the compiler pairs the colour conversion's values in vector registers and moves them to and fro for
+# every point: 33 ms a picture instead of 21 (a14-usb-71).
+compile_cpp(cam_src / 'A14Camera.cpp', cam_out / 'A14Camera.o', ('-Oz', '-fno-slp-vectorize'))
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](cam_out / 'A14Camera.o')
-extra_objects += [cam_out / 'A14Camera.o']
-extra_sources += sorted(p for p in cam_src.iterdir())
+# Its door for the camera extension has classes, which A14CameraService.cpp registers after the camera has worked.
+compile_cpp(cam_src / 'A14CameraService.cpp', cam_out / 'A14CameraService.o', ('-Oz', '-Wno-missing-designated-field-initializers'))
+run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+     '--globalize-symbol=__GLOBAL__sub_I_A14CameraService.cpp', cam_out / 'A14CameraService.o', cam_out / 'A14CameraService.late.o'])
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](cam_out / 'A14CameraService.late.o')
+extra_objects += [cam_out / 'A14Camera.o', cam_out / 'A14CameraService.late.o']
+extra_sources += sorted(p for p in cam_src.iterdir() if p.is_file())
 # The video decoder: stage 1, the question to the secure firmware.
 video_src = device / 'package/a14-video'
 video_out = out / 'video'
@@ -458,7 +468,7 @@ sound_out = light_out / 'A14Audio.late.o'
 compile_cpp(sound_src, sound_out, ('-Oz',))
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](sound_out)
 extra_objects.append(sound_out)
-extra_sources += [sound_src, *(sound_src.with_name(n) for n in ('A14Smem.h', 'A14Adsp.h', 'A14Battery.h', 'A14PortTalk.h', 'A14ChargeLog.h', 'A14Rpmh.h', 'A14SoundLink.h', 'A14Speakers.h', 'A14SoundGraph.h', 'A14Smmu.h', 'A14SoundRing.h', 'A14SoundPlayer.h', 'A14SoundRecorder.h', 'A14Mics.h', 'A14SoundWire.h', 'A14Headphones.h', 'QcomGlink.c', 'QcomGlink.h'))]
+extra_sources += [sound_src, *(sound_src.with_name(n) for n in ('A14Smem.h', 'A14Adsp.h', 'A14Battery.h', 'A14PortTalk.h', 'A14ChargeLog.h', 'A14PdChip.h', 'A14Rpmh.h', 'A14SoundLink.h', 'A14Speakers.h', 'A14SoundGraph.h', 'A14Smmu.h', 'A14SoundRing.h', 'A14SoundPlayer.h', 'A14SoundRecorder.h', 'A14Mics.h', 'A14SoundWire.h', 'A14Headphones.h', 'QcomGlink.c', 'QcomGlink.h'))]
 # Its door for the audio server has classes, which A14SoundService.cpp registers when the speakers are there.
 door_src = sound_src.with_name('A14SoundService.cpp')
 compile_cpp(door_src, light_out / 'A14SoundService.o', ('-Oz', '-Wno-missing-designated-field-initializers'))
@@ -484,7 +494,14 @@ sleep_out = light_out / 'A14Sleep.late.o'
 compile_cpp(sleep_src, sleep_out, ('-Oz', '-Wno-missing-designated-field-initializers'))
 runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](sleep_out)
 extra_objects.append(sleep_out)
-extra_sources += [sleep_src, sleep_src.with_name('A14Sleep.h')]
+extra_sources += [sleep_src, sleep_src.with_name('A14Sleep.h'), sleep_src.with_name('A14Rest.h')]
+# The power button. No classes either.
+button_src = device / 'package/yoga-usb/A14PowerButton.cpp'
+button_out = light_out / 'A14PowerButton.late.o'
+compile_cpp(button_src, button_out, ('-Oz', '-Wno-missing-designated-field-initializers'))
+runpy.run_path(str(device / 'scripts/build-a14-wifi.py'))['constants_to_data'](button_out)
+extra_objects.append(button_out)
+extra_sources += [button_src, button_src.with_name('A14PowerButton.h')]
 # Temperatures and the fan. No classes either.
 heat_src = device / 'package/yoga-usb/A14Heat.cpp'
 heat_out = light_out / 'A14Heat.late.o'
@@ -510,6 +527,7 @@ usb_header = """// Generated from the reviewed AppleUSBXHCI fixture; opaque priv
 #pragma once
 #include <IOKit/IOService.h>
 class IOInterruptEventSource;
+class IOFilterInterruptEventSource;
 """
 for slot, macro in usb_abi['macros'].items():
     usb_header += f'#define {macro} {usb_abi["methods"][slot]["name"]}\n'
@@ -598,7 +616,7 @@ ctx['run'](['xcrun', 'ar', 'rcs', archive, ctx['late'], out / 'original-bindings
             out / 'original-addresses.o', out / 'LegacyDisplayProbe.o', out / 'LegacyDisplaySupport27.o',
             *extra_objects])
 sources = [builder, abi_path, probe, driver, compiler, staged, Path(__file__).resolve(), *extra_sources,
-           *(probe.with_name(name) for name in ('YogaPresenter.h', 'YogaSwapTest.h', 'A14Scale.h')),
+           *(probe.with_name(name) for name in ('YogaPresenter.h', 'YogaSwapTest.h', 'A14Scale.h', 'A14SurfaceLock.h')),
            *sorted((tree / 'drivers/GopFramebuffer').glob('*.h')),
            tree / 'drivers/GopFramebuffer/NativeLegacyDisplay.cpp']
 sha = ctx['sha']

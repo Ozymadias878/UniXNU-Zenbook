@@ -1,6 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8622,6 +8622,107 @@
+@@ -8622,6 +8622,120 @@
  	return false;
  }
  #endif
@@ -47,14 +47,17 @@
 +	return error;
 +}
 +static int
-+a14_empty_file(const char *path, vfs_context_t ctx)
++a14_empty_file(const char *path, off_t most, vfs_context_t ctx)
 +{
 +	vnode_t vp = NULLVP;
++	off_t size = 0;
 +	int error = vnode_open(path, FWRITE | O_NOFOLLOW, 0, 0, &vp, ctx);
 +	if (error) return error;
 +	if (!vnode_isreg(vp)) {
 +		error = EINVAL;
-+	} else {
++	} else if (most && !(error = vnode_size(vp, &size, ctx)) && size > most) {
++		error = EFBIG;
++	} else if (!error) {
 +		struct vnode_attr va;
 +		VATTR_INIT(&va);
 +		VATTR_SET(&va, va_data_size, 0);
@@ -64,16 +67,11 @@
 +	int close_error = vnode_close(vp, FWRITE, ctx);
 +	return error ? error : close_error;
 +}
-+/* Once: macOS's index of what apps offer to Control Center, Shortcuts and Siri (App Intents) starts empty. An early version could
-+ * save a file half old and half new, and left this database damaged: linkd, which runs every Control Center button, crashed at each start,
-+ * and Control Center hung with it. SQLite takes an empty file as a new database, and linkd fills it again from the apps. Only
-+ * the kernel can do this: macOS keeps every other program out of the folder. The write-ahead log goes first, so that a power cut cannot
-+ * leave old pages for the new file. */
++/* Empties files of one name in every user's Daemon Containers, once: the marker says that it is done. Only the kernel can do this, as macOS
++ * keeps every other program out of these folders. A file with more than `most` bytes stays as it is (0: any size). */
 +static void
-+a14_new_link_index(void)
++a14_empty_once(const char *what, const char *marker, const char *const *files, unsigned file_count, off_t most)
 +{
-+	static const char marker[] = "/private/var/db/.a14-link-index-new";
-+	static const char *const parts[] = {"-wal", "-shm", ""};
 +	vfs_context_t ctx = vfs_context_kernel();
 +	vnode_t vp = NULLVP;
 +	if (!vnode_lookup(marker, VNODE_LOOKUP_NOFOLLOW, &vp, ctx)) {
@@ -91,28 +89,43 @@
 +		error = a14_folders(path, boxes, &box_count, ctx);
 +		if (error == ENOENT) error = 0;
 +		for (unsigned b = 0; b < box_count && !error; ++b) {
-+			for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]) && !error; ++i) {
-+				snprintf(path, sizeof(path), "/Users/%s/Library/Daemon Containers/%s/Data/index/appintents.sqlite3%s", users[u], boxes[b], parts[i]);
-+				error = a14_empty_file(path, ctx);
++			for (unsigned i = 0; i < file_count && !error; ++i) {
++				snprintf(path, sizeof(path), "/Users/%s/Library/Daemon Containers/%s/Data/%s", users[u], boxes[b], files[i]);
++				error = a14_empty_file(path, most, ctx);
 +				if (!error) emptied++;
-+				if (error == ENOENT) error = 0;
++				if (error == ENOENT || error == EFBIG) error = 0;
 +			}
 +		}
 +	}
 +	if (users) kfree_data(users, bytes);
 +	if (boxes) kfree_data(boxes, bytes);
 +	if (!error) error = native_gpu_addon_write(marker, (const uint8_t *)"1\n", 2, 0644, ctx);
-+	printf("owner Data: App Intents index new, %u files emptied, status %d\n", emptied, error);
++	printf("owner Data: %s new, %u files emptied, status %d\n", what, emptied, error);
++}
++static void
++a14_new_indexes(void)
++{
++	/* What apps offer to Control Center, Shortcuts and Siri (App Intents). An early version could save a file half old and half new, and left
++	 * this database damaged: linkd, which runs every Control Center button, crashed at each start, and Control Center hung with it. SQLite
++	 * takes an empty file as a new database, and linkd fills it again from the apps. The write-ahead log goes first, so that a power cut
++	 * cannot leave old pages for the new file. */
++	static const char *const links[] = {"index/appintents.sqlite3-wal", "index/appintents.sqlite3-shm", "index/appintents.sqlite3"};
++	a14_empty_once("App Intents index", "/private/var/db/.a14-link-index-new", links, 3, 0);
++	/* Spotlight's search for mail, messages and Siri (hybridsearchd). Its database is empty, and a log of 1288 bytes beside it makes the first
++	 * tables. The first run ended between that log and the first row, and since then every run read the log, got a table with one column in
++	 * place of four, and crashed at that row. Without the log it starts again from the empty database. A log with real content is longer. */
++	static const char *const search[] = {"Library/HybridSearch/index/C/index.db.wal"};
++	a14_empty_once("Spotlight search log", "/private/var/db/.a14-search-log-new", search, 1, 2048);
 +}
 +#endif
  static void
  native_gpu_addon_install(proc_t p, user_addr_t scratch)
  {
-@@ -9673,6 +9774,7 @@
+@@ -9673,6 +9787,7 @@
  		return;
  	}
  	native_gpu_addon_install(p, scratch);
-+	a14_new_link_index();
++	a14_new_indexes();
  	/* The plugin is a file of the Data volume's /Library/GPUBundles (GPUBundles/ files of the addon), not a union view. */
  	vnode_t probe = NULLVP;
  	native_gpu_addon_stage = 1;

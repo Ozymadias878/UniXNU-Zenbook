@@ -4,7 +4,9 @@
 // The log that the audio processor's charging part keeps of the charger and the USB-C ports (GLINK channel PMIC_LOGS_ADSP_APPS), as in Linux's
 // pmic_pdcharger_ulog.c: one question, and the answer is text of up to 8 KB. Asked every second at the start and again after a port changed,
 // each time up to a fixed amount of text. An answer has only the newest 8 KB, which is less than one round of a charger that starts over, so
-// close() asks 25 times a second for two such rounds. Lines that were in an earlier answer are left out.
+// close() asks 25 times a second for two such rounds, sixteen times in a start at most. Lines that were in an earlier answer are left out.
+// A dock or a screen that takes its power from the laptop is asked about video only after that room is used up. So once the log says that such a
+// device is connected, the questions go on for 12 s, and of the answers only the lines about that talk are kept. A charger never starts this.
 // How much the processor writes can be set (SET_CHG_ULOG_PROP_REQ there): nothing, or all of it. See A14PortTalk.h for why.
 
 namespace a14 {
@@ -14,7 +16,8 @@ public:
 #define A14_LOG_RARE __attribute__((noinline, cold, minsize))
     static constexpr uint32_t kOwner = 32778, kGet = 0x18, kSet = 0x19, kText = 8192, kMostBytes = 12 + kText;
     static constexpr uint32_t kGapMs = 1000, kStartMs = 45000, kAfterMs = 8000, kStartText = 48 * 1024, kMoreText = 24 * 1024, kMostText = 128 * 1024, kLine = 200;
-    static constexpr uint32_t kCloseGapMs = 40, kCloseMs = 2200, kCloseText = 64 * 1024, kMostClose = 1, kWords = 8;
+    static constexpr uint32_t kCloseGapMs = 40, kCloseMs = 2200, kCloseText = 64 * 1024, kMostClose = 16, kWords = 8;
+    static constexpr uint32_t kDockMs = 12000, kDockText = 16 * 1024, kMostDocks = 6;
     uint32_t answers = 0, odd = 0, printed = 0, sets = 0;       // for the log
 
     A14_LOG_RARE void look(uint32_t now) {
@@ -36,6 +39,8 @@ public:
     }
     bool closely(uint32_t now) const { return closes && int32_t(closeUntil - now) > 0; }
 
+    bool dock(uint32_t now) const { return docks && int32_t(dockUntil - now) > 0 && dockPrinted < docks * kDockText; }
+
     void restart() { level = ~0u; }                 // a new link
 
     // The question to send now, as a number of words in out[kWords], or 0. all: the processor should write all of its log, otherwise nothing.
@@ -56,6 +61,7 @@ public:
         silent = load;
         if (load) return pending && now - asked < 100 ? 0 : question(now, out);     // one at a time
         if (!all || !ask) return 0;
+        if (dock(now)) return asked && now - asked < kCloseGapMs ? 0 : question(now, out);
         if (now > until || printed >= limit || (asked && now - asked < (closely(now) ? kCloseGapMs : kGapMs))) return 0;
         return question(now, out);
     }
@@ -84,9 +90,19 @@ public:
                 continue;
             }
             line[used] = 0;
-            if (isNew(line) && printed < limit) {
-                say(static_cast<const char *>(line));
-                printed += used;
+            if (isNew(line)) {
+                if (printed < limit) {
+                    say(static_cast<const char *>(line));
+                    printed += used;
+                } else if (dock(asked) && video(line)) {
+                    say(static_cast<const char *>(line));
+                    dockPrinted += used;
+                }
+                // Something is connected and takes its power from the laptop.
+                if (docks < kMostDocks && !dock(asked) && has(line, "ConnectStatus=1:") && has(line, "PowerDirection=1:")) {
+                    ++docks;
+                    dockUntil = asked + kDockMs;
+                }
             }
             used = 0;
             if (!c) break;
@@ -96,9 +112,24 @@ public:
 private:
     uint32_t level = ~0u;
     bool silent = false, pending = false;
-    uint32_t asked = 0, until = kStartMs, limit = kStartText, extra = 0, closes = 0, closeUntil = 0;
+    uint32_t asked = 0, until = kStartMs, limit = kStartText, extra = 0, closes = 0, closeUntil = 0, docks = 0, dockUntil = 0, dockPrinted = 0;
     uint64_t last = 0;                              // the time of the newest line so far
     bool old = false;
+
+    static bool has(const char *line, const char *what) {
+        for (; *line; ++line) {
+            uint32_t i = 0;
+            while (what[i] && line[i] == what[i]) ++i;
+            if (!what[i]) return true;
+        }
+        return false;
+    }
+
+    // "Msg[" has the kind of each message, "Header" its length, "PE run state" the steps, and the rest are the words for modes other than USB.
+    A14_LOG_RARE static bool video(const char *line) {
+        return has(line, "VDM") || has(line, "vdm") || has(line, "SVID") || has(line, "svid") || has(line, "AltMode") || has(line, "altmode") || has(line, "alt_mode") ||
+               has(line, "DP ") || has(line, "dp_") || has(line, "Msg[") || has(line, "Header =") || has(line, "PE run state") || has(line, "pe_start_ams");
+    }
 
     A14_LOG_RARE uint32_t question(uint32_t now, uint32_t *out) {
         asked = now ? now : 1;

@@ -163,6 +163,15 @@ int main()
         // Without the fast part the controller runs from the USB 2 clock.
         CHECK(l.written.count(core.base + 0xf8808) == !fast);
         if (!fast) CHECK((l.reg[core.base + 0xf8808] & 0x109) == 9);
+        // With a fast part of its own (A14UsbFast.h) the controller of the second USB-C port keeps that one's clock, until it is told otherwise.
+        if (!fast) {
+            Laptop own(core);
+            UsbPower<Laptop> other(own, core);
+            CHECK(other.start(links, [] { return true; }) == kUsbReady && links[0] == kUsbReady && !own.written.count(core.base + 0xf8808));
+            other.slow();
+            CHECK(own.wrong.empty() && (own.reg[core.base + 0xf8808] & 0x109) == 9);
+            links[0] = kUsbNoLink;
+        }
         // A new start of the USB 2 parts leaves the same settings and touches nothing of the fast ones.
         const auto before = l.reg;
         l.written.clear();
@@ -251,5 +260,18 @@ int main()
     CHECK(usbRepeater(dead) == -1);
     // On, suspended, asking for the wake, the same without a device, and a dead controller.
     CHECK(!portResumes(0xe000603) && !portResumes(0xe000663) && portResumes(0xe0007e3) && !portResumes(0xe0007e2) && !portResumes(~0u));
+    // One second with a report every 24 ms, and the wait at the end of transfers of every length up to 30 ms.
+    unsigned looks = 0;
+    for (uint64_t us = 0, last = 0; us < 1000000; ++looks) {
+        us += lookAgainUs(us - last, true);
+        while (us - last >= 24000) last += 24000;
+    }
+    CHECK(looks < 1100 && looks > 250);
+    for (uint64_t length = 1; length < 30000; ++length) {
+        uint64_t us = 0;
+        while (us < length) us += lookAgainUs(us, true);
+        CHECK(us - length <= (length < 1000 ? 100 : length / 4 + 1));
+    }
+    CHECK(lookAgainUs(~0ull / 1000, true) == 4000 && lookAgainUs(1000000, false) == 20000);
     puts("a14-ports: PASS");
 }

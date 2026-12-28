@@ -37,7 +37,7 @@ struct SoundPlan {
     uint32_t setUps;
     SoundPacket setUp[5];
 };
-namespace sound { extern const SoundPlan kPlay, kPlayEar, kRecord, kRecordEar; }
+namespace sound { extern const SoundPlan kPlay, kPlayEar, kPlayHdmi, kRecord, kRecordEar; }
 
 class SoundGraph {
 public:
@@ -47,6 +47,8 @@ public:
                               kEar = 0x6072;
     static constexpr uint32_t kHeadsetStream = 0x4003, kHeadsetDevice = 0x4019, kHeadsetConverter = 0x6022, kHeadsetEncoder = 0x6023,
                               kHeadsetBuffers = 0x6024, kHeadset = 0x6192;
+    static constexpr uint32_t kHdmiStream = 0x4006, kHdmiDevice = 0x4008, kHdmiBuffers = 0x6040, kHdmiDecoder = 0x6041, kHdmiConverter = 0x6042,
+                              kHdmi = 0x60a2;
     static constexpr uint32_t kRecordConverter = 0x6032, kEncoder = 0x6033, kRecordBuffers = 0x6034, kMicrophones = 0x6182;
     static constexpr uint32_t kOpen = 0x01001000, kPrepare = 0x01001001, kStart = 0x01001002, kStop = 0x01001003, kSet = 0x01001006;
     static constexpr uint32_t kMap = 0x0100100c, kMapped = 0x02001001, kResult = 0x02001005, kWrite = 0x0400100a, kWritten = 0x05001004;
@@ -152,6 +154,25 @@ constexpr SoundPacket setDevice(uint32_t module, uint32_t part, uint32_t way)
     return p;
 }
 
+// controller: which DisplayPort controller sends the sound (Linux's audioreach_display_port_set_media_format). Left and right are layout 0.
+constexpr SoundPacket setScreen(uint32_t module, uint32_t controller)
+{
+    using G = SoundGraph;
+    SoundPacket p;
+    p.begin(G::kManager, G::kSet);
+    uint32_t from = p.of(module, 0x08001017);
+    p.add(48000, 16 | 2 << 16, 1);
+    p.end(from);
+    from = p.of(module, 0x08001018);
+    p.add(1);
+    p.end(from);
+    from = p.of(module, 0x08001154);
+    p.add(0, 0, controller);
+    p.end(from);
+    p.done();
+    return p;
+}
+
 constexpr SoundPacket setStream(uint32_t first, uint32_t second, uint32_t secondOrder)
 {
     SoundPacket p;
@@ -198,6 +219,17 @@ inline constexpr SoundPlan kPlayEar = {
     {open(SoundGraph::kEarDevice, 1, 1, 1, kToEar, kEarLinks, 0), setDevice(SoundGraph::kEar, 1, 1),
      open(SoundGraph::kEarStream, 2, 1, 1, kFromMemoryToo, kEarLinks, 3), setStream(SoundGraph::kEarDecoder, SoundGraph::kEarConverter, 3),
      setBuffers(SoundGraph::kEarBuffers)}};
+inline constexpr Module kFromMemoryHdmi[] = {{0x07001000, SoundGraph::kHdmiBuffers, 0, 1}, {0x07001005, SoundGraph::kHdmiDecoder, 1, 1},
+                                             {0x07001003, SoundGraph::kHdmiConverter, 1, 1}};
+inline constexpr Module kToHdmi[] = {{0x07001069, SoundGraph::kHdmi, 1, 0}};
+inline constexpr Link kHdmiLinks[] = {{SoundGraph::kHdmiBuffers, SoundGraph::kHdmiDecoder}, {SoundGraph::kHdmiDecoder, SoundGraph::kHdmiConverter},
+                                      {SoundGraph::kHdmiConverter, SoundGraph::kHdmi}};
+// The HDMI socket hangs on DisplayPort controller 2.
+inline constexpr SoundPlan kPlayHdmi = {
+    SoundGraph::kHdmiStream, SoundGraph::kHdmiDevice, SoundGraph::kHdmiBuffers, SoundGraph::kWrite, SoundGraph::kWritten, 0x40000000, 5,
+    {open(SoundGraph::kHdmiDevice, 1, 1, 1, kToHdmi, kHdmiLinks, 0), setScreen(SoundGraph::kHdmi, 2),
+     open(SoundGraph::kHdmiStream, 2, 1, 1, kFromMemoryHdmi, kHdmiLinks, 3), setStream(SoundGraph::kHdmiDecoder, SoundGraph::kHdmiConverter, 3),
+     setBuffers(SoundGraph::kHdmiBuffers)}};
 inline constexpr SoundPlan kRecord = {
     SoundGraph::kRecordStream, SoundGraph::kRecordDevice, SoundGraph::kRecordBuffers, SoundGraph::kRead, SoundGraph::kHasRead, 0x1000000, 4,
     {open(SoundGraph::kRecordDevice, 1, 2, 4, kFromMicrophones, kRecordLinks, 0), setDevice(SoundGraph::kMicrophones, 3, 1),

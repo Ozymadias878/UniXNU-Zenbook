@@ -252,6 +252,7 @@ void troubles()
     CHECK(n.read(3, 77, 8));
     CHECK(!n.reap(count));
     d.silent = false;
+    CHECK(n.farewell() && n.off() && n.start() == kNvmeReady);      // rests and comes back
     CHECK(n.off() && n.start() == kNvmeReady && n.read(3, 77, 8) && n.reap(count) == 1 && good == 3 && m.holds(3, 77 * 512, 4096));
     d.dead = true;
     CHECK(!n.alive() && !n.off() && !n.farewell() && d.wrong.empty());
@@ -316,6 +317,9 @@ struct Laptop {
     {
         touch(at);
         if ((at == kNvmeGcc + 0x31004 || at == kNvmeGcc + 0x8e000) && !(value & 1) && !noPower) value |= 1u << 31;
+        if ((at == kNvmeGcc + 0x31004 || at == kNvmeGcc + 0x8e000) && value & 1) value &= ~(1u << 31);
+        if (at == kNvmeGcc + 0x52018 && !(value >> 20 & 0x1ff))
+            for (uint32_t c : {0x31038, 0x31034, 0x3101c, 0x31018, 0x3105c, 0x31044}) reg[kNvmeGcc + c] = 1u << 31;
         if (at == kNvmeGcc + 0x31000 && (value & 1)) ++resets;
         if (at == kNvmeTlmm + 18 * 0x1000 + 4 && !(value & 2)) wrong = "the drive's supply goes off";
         if (at == kNvmeTlmm + 18 * 0x1000 && !(value & 1u << 9)) wrong = "the drive's supply is let go";
@@ -344,6 +348,15 @@ void link()
     CHECK((l.reg[kNvmeConfig + 4] & 7) == 6);
     k.disable();
     CHECK(!(l.reg[kNvmeConfig + 4] & 7) && !l.reg[kNvmeMsiEnable] && l.wrong.empty());
+    // Off and on again: nothing is touched without its clocks, the supply and the PHY's settings stay, and the way back is the usual start.
+    for (unsigned i = 0; i < 3; ++i) {
+        k.stop();
+        CHECK(l.wrong.empty() && !l.ready() && !k.runs() && !(l.reg[kNvmeTlmm + 152 * 0x1000 + 4] & 2));
+        CHECK(!(l.reg[kNvmeGcc + 0x52018] >> 20 & 0x1ff) && l.reg[kNvmeGcc + 0x52000] & 1u << 20 && l.reg[kNvmeGcc + 0x52028] & 1u << 12);
+        CHECK(k.start(3) == kLinkReady && k.open() == kLinkReady && k.bar == 0x70300000 && l.wrong.empty());
+        k.enable();
+        k.disable();
+    }
     CHECK(k.start(1) == kLinkReady && k.open() == kLinkReady && (l.reg[kNvmeRoot + 0x7c] & 15) == 1);
 
     // A drive with the short form of MSI cannot take a high address: MSI-X instead.
